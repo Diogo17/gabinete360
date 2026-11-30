@@ -189,11 +189,26 @@ export function ClientShell({
       brandTitle="Gabinete 360°"
       brandSubtitle="DM IA STUDIO"
       logoNode={
-        <img
-          src="/icon.svg"
-          alt="Gabinete 360°"
-          className="h-9 w-9 shrink-0 rounded-squircle object-contain shadow-xs"
-        />
+        <div className="flex items-center gap-2.5 min-w-0">
+          <img
+            src="/icon.svg"
+            alt="Gabinete 360°"
+            className="h-9 w-9 shrink-0 rounded-xl object-contain shadow-xs"
+          />
+          <div className="flex flex-col min-w-0">
+            <div className="flex items-center gap-1 leading-none">
+              <span className="font-heading text-sm font-extrabold tracking-tight text-ink">
+                GABINETE
+              </span>
+              <span className="font-heading text-sm font-black text-green">
+                360°
+              </span>
+            </div>
+            <span className="text-[9px] font-bold uppercase tracking-wider text-muted mt-0.5">
+              DM IA STUDIO
+            </span>
+          </div>
+        </div>
       }
       orgName={organization?.name || "Gabinete"}
       orgSubtitle={organization?.kind === "chamber" ? "Câmara Municipal" : organization?.municipality ? `${organization.municipality} · ${organization.state}` : "Mandato Parlamentar"}
