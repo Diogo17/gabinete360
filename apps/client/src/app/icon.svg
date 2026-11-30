@@ -1,53 +1,61 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="100%" height="100%">
   <defs>
-    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0f172a" />
-      <stop offset="50%" stop-color="#1e293b" />
-      <stop offset="100%" stop-color="#0284c7" />
+    <!-- Gradiente de Fundo Institucional (Verde Gabinete Profundo para Verde Esmeralda) -->
+    <linearGradient id="g360BgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0a1a15" />
+      <stop offset="45%" stop-color="#0d3a2c" />
+      <stop offset="100%" stop-color="#176b52" />
     </linearGradient>
-    <linearGradient id="arcGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38bdf8" />
-      <stop offset="50%" stop-color="#0ea5e9" />
-      <stop offset="100%" stop-color="#6366f1" />
+
+    <!-- Gradiente Dourado Republicano para Brasão e Detalhes de Excelência -->
+    <linearGradient id="g360GoldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffd580" />
+      <stop offset="50%" stop-color="#e2a144" />
+      <stop offset="100%" stop-color="#b67a28" />
     </linearGradient>
-    <linearGradient id="glowGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.8" />
-      <stop offset="100%" stop-color="#818cf8" stop-opacity="0.2" />
+
+    <!-- Gradiente de Brilho da Órbita 360 Graus -->
+    <linearGradient id="g360OrbitGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#5eead4" stop-opacity="0.9" />
+      <stop offset="50%" stop-color="#2dd4bf" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#14b8a6" stop-opacity="0.2" />
     </linearGradient>
-    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
-      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#000000" flood-opacity="0.4" />
+
+    <!-- Sombra Suave de Profundidade -->
+    <filter id="g360DropShadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000000" flood-opacity="0.45" />
     </filter>
   </defs>
 
-  <!-- Fundo Arredondado PWA Icon -->
-  <rect width="512" height="512" rx="112" fill="url(#bgGrad)" />
+  <!-- Fundo Squircle / Superelipse Institucional PWA & Favicon -->
+  <rect width="512" height="512" rx="120" fill="url(#g360BgGrad)" />
 
-  <!-- Cúpula / Brasão Parlamentar Estilizado (Gabinete 360) -->
-  <g filter="url(#shadow)" transform="translate(0, 8)">
-    <!-- Órbita 360 Graus Circular -->
-    <circle cx="256" cy="256" r="172" fill="none" stroke="url(#glowGrad)" stroke-width="8" stroke-dasharray="16 12" />
-    
-    <!-- Arco 360 de Destaque -->
-    <path d="M 120 340 A 164 164 0 1 1 392 340" fill="none" stroke="url(#arcGrad)" stroke-width="22" stroke-linecap="round" />
+  <!-- Brasão Centralizado -->
+  <g filter="url(#g360DropShadow)">
+    <!-- Anel de Transparência e Órbita 360° Circular tracejado de fundo -->
+    <circle cx="256" cy="256" r="176" fill="none" stroke="#2dd4bf" stroke-width="4" stroke-opacity="0.25" stroke-dasharray="10 12" />
 
-    <!-- Colunas e Cúpula do Parlamento / Poder Legislativo -->
-    <!-- Cúpula Superior -->
-    <path d="M 180 200 C 180 145, 332 145, 332 200 Z" fill="#38bdf8" />
-    
-    <!-- Linha do Entablamento -->
-    <rect x="170" y="206" width="172" height="12" rx="4" fill="#f8fafc" />
-    
-    <!-- 4 Colunas Clássicas -->
-    <rect x="186" y="226" width="16" height="74" rx="3" fill="#e2e8f0" />
-    <rect x="228" y="226" width="16" height="74" rx="3" fill="#f8fafc" />
-    <rect x="268" y="226" width="16" height="74" rx="3" fill="#f8fafc" />
-    <rect x="310" y="226" width="16" height="74" rx="3" fill="#e2e8f0" />
-    
-    <!-- Base / Estilóbato -->
-    <rect x="160" y="306" width="192" height="14" rx="5" fill="#f8fafc" />
-    <rect x="146" y="324" width="220" height="16" rx="6" fill="#38bdf8" />
+    <!-- Arco 360° Superior de Conectividade do Cidadão ao Mandato -->
+    <path d="M 124 336 A 162 162 0 1 1 388 336" fill="none" stroke="url(#g360OrbitGrad)" stroke-width="16" stroke-linecap="round" />
 
-    <!-- Ponto de Foco Orbital 360° -->
-    <circle cx="392" cy="340" r="16" fill="#38bdf8" stroke="#ffffff" stroke-width="4" />
+    <!-- Cúpula do Poder Legislativo / Plenário -->
+    <path d="M 180 200 C 180 142, 332 142, 332 200 Z" fill="url(#g360GoldGrad)" />
+
+    <!-- Entablamento / Frontão Frontal Superior -->
+    <rect x="168" y="206" width="176" height="12" rx="4" fill="#ffffff" />
+
+    <!-- 4 Colunas Parlamentares Clássicas (Representando Leis, Fiscalização, Atendimento e Transparência) -->
+    <rect x="186" y="226" width="16" height="74" rx="4" fill="#e8f3ed" />
+    <rect x="228" y="226" width="16" height="74" rx="4" fill="#ffffff" />
+    <rect x="268" y="226" width="16" height="74" rx="4" fill="#ffffff" />
+    <rect x="310" y="226" width="16" height="74" rx="4" fill="#e8f3ed" />
+
+    <!-- Estilóbato / Base do Palácio Legislativo -->
+    <rect x="160" y="306" width="192" height="14" rx="5" fill="#ffffff" />
+    <rect x="144" y="324" width="224" height="16" rx="6" fill="url(#g360GoldGrad)" />
+
+    <!-- Ponto Focal Orbital 360° (Nó de Conexão com o Cidadão) -->
+    <circle cx="388" cy="336" r="16" fill="#ffd580" stroke="#0a1a15" stroke-width="4" />
+    <circle cx="388" cy="336" r="6" fill="#0d3a2c" />
   </g>
 </svg>

@@ -11,6 +11,7 @@ export interface AppShellProps {
   brandTitle?: string;
   brandSubtitle?: string;
   logoText?: string;
+  logoNode?: React.ReactNode;
   orgName?: string;
   orgSubtitle?: string;
   orgInitials?: string;
@@ -34,6 +35,7 @@ export function AppShell({
   brandTitle = "Gabinete 360°",
   brandSubtitle = "DM IA STUDIO",
   logoText = "360°",
+  logoNode,
   orgName,
   orgSubtitle,
   orgInitials,
@@ -61,6 +63,7 @@ export function AppShell({
           brandTitle={brandTitle}
           brandSubtitle={brandSubtitle}
           logoText={logoText}
+          logoNode={logoNode}
           orgName={orgName}
           orgSubtitle={orgSubtitle}
           orgInitials={orgInitials}
@@ -76,6 +79,7 @@ export function AppShell({
         brandTitle={brandTitle}
         brandSubtitle={brandSubtitle}
         logoText={logoText}
+        logoNode={logoNode}
         orgName={orgName}
         orgSubtitle={orgSubtitle}
         orgInitials={orgInitials}

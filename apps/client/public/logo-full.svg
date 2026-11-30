@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 160" width="100%" height="100%">
+  <defs>
+    <!-- Gradiente Ícone -->
+    <linearGradient id="logoIconBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0a1a15" />
+      <stop offset="50%" stop-color="#0d3a2c" />
+      <stop offset="100%" stop-color="#176b52" />
+    </linearGradient>
+    <linearGradient id="logoGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffd580" />
+      <stop offset="50%" stop-color="#e2a144" />
+      <stop offset="100%" stop-color="#b67a28" />
+    </linearGradient>
+    <linearGradient id="logoOrbit" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#5eead4" />
+      <stop offset="100%" stop-color="#14b8a6" />
+    </linearGradient>
+  </defs>
+
+  <!-- Símbolo / Ícone (Esquerda: 120x120 centralizado em Y) -->
+  <g transform="translate(20, 20)">
+    <rect width="120" height="120" rx="30" fill="url(#logoIconBg)" />
+    
+    <!-- Órbita 360 -->
+    <circle cx="60" cy="60" r="42" fill="none" stroke="#2dd4bf" stroke-width="1.5" stroke-opacity="0.3" stroke-dasharray="3 3" />
+    <path d="M 28 80 A 38 38 0 1 1 92 80" fill="none" stroke="url(#logoOrbit)" stroke-width="4.5" stroke-linecap="round" />
+
+    <!-- Cúpula Parlamentar -->
+    <path d="M 42 46 C 42 33, 78 33, 78 46 Z" fill="url(#logoGold)" />
+    <rect x="39" y="48" width="42" height="3" rx="1" fill="#ffffff" />
+    
+    <!-- 4 Colunas -->
+    <rect x="43" y="53" width="4" height="18" rx="1" fill="#e8f3ed" />
+    <rect x="53" y="53" width="4" height="18" rx="1" fill="#ffffff" />
+    <rect x="63" y="53" width="4" height="18" rx="1" fill="#ffffff" />
+    <rect x="73" y="53" width="4" height="18" rx="1" fill="#e8f3ed" />
+
+    <!-- Base -->
+    <rect x="37" y="73" width="46" height="3.5" rx="1" fill="#ffffff" />
+    <rect x="33" y="78" width="54" height="4" rx="1" fill="url(#logoGold)" />
+
+    <!-- Ponto Órbita -->
+    <circle cx="92" cy="80" r="4.5" fill="#ffd580" stroke="#0a1a15" stroke-width="1.5" />
+  </g>
+
+  <!-- Tipografia / Nome da Marca (Manrope + DM Sans) -->
+  <!-- Palavra GABINETE -->
+  <text x="165" y="76" font-family="'Manrope', -apple-system, BlinkMacSystemFont, sans-serif" font-size="44" font-weight="800" fill="#172b27" letter-spacing="-1">
+    GABINETE
+  </text>
+
+  <!-- Destaque 360° -->
+  <text x="415" y="76" font-family="'Manrope', -apple-system, BlinkMacSystemFont, sans-serif" font-size="44" font-weight="900" fill="#176b52" letter-spacing="-1">
+    360°
+  </text>
+
+  <!-- Tagline / Subtítulo Institucional -->
+  <text x="168" y="106" font-family="'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif" font-size="13" font-weight="700" fill="#77847f" letter-spacing="2.5">
+    SISTEMA DE GESTÃO PARLAMENTAR INTEGRADA
+  </text>
+
+  <!-- Assinatura DM IA STUDIO -->
+  <rect x="168" y="118" width="112" height="20" rx="4" fill="#e8f3ed" />
+  <text x="176" y="132" font-family="'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif" font-size="9.5" font-weight="800" fill="#176b52" letter-spacing="1">
+    BY DM IA STUDIO
+  </text>
+</svg>

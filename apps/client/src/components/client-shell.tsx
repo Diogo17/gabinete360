@@ -188,7 +188,13 @@ export function ClientShell({
     <AppShell
       brandTitle="Gabinete 360°"
       brandSubtitle="DM IA STUDIO"
-      logoText="360°"
+      logoNode={
+        <img
+          src="/icon.svg"
+          alt="Gabinete 360°"
+          className="h-9 w-9 shrink-0 rounded-squircle object-contain shadow-xs"
+        />
+      }
       orgName={organization?.name || "Gabinete"}
       orgSubtitle={organization?.kind === "chamber" ? "Câmara Municipal" : organization?.municipality ? `${organization.municipality} · ${organization.state}` : "Mandato Parlamentar"}
       orgInitials={organization?.name?.substring(0, 2).toUpperCase() || "G3"}

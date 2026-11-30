@@ -32,23 +32,32 @@ export const metadata: Metadata = {
     telephone: false,
   },
   icons: {
-    icon: "/icon.svg",
+    icon: [
+      { url: "/icon.svg", type: "image/svg+xml" },
+      { url: "/favicon.svg", type: "image/svg+xml" },
+    ],
     shortcut: "/icon.svg",
     apple: "/icon.svg",
   },
   manifest: "/manifest.webmanifest",
   openGraph: {
-    title: "Gabinete Digital 360° | Mandato Parlamentar de Alta Performance",
+    title: "Gabinete Digital 360° | Gestão de Mandato Parlamentar de Alta Performance",
     description:
-      "Plataforma completa de governança e mandato participativo: CRM de cidadãos, proposições legislativas, despacho por WhatsApp e transparência pública.",
+      "A plataforma definitiva para vereadores e mandatos legislativos: CRM com protocolo formal ao cidadão, gestão de proposições e leis, agenda oficial e portal de transparência municipal.",
     url: siteUrl,
     siteName: "Gabinete Digital 360°",
     images: [
       {
+        url: "/logo-full.svg",
+        width: 640,
+        height: 160,
+        alt: "Gabinete Digital 360° - Logomarca Oficial",
+      },
+      {
         url: "/icon.svg",
         width: 512,
         height: 512,
-        alt: "Gabinete Digital 360° - Brasão Parlamentar",
+        alt: "Gabinete Digital 360° - Brasão Parlamentar 360°",
       },
     ],
     locale: "pt_BR",
@@ -56,10 +65,10 @@ export const metadata: Metadata = {
   },
   twitter: {
     card: "summary_large_image",
-    title: "Gabinete Digital 360° | Gestão de Mandato",
+    title: "Gabinete Digital 360° | Mandato de Alta Performance",
     description:
-      "Gestão legislativa, CRM de cidadãos e IA para vereadores e câmaras municipais.",
-    images: ["/icon.svg"],
+      "CRM de cidadãos, atuação legislativa integrada, WhatsApp com protocolo e inteligência política.",
+    images: ["/logo-full.svg"],
   },
   robots: {
     index: true,

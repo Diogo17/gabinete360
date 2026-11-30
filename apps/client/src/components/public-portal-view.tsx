@@ -196,9 +196,11 @@ export function PublicPortalView({ initialData }: { initialData: PublicPortalPay
       <header className="bg-white border-b border-[#E8EEEA] sticky top-0 z-40">
         <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="h-9 w-9 rounded-xl bg-[#176B52] grid place-items-center text-white font-heading font-extrabold text-sm shrink-0">
-              360°
-            </div>
+            <img
+              src="/icon.svg"
+              alt="Gabinete Digital 360°"
+              className="h-10 w-10 rounded-xl object-contain shadow-xs shrink-0"
+            />
             <div className="min-w-0">
               <div className="font-heading font-extrabold text-sm text-[#172B27] truncate">
                 {profile.cabinetName}

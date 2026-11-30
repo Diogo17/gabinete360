@@ -60,20 +60,28 @@ export default function LoginPage() {
     <div className="relative min-h-screen flex flex-col items-center justify-center bg-paper p-4">
 
       <div className="w-full max-w-md space-y-6">
-        {/* Institutional Header */}
-        <div className="text-center space-y-2">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-mint/50 border border-green/20">
-            <Building2 className="h-4 w-4 text-green" />
-            <span className="text-xs font-bold text-green tracking-wide">
-              Gabinete Digital 360°
-            </span>
+        {/* Institutional Header com Logomarca Oficial */}
+        <div className="text-center space-y-3">
+          <div className="flex justify-center">
+            <img
+              src="/icon.svg"
+              alt="Gabinete Digital 360°"
+              className="h-16 w-16 rounded-2xl shadow-md object-contain"
+            />
           </div>
-          <h1 className="font-heading text-2xl md:text-3xl font-extrabold text-ink tracking-tight">
-            Portal Parlamentar
-          </h1>
-          <p className="text-xs text-muted max-w-sm mx-auto">
-            Acesso restrito para parlamentares, assessores e equipes de gabinete credenciadas.
-          </p>
+          <div>
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-mint/50 border border-green/20">
+              <span className="text-[11px] font-extrabold text-green uppercase tracking-wider">
+                Gabinete Digital 360°
+              </span>
+            </div>
+            <h1 className="mt-2 font-heading text-2xl md:text-3xl font-extrabold text-ink tracking-tight">
+              Acesso ao Mandato
+            </h1>
+            <p className="text-xs text-muted max-w-xs mx-auto mt-1">
+              Plataforma de gestão integrada para parlamentares e equipes de gabinete credenciadas.
+            </p>
+          </div>
         </div>
 
         {/* Login Card */}
