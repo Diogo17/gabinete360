@@ -16,14 +16,19 @@ function getAdminSupabase() {
 export async function POST(req: NextRequest) {
   try {
     const webhookSecret = process.env.WHATSAPP_WEBHOOK_SECRET;
-    if (webhookSecret) {
-      const providedSecret =
-        req.nextUrl.searchParams.get("secret") ||
-        req.headers.get("x-webhook-secret") ||
-        req.headers.get("apikey");
-      if (providedSecret !== webhookSecret) {
-        return NextResponse.json({ error: "Unauthorized webhook" }, { status: 401 });
-      }
+    if (!webhookSecret) {
+      return NextResponse.json(
+        { error: "WHATSAPP_WEBHOOK_SECRET não configurada no servidor." },
+        { status: 500 }
+      );
+    }
+
+    const providedSecret =
+      req.nextUrl.searchParams.get("secret") ||
+      req.headers.get("x-webhook-secret") ||
+      req.headers.get("apikey");
+    if (providedSecret !== webhookSecret) {
+      return NextResponse.json({ error: "Unauthorized webhook" }, { status: 401 });
     }
 
     const payload = await req.json();

@@ -45,11 +45,12 @@ export async function POST(req: NextRequest) {
 
     const { title, notes } = parsed.data;
     const apiKey = process.env.GEMINI_API_KEY;
+    const geminiModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
     let draftMinutes = `Ata Preliminar — ${title}\n\nResumo:\n${notes.slice(0, 500)}`;
 
     if (apiKey) {
       const aiRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${apiKey}`,
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },

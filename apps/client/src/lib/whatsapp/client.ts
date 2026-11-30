@@ -17,7 +17,6 @@ const DEFAULT_NODE: WhatsAppNodeConfig = {
  * Evita dependência de FK node_id em whatsapp_instances.
  */
 export async function resolveActiveWhatsAppNode(
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   supabase: { from: (table: string) => any } | null
 ): Promise<WhatsAppNodeConfig> {
   if (supabase) {

@@ -3,6 +3,7 @@ import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { randomInt } from "crypto";
 import { z } from "zod";
 import { createClient } from "../../../../lib/supabase/server";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
 
 const PublicIntakeSchema = z.object({
   organization_id: z.string().uuid("organization_id inválido."),
@@ -14,31 +15,12 @@ const PublicIntakeSchema = z.object({
   description: z.string().trim().min(5, "Descrição é obrigatória.").max(4000),
 });
 
-const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
-const RATE_LIMIT_MAX_REQUESTS = 15;
-const ipHits = new Map<string, number[]>();
-
-function isRateLimited(ip: string): boolean {
-  const now = Date.now();
-  const windowStart = now - RATE_LIMIT_WINDOW_MS;
-  const recent = (ipHits.get(ip) || []).filter((ts) => ts > windowStart);
-  if (recent.length >= RATE_LIMIT_MAX_REQUESTS) {
-    ipHits.set(ip, recent);
-    return true;
-  }
-  recent.push(now);
-  ipHits.set(ip, recent);
-  return false;
-}
-
 export async function POST(req: NextRequest) {
   try {
-    const clientIp =
-      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-      req.headers.get("x-real-ip") ||
-      "unknown";
+    const clientIp = getClientIp(req.headers);
+    const limitResult = checkRateLimit(clientIp, { windowMs: 10 * 60 * 1000, maxRequests: 15 });
 
-    if (isRateLimited(clientIp)) {
+    if (!limitResult.allowed) {
       return NextResponse.json(
         { error: "Muitas solicitações enviadas em sequência. Aguarde alguns minutos." },
         { status: 429 }

@@ -58,4 +58,12 @@ assert.equal(
   "SEC-005 regression: membership check missing in /api/ia/assist"
 );
 
-console.log("✔ Security regression checks passed (SEC-001..SEC-005)");
+// SEC-006: IA caption must check memberships
+const iaCaption = read("apps/client/src/app/api/ia/caption/route.ts");
+assert.equal(
+  iaCaption.includes('.from("memberships")'),
+  true,
+  "SEC-006 regression: membership check missing in /api/ia/caption"
+);
+
+console.log("✔ Security regression checks passed (SEC-001..SEC-006)");

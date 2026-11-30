@@ -11,12 +11,13 @@ const CaptionSchema = z.object({
   municipality: z.string().trim().max(100).optional(),
 });
 
-const PRIMARY_GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+const PRIMARY_GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 const MODEL_CANDIDATES = Array.from(
   new Set([
     PRIMARY_GEMINI_MODEL,
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
     "gemini-2.5-flash",
-    "gemini-1.5-flash",
   ])
 );
 
@@ -32,6 +33,21 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { error: "Não autorizado. Faça login para usar o assistente de IA." },
         { status: 401 }
+      );
+    }
+
+    const { data: membership } = await supabase
+      .from("memberships")
+      .select("organization_id")
+      .eq("user_id", user.id)
+      .eq("status", "active")
+      .limit(1)
+      .maybeSingle();
+
+    if (!membership) {
+      return NextResponse.json(
+        { error: "Acesso negado. Usuário sem gabinete ativo." },
+        { status: 403 }
       );
     }
 

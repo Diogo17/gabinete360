@@ -82,7 +82,6 @@ function buildWebhookUrl(origin: string): string {
  * Persiste whatsapp_instances via SELECT + UPDATE/INSERT para não depender de constraint UNIQUE(gabinete_id).
  */
 async function saveInstanceRecord(
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   db: { from: (table: string) => any },
   gabineteId: string,
   instanceName: string,
