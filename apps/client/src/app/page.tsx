@@ -374,7 +374,8 @@ export default function ClientDashboardPage() {
                   </button>
                 </CardHeader>
                 <CardContent className="p-0">
-                  <div className="overflow-x-auto">
+                  {/* Visualização em Tabela para Tablet e Desktop */}
+                  <div className="hidden sm:block overflow-x-auto">
                     <Table>
                       <Thead>
                         <Tr>
@@ -452,6 +453,59 @@ export default function ClientDashboardPage() {
                         )}
                       </Tbody>
                     </Table>
+                  </div>
+
+                  {/* Visualização em Cards para Mobile / Smartphone */}
+                  <div className="sm:hidden divide-y divide-line">
+                    {filteredDemands.length === 0 ? (
+                      <div className="p-4 text-center text-xs text-muted">
+                        Nenhum atendimento encontrado para o filtro selecionado.
+                      </div>
+                    ) : (
+                      filteredDemands.slice(0, 5).map((demand) => (
+                        <div
+                          key={demand.id}
+                          onClick={() => router.push("/demandas")}
+                          className="p-3.5 hover:bg-paper/60 active:bg-mint/30 transition-colors flex flex-col gap-2 cursor-pointer"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="font-mono text-[11px] font-bold text-green">
+                              {demand.protocol}
+                            </span>
+                            {demand.status === "in_progress" && (
+                              <Badge variant="amber">Em andamento</Badge>
+                            )}
+                            {demand.status === "waiting" && (
+                              <Badge variant="blue">Aguardando órgão</Badge>
+                            )}
+                            {demand.status === "received" && (
+                              <Badge variant="green">Recebido</Badge>
+                            )}
+                            {demand.status === "resolved" && (
+                              <Badge variant="neutral">Resolvido</Badge>
+                            )}
+                            {demand.status === "closed" && (
+                              <Badge variant="neutral">Concluído</Badge>
+                            )}
+                          </div>
+
+                          <div className="font-semibold text-xs text-ink line-clamp-2">
+                            {demand.title}
+                          </div>
+
+                          <div className="flex items-center justify-between text-[11px] text-muted pt-1">
+                            <span>{demand.neighborhood}</span>
+                            <div className="flex items-center gap-1.5">
+                              <Avatar
+                                initials={demand.assigned_name.substring(0, 2).toUpperCase()}
+                                size="xs"
+                              />
+                              <span className="truncate max-w-[100px]">{demand.assigned_name}</span>
+                            </div>
+                          </div>
+                        </div>
+                      ))
+                    )}
                   </div>
                 </CardContent>
               </Card>

@@ -90,7 +90,7 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
             <button
               type="button"
               onClick={onMobileMenuClick}
-              className="md:hidden rounded-md p-1.5 text-muted hover:text-ink hover:bg-muted-bg transition-colors"
+              className="md:hidden flex h-10 w-10 items-center justify-center rounded-md p-2 text-muted hover:text-ink hover:bg-muted-bg transition-colors"
               aria-label="Abrir menu lateral"
             >
               <Menu className="h-5 w-5" />
@@ -132,7 +132,7 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
           <button
             type="button"
             onClick={toggleTheme}
-            className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-line bg-card text-muted hover:border-primary hover:text-foreground transition-colors shadow-2xs"
+            className="flex h-9 w-9 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-line bg-card text-muted hover:border-primary hover:text-foreground transition-colors shadow-2xs"
             aria-label={isDark ? "Mudar para modo claro" : "Mudar para modo escuro"}
             title={isDark ? "Modo Claro" : "Modo Noturno"}
           >
@@ -143,7 +143,7 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
           <button
             type="button"
             onClick={onNotificationClick}
-            className="relative flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-line bg-card text-muted hover:border-muted hover:text-foreground transition-colors shadow-2xs"
+            className="relative flex h-9 w-9 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-line bg-card text-muted hover:border-muted hover:text-foreground transition-colors shadow-2xs"
             aria-label="Notificações"
           >
             <Bell className="h-4 w-4" />
@@ -159,7 +159,7 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
             <button
               type="button"
               onClick={onProfileClick}
-              className="flex items-center gap-1.5 sm:gap-2 text-left p-1 rounded-md hover:bg-muted-bg transition-colors"
+              className="flex min-h-[38px] items-center gap-1.5 sm:gap-2 text-left p-1 rounded-md hover:bg-muted-bg transition-colors"
               title="Meu Perfil e Acessos"
             >
               <Avatar
@@ -186,7 +186,7 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
               <button
                 type="button"
                 onClick={onLogoutClick}
-                className="flex h-8 w-8 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-line bg-card text-muted hover:border-red hover:text-red hover:bg-red/5 transition-colors shadow-2xs ml-0.5"
+                className="flex h-9 w-9 sm:h-9 sm:w-9 items-center justify-center rounded-full border border-line bg-card text-muted hover:border-red hover:text-red hover:bg-red/5 transition-colors shadow-2xs ml-0.5"
                 title="Sair do Sistema (Logout)"
                 aria-label="Sair do Sistema"
               >

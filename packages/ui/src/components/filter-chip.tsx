@@ -14,7 +14,7 @@ export const FilterChip = React.forwardRef<HTMLButtonElement, FilterChipProps>(
         ref={ref}
         type="button"
         className={cn(
-          "inline-flex items-center gap-1.5 rounded-pill px-3 py-1 text-[10px] md:text-[11px] font-semibold transition-all select-none border",
+          "inline-flex items-center gap-1.5 rounded-pill px-3 py-1.5 text-xs font-semibold transition-all select-none border min-h-[32px]",
           active
             ? "border-green/30 bg-mint text-green shadow-xs font-bold"
             : "border-line bg-white text-muted hover:border-line-dark hover:text-ink hover:bg-paper",
@@ -26,8 +26,8 @@ export const FilterChip = React.forwardRef<HTMLButtonElement, FilterChipProps>(
         {count !== undefined && (
           <span
             className={cn(
-              "rounded-pill px-1.5 py-0.2 text-[9px] font-bold",
-              active ? "bg-green text-white" : "bg-paper text-muted"
+              "rounded-pill px-1.5 py-0.5 text-[10px] font-bold leading-none",
+              active ? "bg-green text-white" : "bg-paper text-muted border border-line"
             )}
           >
             {count}

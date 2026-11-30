@@ -12,6 +12,7 @@ import {
   Wifi,
   Plus,
   UserPlus,
+  ArrowLeft,
 } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { useOrganization } from "@/lib/tenant/context";
@@ -566,8 +567,13 @@ export default function WhatsAppPage() {
           </form>
         )}
 
-        <div className="grid h-[520px] grid-cols-1 overflow-hidden rounded-xl border border-line bg-white md:grid-cols-3">
-          <div className="overflow-y-auto border-r border-line">
+        <div className="grid h-[560px] md:h-[520px] grid-cols-1 overflow-hidden rounded-xl border border-line bg-white md:grid-cols-3">
+          {/* Coluna 1: Lista de Conversas (No mobile oculta se houver contato selecionado) */}
+          <div
+            className={`overflow-y-auto border-r border-line ${
+              selectedContact ? "hidden md:block" : "block"
+            }`}
+          >
             <div className="flex items-center justify-between border-b border-line p-3 text-xs font-semibold uppercase text-muted">
               <span>Conversas ({contacts.length})</span>
               {syncing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -596,11 +602,29 @@ export default function WhatsAppPage() {
             )}
           </div>
 
-          <div className="flex flex-col md:col-span-2">
-            <div className="border-b border-line p-3 text-sm font-semibold text-ink">
-              {selectedContact
-                ? `${selectedContact.name || selectedContact.phone} (${selectedContact.phone})`
-                : "Selecione ou inicie uma conversa"}
+          {/* Coluna 2: Janela de Chat (No mobile oculta se nenhum contato selecionado) */}
+          <div
+            className={`flex flex-col md:col-span-2 ${
+              !selectedContact ? "hidden md:flex" : "flex"
+            }`}
+          >
+            <div className="border-b border-line p-3 text-sm font-semibold text-ink flex items-center gap-2">
+              {/* Botão Voltar para Lista no Mobile */}
+              {selectedContact && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedContact(null)}
+                  className="md:hidden flex h-8 w-8 items-center justify-center rounded-md text-muted hover:text-ink hover:bg-paper"
+                  aria-label="Voltar para conversas"
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                </button>
+              )}
+              <span className="truncate">
+                {selectedContact
+                  ? `${selectedContact.name || selectedContact.phone} (${selectedContact.phone})`
+                  : "Selecione ou inicie uma conversa"}
+              </span>
             </div>
             <div className="flex-1 space-y-2 overflow-y-auto bg-paper/40 p-4">
               {selectedContact && messages.length === 0 && (

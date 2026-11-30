@@ -368,7 +368,8 @@ export default function DemandasPage() {
                     Lista de Atendimentos ({filteredDemands.length})
                   </CardTitle>
                 </CardHeader>
-                <div className="overflow-x-auto">
+                {/* Visualização Tabela para Telas Médias e Grandes */}
+                <div className="hidden sm:block overflow-x-auto">
                   <Table>
                     <Thead>
                       <Tr>
@@ -423,6 +424,49 @@ export default function DemandasPage() {
                       ))}
                     </Tbody>
                   </Table>
+                </div>
+
+                {/* Visualização em Cards para Mobile */}
+                <div className="sm:hidden divide-y divide-line">
+                  {filteredDemands.length === 0 ? (
+                    <div className="p-4 text-center text-xs text-muted">
+                      Nenhum atendimento encontrado.
+                    </div>
+                  ) : (
+                    filteredDemands.map((demand) => (
+                      <div
+                        key={demand.id}
+                        onClick={() => setSelectedDemand(demand)}
+                        className={`p-3.5 flex flex-col gap-2.5 transition-colors cursor-pointer ${
+                          selectedDemand?.id === demand.id ? "bg-mint/40 border-l-4 border-green" : "hover:bg-paper/60 active:bg-mint/20"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <span className="font-mono text-xs font-bold text-green">
+                            {demand.protocol}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {getPriorityBadge(demand.priority)}
+                            {getStatusBadge(demand.status)}
+                          </div>
+                        </div>
+
+                        <div className="font-semibold text-sm text-ink leading-snug">
+                          {demand.title}
+                        </div>
+
+                        <div className="flex items-center justify-between text-xs text-muted pt-1 border-t border-line/60">
+                          <span className="flex items-center gap-1">
+                            <MapPin className="h-3 w-3 text-muted" />
+                            {demand.neighborhood}
+                          </span>
+                          <span className="font-medium text-ink">
+                            {demand.citizen_name}
+                          </span>
+                        </div>
+                      </div>
+                    ))
+                  )}
                 </div>
               </Card>
             </div>
