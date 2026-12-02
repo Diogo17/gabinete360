@@ -3,7 +3,7 @@ import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { randomInt } from "crypto";
 import { z } from "zod";
 import { createClient } from "../../../../lib/supabase/server";
-import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import { checkRateLimitAsync, getClientIp } from "@/lib/rate-limit";
 
 const PublicIntakeSchema = z.object({
   organization_id: z.string().uuid("organization_id inválido."),
@@ -18,7 +18,7 @@ const PublicIntakeSchema = z.object({
 export async function POST(req: NextRequest) {
   try {
     const clientIp = getClientIp(req.headers);
-    const limitResult = checkRateLimit(clientIp, { windowMs: 10 * 60 * 1000, maxRequests: 15 });
+    const limitResult = await checkRateLimitAsync(clientIp, { windowMs: 10 * 60 * 1000, maxRequests: 15 });
 
     if (!limitResult.allowed) {
       return NextResponse.json(

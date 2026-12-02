@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
+import { checkRateLimitAsync } from "@/lib/rate-limit";
 
 const MeetingSchema = z.object({
   title: z.string().trim().min(3).max(200),
@@ -32,6 +33,17 @@ export async function POST(req: NextRequest) {
 
     if (!membership) {
       return NextResponse.json({ error: "Acesso negado." }, { status: 403 });
+    }
+
+    const rateLimit = await checkRateLimitAsync(`ia:meeting:${membership.organization_id}:${user.id}`, {
+      windowMs: 60 * 1000,
+      maxRequests: 15,
+    });
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: "Limite de requisições do Meeting Assistant atingido. Aguarde alguns segundos." },
+        { status: 429 }
+      );
     }
 
     const body = await req.json();

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import Image from "next/image";
 import {
   Card,
   CardHeader,
@@ -63,9 +64,12 @@ export default function LoginPage() {
         {/* Institutional Header com Logomarca Oficial */}
         <div className="text-center space-y-3">
           <div className="flex justify-center">
-            <img
+            <Image
               src="/icon.svg"
               alt="Gabinete Digital 360°"
+              width={64}
+              height={64}
+              priority
               className="h-16 w-16 rounded-2xl shadow-md object-contain"
             />
           </div>

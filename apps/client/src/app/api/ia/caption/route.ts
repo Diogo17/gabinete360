@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
+import { checkRateLimitAsync } from "@/lib/rate-limit";
 
 const CaptionSchema = z.object({
   title: z.string().trim().min(1, "Título é obrigatório.").max(200),
@@ -48,6 +49,17 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { error: "Acesso negado. Usuário sem gabinete ativo." },
         { status: 403 }
+      );
+    }
+
+    const rateLimit = await checkRateLimitAsync(`ia:caption:${membership.organization_id}:${user.id}`, {
+      windowMs: 60 * 1000,
+      maxRequests: 20,
+    });
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: "Limite de requisições de legendas atingido. Aguarde alguns segundos." },
+        { status: 429 }
       );
     }
 

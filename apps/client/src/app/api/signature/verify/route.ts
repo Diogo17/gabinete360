@@ -1,10 +1,22 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createHash } from 'crypto';
 import { createClient } from '@/lib/supabase/server';
+import { checkRateLimitAsync, getClientIp } from '@/lib/rate-limit';
 import { SIGNATURE_LEGAL_DISCLAIMERS } from '@/lib/signature/types';
 
 export async function POST(req: NextRequest) {
   try {
+    const clientIp = getClientIp(req.headers);
+    const rateLimit = await checkRateLimitAsync(`signature:verify:${clientIp}`, {
+      windowMs: 10 * 60 * 1000,
+      maxRequests: 30,
+    });
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: 'Muitas consultas de verificação em sequência. Aguarde alguns minutos.' },
+        { status: 429 }
+      );
+    }
     const body = await req.json();
     const code = typeof body?.code === 'string' ? body.code.trim() : '';
     const documentHash =

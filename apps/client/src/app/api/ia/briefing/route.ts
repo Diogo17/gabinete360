@@ -1,6 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
+import { checkRateLimitAsync } from "@/lib/rate-limit";
+
+const PRIMARY_GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+const MODEL_CANDIDATES = Array.from(
+  new Set([
+    PRIMARY_GEMINI_MODEL,
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-2.5-flash",
+  ])
+);
 
 const BriefingSchema = z.object({
   organizationId: z.string().uuid("organizationId inválido.").optional(),
@@ -55,6 +66,16 @@ export async function POST(req: NextRequest) {
     }
 
     const orgId = membership.organization_id;
+    const rateLimit = await checkRateLimitAsync(`ia:briefing:${orgId}:${user.id}`, {
+      windowMs: 60 * 1000,
+      maxRequests: 15,
+    });
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: "Limite de requisições de Smart Briefing atingido. Aguarde um momento." },
+        { status: 429 }
+      );
+    }
     const now = new Date();
     const horizon = new Date(now);
     horizon.setDate(now.getDate() + (period === "weekly" ? 7 : 1));
@@ -110,24 +131,30 @@ export async function POST(req: NextRequest) {
         nextEvents: summaryData.events.slice(0, 5).map((e) => ({ title: e.title, starts_at: e.starts_at })),
       })}`;
 
-      const aiRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${apiKey}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            systemInstruction: {
-              parts: [{ text: "Você é o Gabinete Copilot. Seja conciso, institucional e acionável." }],
-            },
-            contents: [{ role: "user", parts: [{ text: prompt }] }],
-            generationConfig: { temperature: 0.3, maxOutputTokens: 700 },
-          }),
-        }
-      );
+      for (const candidateModel of MODEL_CANDIDATES) {
+        const aiRes = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${candidateModel}:generateContent?key=${apiKey}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              systemInstruction: {
+                parts: [{ text: "Você é o Gabinete Copilot. Seja conciso, institucional e acionável." }],
+              },
+              contents: [{ role: "user", parts: [{ text: prompt }] }],
+              generationConfig: { temperature: 0.3, maxOutputTokens: 700 },
+            }),
+          }
+        );
 
-      if (aiRes.ok) {
-        const aiJson = await aiRes.json();
-        aiBriefing = aiJson?.candidates?.[0]?.content?.parts?.[0]?.text ?? null;
+        if (aiRes.ok) {
+          const aiJson = await aiRes.json();
+          aiBriefing = aiJson?.candidates?.[0]?.content?.parts?.[0]?.text ?? null;
+          break;
+        }
+        if (aiRes.status !== 404 && aiRes.status !== 429 && aiRes.status !== 503) {
+          break;
+        }
       }
     }
 

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState } from "react";
+import Image from "next/image";
 import {
   Card,
   CardHeader,
@@ -118,7 +119,14 @@ export default function MasterMfaPage() {
                 <p className="text-xs font-bold text-ink">
                   Escaneie o QR Code no seu aplicativo autenticador:
                 </p>
-                <img src={qrCodeUrl} alt="QR Code MFA" className="mx-auto w-40 h-40" />
+                <Image
+                  src={qrCodeUrl}
+                  alt="QR Code MFA"
+                  width={160}
+                  height={160}
+                  unoptimized
+                  className="mx-auto w-40 h-40"
+                />
                 {totpSecret && (
                   <p className="text-[10px] text-muted font-mono break-all">
                     Chave manual: {totpSecret}

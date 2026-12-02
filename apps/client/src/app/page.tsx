@@ -81,6 +81,7 @@ export default function ClientDashboardPage() {
 
   const handleGenerateSummary = async () => {
     setLoadingSummary(true);
+    setDailySummary("");
     try {
       const res = await fetch("/api/ia/assist", {
         method: "POST",
@@ -88,8 +89,43 @@ export default function ClientDashboardPage() {
         body: JSON.stringify({
           action: "daily_summary",
           content: `Demandas abertas: ${demandsList.length}. Compromissos próximos: ${agendaEvents.length}.`,
+          stream: true,
         }),
       });
+
+      const contentType = res.headers.get("content-type") || "";
+      if (res.ok && contentType.includes("text/event-stream") && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let accumulated = "";
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line.startsWith("data:")) continue;
+            const payload = line.slice(5).trim();
+            if (!payload || payload === "[DONE]") continue;
+            try {
+              const parsed = JSON.parse(payload);
+              if (typeof parsed?.text === "string") {
+                accumulated += parsed.text;
+                setDailySummary(accumulated);
+              }
+            } catch {
+              // Ignora fragmentos parciais
+            }
+          }
+        }
+        return;
+      }
+
       const data = await res.json();
       if (res.ok && data.result) {
         setDailySummary(data.result);

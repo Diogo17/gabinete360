@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
 import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
+import { checkRateLimitAsync } from '@/lib/rate-limit';
+import { withSpan } from '@/lib/telemetry';
 import {
   computeDocumentHash,
   createChainedAuditEvent,
@@ -58,20 +60,39 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const rateLimit = await checkRateLimitAsync(`signature:request:${organizationId}:${user.id}`, {
+      windowMs: 60 * 1000,
+      maxRequests: 20,
+    });
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: 'Limite de solicitações de assinatura atingido. Aguarde alguns segundos.' },
+        { status: 429 }
+      );
+    }
+
     const documentHash = computeDocumentHash(content);
     const { rawCode, codeHash } = generateOpaqueVerificationCode();
     const policyEval = evaluateSignaturePolicy(null, requestedLevel as SignatureLevel);
     const requestId = randomUUID();
 
-    const { error: insertError } = await supabase.from('signature_requests').insert({
-      id: requestId,
-      organization_id: organizationId,
-      document_id: documentId,
-      requested_by: user.id,
-      requested_level: requestedLevel,
-      document_hash: documentHash,
-      status: 'pending',
-    });
+    const { error: insertError } = await withSpan(
+      'signature.request.create',
+      {
+        'tenant.organization_id': organizationId,
+        'signature.requested_level': requestedLevel,
+      },
+      async () =>
+        supabase.from('signature_requests').insert({
+          id: requestId,
+          organization_id: organizationId,
+          document_id: documentId,
+          requested_by: user.id,
+          requested_level: requestedLevel,
+          document_hash: documentHash,
+          status: 'pending',
+        })
+    );
 
     if (insertError) {
       return NextResponse.json(

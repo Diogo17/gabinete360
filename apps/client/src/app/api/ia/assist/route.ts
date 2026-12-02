@@ -1,12 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
+import { checkRateLimitAsync } from "@/lib/rate-limit";
+import { withSpan } from "@/lib/telemetry";
 
 const AssistSchema = z.object({
   organizationId: z.string().uuid("organizationId inválido.").optional(),
   action: z.enum(["triage", "draft_legislative", "daily_summary"]),
   content: z.string().trim().min(1, "content é obrigatório.").max(8000),
   context: z.string().trim().max(4000).optional(),
+  stream: z.boolean().optional().default(false),
 });
 
 /* ------------------------------------------------------------------ */
@@ -46,7 +49,7 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { organizationId, action, content, context } = parsed.data;
+    const { organizationId, action, content, context, stream } = parsed.data;
 
     let membershipQuery = supabase
       .from("memberships")
@@ -63,6 +66,17 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { error: "Acesso negado. Usuário sem vínculo ativo com o gabinete." },
         { status: 403 }
+      );
+    }
+
+    const rateLimit = await checkRateLimitAsync(`ia:assist:${membership.organization_id}:${user.id}`, {
+      windowMs: 60 * 1000,
+      maxRequests: 20,
+    });
+    if (!rateLimit.allowed) {
+      return NextResponse.json(
+        { error: "Limite de requisições do assistente de IA atingido. Aguarde alguns segundos." },
+        { status: 429 }
       );
     }
 
@@ -108,53 +122,67 @@ Responda SOMENTE com o JSON, sem texto adicional.`,
     }
 
     /* ---------------------------------------------------------------- */
-    /*  Chamada à API Gemini com retry + fallback entre modelos         */
+    /*  Chamada à API Gemini com retry + fallback + streaming opcional  */
     /* ---------------------------------------------------------------- */
+    const wantsStream = Boolean(stream && action !== "triage");
     const MAX_RETRIES_PER_MODEL = 2;
-    let response: Response | null = null;
-    let usedModel = PRIMARY_GEMINI_MODEL;
 
-    for (const candidateModel of MODEL_CANDIDATES) {
-      usedModel = candidateModel;
-      let shouldStop = false;
+    const { response, usedModel } = await withSpan(
+      "ia.assist.generate",
+      {
+        "ia.action": action,
+        "ia.stream": wantsStream,
+        "tenant.organization_id": membership.organization_id,
+      },
+      async (span) => {
+        let lastResponse: Response | null = null;
+        let selectedModel = PRIMARY_GEMINI_MODEL;
 
-      for (let attempt = 0; attempt < MAX_RETRIES_PER_MODEL; attempt++) {
-        response = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${candidateModel}:generateContent?key=${apiKey}`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              systemInstruction: { parts: [{ text: systemPrompt }] },
-              contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-              generationConfig,
-            }),
+        for (const candidateModel of MODEL_CANDIDATES) {
+          selectedModel = candidateModel;
+          let shouldStop = false;
+
+          for (let attempt = 0; attempt < MAX_RETRIES_PER_MODEL; attempt++) {
+            const endpoint = wantsStream ? "streamGenerateContent?alt=sse&" : "generateContent?";
+            lastResponse = await fetch(
+              `https://generativelanguage.googleapis.com/v1beta/models/${candidateModel}:${endpoint}key=${apiKey}`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  systemInstruction: { parts: [{ text: systemPrompt }] },
+                  contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+                  generationConfig,
+                }),
+              }
+            );
+
+            if (lastResponse.ok) {
+              span.setAttribute("ia.model", candidateModel);
+              shouldStop = true;
+              break;
+            }
+
+            if (lastResponse.status !== 503 && lastResponse.status !== 404 && lastResponse.status !== 429) {
+              shouldStop = true;
+              break;
+            }
+
+            if (lastResponse.status === 404) {
+              break;
+            }
+
+            if (attempt < MAX_RETRIES_PER_MODEL - 1) {
+              await new Promise((r) => setTimeout(r, 800 * Math.pow(2, attempt)));
+            }
           }
-        );
 
-        if (response.ok) {
-          shouldStop = true;
-          break;
+          if (shouldStop) break;
         }
 
-        // Erros de chave/permissão/payload não mudam trocando de modelo
-        if (response.status !== 503 && response.status !== 404 && response.status !== 429) {
-          shouldStop = true;
-          break;
-        }
-
-        // Para 404, passar imediatamente para o próximo modelo de fallback
-        if (response.status === 404) {
-          break;
-        }
-
-        if (attempt < MAX_RETRIES_PER_MODEL - 1) {
-          await new Promise((r) => setTimeout(r, 800 * Math.pow(2, attempt)));
-        }
+        return { response: lastResponse, usedModel: selectedModel };
       }
-
-      if (shouldStop) break;
-    }
+    );
 
     if (!response || !response.ok) {
       const errorBody = response ? await response.text() : "No response";
@@ -174,6 +202,61 @@ Responda SOMENTE com o JSON, sem texto adicional.`,
         { error: userMessage },
         { status: 502 }
       );
+    }
+
+    if (wantsStream && response.body) {
+      const encoder = new TextEncoder();
+      const decoder = new TextDecoder();
+      const upstreamReader = response.body.getReader();
+
+      const sseStream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          let buffer = "";
+          try {
+            while (true) {
+              const { value, done } = await upstreamReader.read();
+              if (done) break;
+              buffer += decoder.decode(value, { stream: true });
+              const lines = buffer.split("\n");
+              buffer = lines.pop() ?? "";
+
+              for (const rawLine of lines) {
+                const line = rawLine.trim();
+                if (!line.startsWith("data:")) continue;
+                const jsonPart = line.slice(5).trim();
+                if (!jsonPart || jsonPart === "[DONE]") continue;
+                try {
+                  const chunk = JSON.parse(jsonPart);
+                  const textDelta = chunk?.candidates?.[0]?.content?.parts?.[0]?.text;
+                  if (typeof textDelta === "string" && textDelta.length > 0) {
+                    controller.enqueue(
+                      encoder.encode(`data: ${JSON.stringify({ text: textDelta, model: usedModel })}\n\n`)
+                    );
+                  }
+                } catch {
+                  // Ignora fragmentos parciais malformados de SSE
+                }
+              }
+            }
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+          } catch (streamErr) {
+            controller.error(streamErr);
+          } finally {
+            controller.close();
+          }
+        },
+        cancel() {
+          upstreamReader.cancel().catch(() => undefined);
+        },
+      });
+
+      return new Response(sseStream, {
+        headers: {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+        },
+      });
     }
 
     const data = await response.json();

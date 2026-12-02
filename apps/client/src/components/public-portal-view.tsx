@@ -2,6 +2,7 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { Card, Badge, Button, Input, Textarea } from "@gabinete360/ui";
 import {
   Send,
@@ -196,9 +197,11 @@ export function PublicPortalView({ initialData }: { initialData: PublicPortalPay
       <header className="bg-white border-b border-[#E8EEEA] sticky top-0 z-40">
         <div className="max-w-6xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <img
+            <Image
               src="/icon.svg"
               alt="Gabinete Digital 360°"
+              width={40}
+              height={40}
               className="h-10 w-10 rounded-xl object-contain shadow-xs shrink-0"
             />
             <div className="min-w-0">
@@ -244,9 +247,12 @@ export function PublicPortalView({ initialData }: { initialData: PublicPortalPay
         <div className="max-w-6xl mx-auto grid grid-cols-1 md:grid-cols-3 gap-8 items-center">
           <div className="md:col-span-1 flex flex-col items-center md:items-start text-center md:text-left">
             {profile.avatarUrl ? (
-              <img
+              <Image
                 src={profile.avatarUrl}
                 alt={profile.legislatorName}
+                width={128}
+                height={128}
+                unoptimized
                 className="h-32 w-32 rounded-2xl object-cover border-4 border-white shadow-md"
               />
             ) : (

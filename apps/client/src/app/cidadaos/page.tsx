@@ -39,6 +39,8 @@ import {
   Clock,
   UserCheck,
   Building,
+  Download,
+  ShieldAlert,
 } from "lucide-react";
 import { type DemoCitizen } from "../../lib/types/domain";
 import { citizenSchema, validateForm } from "../../lib/validation/schemas";
@@ -64,6 +66,10 @@ export default function CidadaosPage() {
   const [uiState, setUiState] = useState<"normal" | "loading" | "empty" | "error">("normal");
   const [selectedCitizen, setSelectedCitizen] = useState<DemoCitizen | null>(null);
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
+  const [lgpdBusy, setLgpdBusy] = useState(false);
+  const [lgpdFeedback, setLgpdFeedback] = useState<string | null>(null);
+  const [anonymizeReason, setAnonymizeReason] = useState("");
+  const [showAnonymizeConfirm, setShowAnonymizeConfirm] = useState(false);
 
   // Form State
   const [name, setName] = useState("");
@@ -132,6 +138,91 @@ export default function CidadaosPage() {
     setEmail("");
     setNotes("");
     setFormErrors({});
+  };
+
+  const isPersistedUuid = (id: string) =>
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id);
+
+  const handleExportLgpd = async (citizen: DemoCitizen) => {
+    if (!isPersistedUuid(citizen.id)) {
+      setLgpdFeedback("Registro ainda não sincronizado com o banco de dados.");
+      return;
+    }
+    setLgpdBusy(true);
+    setLgpdFeedback(null);
+    try {
+      const params = new URLSearchParams({ citizenId: citizen.id });
+      if (organization?.id) params.set("organizationId", organization.id);
+      const res = await fetch(`/api/lgpd/citizen-rights?${params.toString()}`);
+      const payload = await res.json();
+      if (!res.ok) {
+        setLgpdFeedback(payload?.error || "Falha ao exportar dados do titular.");
+        return;
+      }
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `lgpd-titular-${citizen.id.slice(0, 8)}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setLgpdFeedback("Dados exportados com sucesso (Art. 18 LGPD).");
+    } catch {
+      setLgpdFeedback("Erro de conexão ao exportar dados.");
+    } finally {
+      setLgpdBusy(false);
+    }
+  };
+
+  const handleAnonymizeLgpd = async (citizen: DemoCitizen) => {
+    if (!isPersistedUuid(citizen.id)) {
+      setLgpdFeedback("Registro ainda não sincronizado com o banco de dados.");
+      return;
+    }
+    if (anonymizeReason.trim().length < 5) {
+      setLgpdFeedback("Informe um motivo com ao menos 5 caracteres.");
+      return;
+    }
+    setLgpdBusy(true);
+    setLgpdFeedback(null);
+    try {
+      const res = await fetch("/api/lgpd/citizen-rights", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "anonymize",
+          citizenId: citizen.id,
+          ...(organization?.id ? { organizationId: organization.id } : {}),
+          reason: anonymizeReason.trim(),
+        }),
+      });
+      const payload = await res.json();
+      if (!res.ok) {
+        setLgpdFeedback(payload?.error || "Não foi possível anonimizar o titular.");
+        return;
+      }
+      const updatedCitizen: DemoCitizen = {
+        ...citizen,
+        name: "Titular Anonimizado (LGPD)",
+        display_name: "Titular Anonimizado (LGPD)",
+        phone: "",
+        email: null,
+        tags: [],
+        notes: `[Anonimizado conforme Art. 18 da LGPD | Motivo: ${anonymizeReason.trim()}]`,
+        status: "inactive",
+      };
+      setCitizens((prev) => prev.map((c) => (c.id === citizen.id ? updatedCitizen : c)));
+      setSelectedCitizen(updatedCitizen);
+      setShowAnonymizeConfirm(false);
+      setAnonymizeReason("");
+      setLgpdFeedback("Titular anonimizado com segurança.");
+    } catch {
+      setLgpdFeedback("Erro de conexão ao processar anonimização.");
+    } finally {
+      setLgpdBusy(false);
+    }
   };
 
   return (
@@ -409,6 +500,74 @@ export default function CidadaosPage() {
                       <div className="text-[11px] text-ink">
                         Este munícipe possui <strong>{selectedCitizen.demands_count} atendimentos</strong> vinculados ao seu cadastro.
                       </div>
+                    </div>
+
+                    <div className="pt-3 border-t border-line space-y-2">
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
+                        Governança &amp; LGPD (Art. 18)
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={lgpdBusy}
+                          onClick={() => handleExportLgpd(selectedCitizen)}
+                        >
+                          <Download className="h-3.5 w-3.5 mr-1" /> Exportar Dados
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={lgpdBusy}
+                          className="text-red-700 hover:bg-red-50"
+                          onClick={() => {
+                            setShowAnonymizeConfirm((v) => !v);
+                            setLgpdFeedback(null);
+                          }}
+                        >
+                          <ShieldAlert className="h-3.5 w-3.5 mr-1" /> Anonimizar
+                        </Button>
+                      </div>
+
+                      {showAnonymizeConfirm && (
+                        <div className="p-2.5 rounded border border-red-200 bg-red-50/70 space-y-2">
+                          <p className="text-[11px] text-red-900">
+                            Esta ação remove dados pessoais identificáveis preservando protocolos de atendimento.
+                          </p>
+                          <Input
+                            value={anonymizeReason}
+                            onChange={(e) => setAnonymizeReason(e.target.value)}
+                            placeholder="Motivo / Nº da solicitação do titular..."
+                          />
+                          <div className="flex justify-end gap-2">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setShowAnonymizeConfirm(false)}
+                            >
+                              Cancelar
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="primary"
+                              size="sm"
+                              disabled={lgpdBusy}
+                              onClick={() => handleAnonymizeLgpd(selectedCitizen)}
+                            >
+                              Confirmar Anonimização
+                            </Button>
+                          </div>
+                        </div>
+                      )}
+
+                      {lgpdFeedback && (
+                        <p className="text-[11px] text-ink bg-paper p-2 rounded border border-line">
+                          {lgpdFeedback}
+                        </p>
+                      )}
                     </div>
                   </CardContent>
                 </Card>

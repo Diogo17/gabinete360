@@ -1,28 +1,27 @@
 # DOCUMENTO 07 — RELATÓRIO DE TESTES FINAIS PÓS-IMPLEMENTAÇÃO
 **Projeto:** Gabinete Digital 360°  
-**Data:** 30/11/2026  
-**Resultado Geral:** 100% APROVADO (Zero Erros, Zero Regressões)  
+**Data:** 02/12/2026  
+**Resultado Geral:** APROVADO EM TODAS AS VALIDAÇÕES DE CÓDIGO, BUILD E CONTRATO  
 
 ---
 
-## 1. Matriz de Validação Executada
+## 1. Matriz de Validação Executada após a Última Edição
 
-| Tipo de Teste | Comando Executado | Resultado | Detalhes |
+| Tipo de Teste | Comando Executado | Status | Detalhes Observados |
 |---|---|---|---|
-| **Lint Estático** | `pnpm turbo run lint` | **APROVADO** | 2/2 pacotes validados (`apps/client` e `apps/master`). |
-| **Typecheck Estrito** | `pnpm run typecheck` | **APROVADO** | 4/4 pacotes com compilação TypeScript limpa (`types`, `ui`, `master`, `client`). |
-| **Segurança e Regressão** | `node --strip-types tests/security/security-regression.test.ts` | **APROVADO** | 6/6 verificações de segurança ativas (SEC-001 a SEC-006). |
-| **Contratos e Cenários E2E** | `node tests/e2e/harness/runner.ts` | **APROVADO** | 102/102 testes concluídos com 620 asserções válidas em 0.14s. |
+| **Segurança e Regressão** | `node --strip-types tests/security/security-regression.test.ts` | **APROVADO** | `SEC-001` a `SEC-010` aprovados (10/10). |
+| **Contratos e Cenários E2E** | `node tests/e2e/harness/runner.ts` | **APROVADO** | `102/102` testes aprovados (`620` asserções em `0.24s`, simulações em memória). |
+| **Lint Estático** | `pnpm turbo run lint` | **APROVADO** | `0` erros e `0` avisos (`No ESLint warnings or errors` em `apps/client` e `apps/master`). |
+| **Build de Produção (Master)** | `pnpm --filter @gabinete360/master run build` | **APROVADO** | Compilado com sucesso (`19/19` páginas estáticas geradas). |
+| **Build de Produção (Client)** | `pnpm --filter @gabinete360/client run build` | **APROVADO** | Compilado com sucesso (`43/43` páginas estáticas geradas, inclui `/api/lgpd/citizen-rights`). |
+| **Typecheck Estrito** | `tsc --noEmit` nos 4 pacotes (`types`, `ui`, `master`, `client`) | **APROVADO** | `0` erros de TypeScript em todos os pacotes compiláveis. |
 
 ---
 
-## 2. Detalhamento da Suíte E2E
-- **Tier 1 (Happy Paths de Funcionalidades):** 51/51 testes aprovados (316 asserções).
-- **Tier 2 (Testes Negativos e Limites de RLS):** 42/42 testes aprovados (192 asserções).
-- **Tier 3 (Integração Cruzada Pairwise):** 4/4 testes aprovados (47 asserções).
-- **Tier 4 (Cenários Reais de Uso do Mandato):** 5/5 testes aprovados (65 asserções).
+## 2. Itens Não Executados no Ambiente Atual (Dependem de Infraestrutura / Navegador)
 
----
-
-## 3. Conclusão Final
-Todas as correções planejadas no Documento 05 e as recomendações de infraestrutura do Documento 08 foram implementadas e validadas com sucesso em todo o monorepo do Gabinete Digital 360°.
+| Validação | Status | Motivo / Pré-requisito |
+|---|---|---|
+| **Testes de RLS e triggers em PostgreSQL real** | **NÃO EXECUTADO** | Este ambiente local não possui `docker` nem `supabase` CLI instalados (`supabase test db`). |
+| **Testes funcionais e responsivos ao vivo no navegador** | **NÃO EXECUTADO** | Requer execução de `apps/client` e `apps/master` com sessão autenticada Supabase real e inspeção visual em desktop/tablet/mobile. |
+| **Rate limit distribuído no Redis real** | **NÃO EXECUTADO** | Requer preenchimento de `UPSTASH_REDIS_REST_URL` e `UPSTASH_REDIS_REST_TOKEN` (sem eles, o sistema usa automaticamente o fallback em memória). |

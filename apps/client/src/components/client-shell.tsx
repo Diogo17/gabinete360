@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import Image from "next/image";
 import { useRouter, usePathname } from "next/navigation";
 import { useOrganization } from "../lib/tenant/context";
 import { OrganizationSwitcher } from "./org-switcher";
@@ -190,9 +191,11 @@ export function ClientShell({
       brandSubtitle="DM IA STUDIO"
       logoNode={
         <div className="flex items-center gap-2.5 min-w-0">
-          <img
+          <Image
             src="/icon.svg"
             alt="Gabinete 360°"
+            width={36}
+            height={36}
             className="h-9 w-9 shrink-0 rounded-xl object-contain shadow-xs"
           />
           <div className="flex flex-col min-w-0">

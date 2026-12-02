@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Image from "next/image";
 import {
   QrCode,
   Send,
@@ -483,7 +484,14 @@ export default function WhatsAppPage() {
 
             {qrCode && (
               <div className="flex flex-col items-center gap-2 rounded-lg border border-line bg-paper/50 p-4">
-                <img src={qrCode} alt="WhatsApp QR Code" className="h-52 w-52 rounded bg-white p-1" />
+                <Image
+                  src={qrCode}
+                  alt="WhatsApp QR Code"
+                  width={208}
+                  height={208}
+                  unoptimized
+                  className="h-52 w-52 rounded bg-white p-1"
+                />
                 <span className="text-xs font-medium text-ink">
                   Escaneie em WhatsApp &gt; Dispositivos conectados &gt; Conectar dispositivo
                 </span>

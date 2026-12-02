@@ -66,4 +66,65 @@ assert.equal(
   "SEC-006 regression: membership check missing in /api/ia/caption"
 );
 
-console.log("✔ Security regression checks passed (SEC-001..SEC-006)");
+// SEC-007: Next.js security headers (CSP, X-Frame-Options, HSTS, nosniff) in client and master
+for (const cfgPath of ["apps/client/next.config.ts", "apps/master/next.config.ts"]) {
+  const cfg = read(cfgPath);
+  for (const header of [
+    "Content-Security-Policy",
+    "X-Frame-Options",
+    "Strict-Transport-Security",
+    "X-Content-Type-Options",
+  ]) {
+    assert.equal(
+      cfg.includes(header),
+      true,
+      `SEC-007 regression: security header ${header} missing in ${cfgPath}`
+    );
+  }
+}
+
+// SEC-008: Rate limiting enforced across public, IA, and signature endpoints (with Upstash support)
+const rateLimitLib = read("apps/client/src/lib/rate-limit.ts");
+assert.equal(
+  rateLimitLib.includes("@upstash/ratelimit"),
+  true,
+  "SEC-008 regression: @upstash/ratelimit integration missing in rate-limit.ts"
+);
+for (const routePath of [
+  "apps/client/src/app/api/public/intake/route.ts",
+  "apps/client/src/app/api/ia/assist/route.ts",
+  "apps/client/src/app/api/ia/caption/route.ts",
+  "apps/client/src/app/api/ia/meeting/route.ts",
+  "apps/client/src/app/api/ia/briefing/route.ts",
+  "apps/client/src/app/api/signature/request/route.ts",
+  "apps/client/src/app/api/signature/verify/route.ts",
+]) {
+  const routeSrc = read(routePath);
+  assert.equal(
+    routeSrc.includes("checkRateLimitAsync"),
+    true,
+    `SEC-008 regression: checkRateLimitAsync missing in ${routePath}`
+  );
+}
+
+// SEC-009: OpenTelemetry instrumentation registered in both apps
+for (const instrPath of ["apps/client/src/instrumentation.ts", "apps/master/src/instrumentation.ts"]) {
+  const instr = read(instrPath);
+  assert.equal(
+    instr.includes("registerOTel"),
+    true,
+    `SEC-009 regression: registerOTel missing in ${instrPath}`
+  );
+}
+
+// SEC-010: LGPD Art. 18 endpoint must isolate by organization_id and require ADMIN_ROLES for anonymization
+const lgpdRoute = read("apps/client/src/app/api/lgpd/citizen-rights/route.ts");
+assert.equal(
+  lgpdRoute.includes('.from("memberships")') &&
+    lgpdRoute.includes("organization_id") &&
+    lgpdRoute.includes("ADMIN_ROLES"),
+  true,
+  "SEC-010 regression: tenant isolation or ADMIN_ROLES check missing in /api/lgpd/citizen-rights"
+);
+
+console.log("✔ Security regression checks passed (SEC-001..SEC-010)");

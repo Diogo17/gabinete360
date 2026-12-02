@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { ClientShell } from "../../components/client-shell";
 import { useOrganization } from "../../lib/tenant/context";
 import { saveParliamentaryPortalProfile } from "../../lib/actions/profile";
@@ -284,9 +285,12 @@ export default function ConfiguracoesPerfilPage() {
                 <div className="flex flex-col sm:flex-row sm:items-center gap-4 pb-4 border-b border-line">
                   <div className="h-20 w-20 rounded-xl bg-paper border border-line overflow-hidden grid place-items-center shrink-0">
                     {avatarUrl ? (
-                      <img
+                      <Image
                         src={avatarUrl}
                         alt={legislatorName || "Foto do Parlamentar"}
+                        width={80}
+                        height={80}
+                        unoptimized
                         className="h-full w-full object-cover"
                       />
                     ) : (

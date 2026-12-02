@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { extractPhoneFromJid, extractTextFromApiContent } from "@/lib/whatsapp/client";
+import { withSpan } from "@/lib/telemetry";
 
 function getAdminSupabase() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -58,6 +59,15 @@ export async function POST(req: NextRequest) {
     if (!instanceRow) {
       return NextResponse.json({ ok: true, ignored: "instance_not_found" });
     }
+
+    return await withSpan(
+      "whatsapp.webhook.process",
+      {
+        "whatsapp.event": event,
+        "whatsapp.instance": instanceName,
+        "tenant.gabinete_id": instanceRow.gabinete_id,
+      },
+      async () => {
 
     // 1. Atualização de QR Code (qrcode.update / QRCODE_UPDATED)
     if ((event === "qrcode.update" || event === "QRCODE_UPDATED") && data) {
@@ -210,6 +220,8 @@ export async function POST(req: NextRequest) {
     }
 
     return NextResponse.json({ ok: true, event, instance: instanceName });
+      }
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : "Webhook error";
     return NextResponse.json({ error: message }, { status: 500 });

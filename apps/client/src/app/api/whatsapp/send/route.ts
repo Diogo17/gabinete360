@@ -7,6 +7,7 @@ import {
   resolveActiveWhatsAppNode,
   extractPhoneFromJid,
 } from "@/lib/whatsapp/client";
+import { withSpan } from "@/lib/telemetry";
 
 const SendMessageSchema = z.object({
   gabineteId: z.string().uuid(),
@@ -83,30 +84,37 @@ export async function POST(req: NextRequest) {
     const normalizedPhone = number.includes("@") ? extractPhoneFromJid(number) : number.replace(/\D/g, "");
     const antiBanDelayMs = Math.floor(800 + Math.random() * 1200);
 
-    const result =
-      mediaUrl && mediaType
-        ? await whatsappClient.sendMedia(
-            instanceRow.instance_name,
-            instanceRow.instance_token,
-            {
-              number: normalizedPhone,
-              mediatype: mediaType,
-              media: mediaUrl,
-              caption: text,
-              delayMs: antiBanDelayMs,
-            },
-            nodeConfig
-          )
-        : await whatsappClient.sendText(
-            instanceRow.instance_name,
-            instanceRow.instance_token,
-            {
-              number: normalizedPhone,
-              text: text!.trim(),
-              delayMs: antiBanDelayMs,
-            },
-            nodeConfig
-          );
+    const result = await withSpan(
+      "whatsapp.send.message",
+      {
+        "tenant.gabinete_id": gabineteId,
+        "whatsapp.media_type": mediaType ?? "text",
+      },
+      async () =>
+        mediaUrl && mediaType
+          ? await whatsappClient.sendMedia(
+              instanceRow.instance_name,
+              instanceRow.instance_token,
+              {
+                number: normalizedPhone,
+                mediatype: mediaType,
+                media: mediaUrl,
+                caption: text,
+                delayMs: antiBanDelayMs,
+              },
+              nodeConfig
+            )
+          : await whatsappClient.sendText(
+              instanceRow.instance_name,
+              instanceRow.instance_token,
+              {
+                number: normalizedPhone,
+                text: text!.trim(),
+                delayMs: antiBanDelayMs,
+              },
+              nodeConfig
+            )
+    );
 
     const remoteJid = result.keyRemoteJid || `${normalizedPhone}@s.whatsapp.net`;
     const keyId = result.keyId ?? result.key?.id ?? null;

@@ -12,8 +12,12 @@
   "dependencies": {
     "@gabinete360/types": "workspace:*",
     "@gabinete360/ui": "workspace:*",
+    "@opentelemetry/api": "^1.10.0",
     "@supabase/ssr": "^0.5.2",
     "@supabase/supabase-js": "^2.47.10",
+    "@upstash/ratelimit": "^2.2.4",
+    "@upstash/redis": "^1.41.1",
+    "@vercel/otel": "^2.3.0",
     "lucide-react": "^0.468.0",
     "next": "^15.1.0",
     "react": "^19.0.0",

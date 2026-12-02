@@ -1,37 +1,33 @@
 # DOCUMENTO 04 — PESQUISA DE TECNOLOGIAS E FRAMEWORKS
 **Projeto:** Gabinete Digital 360°  
-**Data:** 30/11/2026  
-**Finalidade:** Análise comparativa e embasamento técnico para modernização sustentável  
+**Data da Consulta:** 01/12/2026  
+**Finalidade:** Análise comparativa e embasamento técnico com fontes oficiais  
 
 ---
 
-## 1. Tecnologias Analisadas
+## 1. Tecnologias Avaliadas e Adotadas
 
-### 1.1 Modelos de Inteligência Artificial Generativa
-- **Situação Atual:** As rotas utilizam prioritariamente chamadas REST diretas à API Google Gemini com referências a `gemini-2.5-flash`, `gemini-1.5-flash` e `gemini-3.5-flash-lite`.
-- **Evolução de Mercado:**
-  - `gemini-3.8-flash`: Modelo de alto desempenho multimodal com velocidade extrema para triagem e classificação de texto.
-  - `gemini-3.5-flash-lite`: Ideal para resumos de alto volume e baixo custo computacional.
-- **Recomendação Técnica:** Adotar formalmente a família `gemini-3.x` como padrão em todos os endpoints de IA (`assist`, `caption`, `meeting`, `briefing`), mantendo `gemini-3.5-flash-lite` como fallback padrão de menor latência.
+### 1.1 Framework Web — Next.js 15 (`^15.1.0`, instalado `15.5.29`) + React 19
+- **Avaliação:** O projeto já opera na série estável Next.js 15.5 com suporte nativo a React 19, `next.config.ts`, `instrumentation.ts` estável e runtime Node.js em middleware. Não há ganho técnico em migrar de framework.
+- **Fonte Oficial:** Next.js 15 Upgrade & Release Notes — https://nextjs.org/docs/app/building-your-application/upgrading/version-15 (consultado em 01/12/2026).
 
-### 1.2 SDK de Inteligência Artificial (Vercel AI SDK vs Chamadas REST)
-- **Situação Atual:** Chamadas manuais com `fetch` à URL `generativelanguage.googleapis.com/v1beta/models/...`.
-- **Alternativa:** `@google/genai` (SDK oficial do Google) ou `ai` (Vercel AI SDK com provedor Google).
-- **Vantagens:** Tipagem nativa, tratamento robusto de streaming, retries automáticos com backoff exponencial e suporte a structured outputs via Zod.
-- **Plano de Transição:** Manter as rotas atuais estáveis no curto prazo com a API REST parametrizada, planejando a unificação sob o SDK `@google/genai` na próxima fase de evolução.
+### 1.2 Modelos e SDK de IA Generativa — Google Gemini (`@google/genai` vs REST + SSE)
+- **Situação Atual:** Endpoints REST parametrizados com `GEMINI_MODEL` e suporte a `streamGenerateContent?alt=sse` (`ReadableStream`) em `/api/ia/assist`, usando modelos da família 3.x (`gemini-3.5-flash-lite`, `gemini-3.8-flash`).
+- **Evolução Oficial:** O pacote legado `@google/generative-ai` foi descontinuado em favor do SDK oficial `@google/genai` (repositório `googleapis/js-genai`).
+- **Recomendação:** Manter as rotas REST atuais em produção por simplicidade e adotar `@google/genai` quando houver necessidade de *function calling* complexo ou *context caching*.
+- **Fontes Oficiais:**
+  - Google GenAI JS SDK: https://github.com/googleapis/js-genai e https://www.npmjs.com/package/@google/genai (consultado em 01/12/2026).
+  - Gemini API Docs: https://ai.google.dev/ (consultado em 01/12/2026).
 
-### 1.3 Camada de Aplicação Web (Next.js 15)
-- **Situação Atual:** Next.js 15.0.3 com App Router e Server Actions.
-- **Avaliação:** O projeto já se encontra na versão moderna do ecossistema React/Next.js, com suporte a React Server Components, TypeScript estrito e Turbopack. Não há justificativa técnica para migração ou rewrite de arquitetura.
+### 1.3 Rate Limiting Distribuído — `@upstash/ratelimit` (`^2.2.4`) + `@upstash/redis` (`^1.41.1`)
+- **Problema Resolvido:** Rate limiters baseados apenas em `Map` em memória perdem estado entre cold starts e múltiplas instâncias serverless na Vercel.
+- **Solução Adotada:** `@upstash/ratelimit` com algoritmo `Ratelimit.slidingWindow` sobre HTTP/REST (compatível com serverless e Edge) e fallback transparente para memória local quando variáveis Redis não estiverem configuradas.
+- **Fontes Oficiais:**
+  - Upstash Ratelimit Docs: https://upstash.com/docs/redis/sdks/ratelimit-ts/gettingstarted (consultado em 01/12/2026).
+  - Pacote npm: https://www.npmjs.com/package/@upstash/ratelimit (consultado em 01/12/2026).
 
-### 1.4 Banco de Dados e Cache (PostgreSQL + Supabase + Redis/Upstash)
-- **Situação Atual:** PostgreSQL com Supabase para dados relacionais e rate limiting em memória (`Map<string, number[]>`).
-- **Avaliação de Modernização:** O rate limiting em memória em funções serverless é efêmero por instância. Para produção de alta escala, recomenda-se a integração futura com Upstash Redis (`@upstash/ratelimit`) para persistência distribuída das janelas de requisição entre múltiplos nós da Vercel.
-
----
-
-## 2. Referências Técnicas Consultadas
-1. **Google Gemini API Documentation:** Especificações de modelos Gemini 3.5 e 3.8 Flash (`ai.google.dev`).
-2. **Supabase Row Level Security Guide:** Melhores práticas de multitenancy e predicados de segurança PostgreSQL (`supabase.com/docs/guides/database/postgres/row-level-security`).
-3. **Next.js 15 Documentation:** Padrões de arquitetura App Router e otimização de Server Actions (`nextjs.org/docs`).
-4. **OWASP API Security Top 10 (2023):** Recomendações de controle de acesso (BOLA/IDOR), validação de entrada e autenticação segura de webhooks.
+### 1.4 Observabilidade — `@vercel/otel` (`^2.3.0`) + `@opentelemetry/api` (`^1.10.0`)
+- **Solução Adotada:** Instrumentação automática de rotas Next.js, `fetch` e SSR via `registerOTel` em `src/instrumentation.ts`, combinada com spans customizados (`withSpan`) nos fluxos críticos (IA, WhatsApp, Assinatura e LGPD).
+- **Fontes Oficiais:**
+  - Vercel Tracing / OpenTelemetry: https://vercel.com/docs/tracing (consultado em 01/12/2026).
+  - Next.js Instrumentation Hook: https://nextjs.org/docs/app/guides/open-telemetry (consultado em 01/12/2026).
