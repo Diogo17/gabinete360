@@ -165,7 +165,7 @@ export const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(
                   onClick={() => toggleGroup(group.label)}
                   className="flex w-full items-center justify-between px-2 py-1.5 text-[11px] font-bold uppercase tracking-wider text-muted hover:text-ink hover:bg-paper/80 rounded transition-colors"
                 >
-                  <span className={cn(hasActiveItem && "text-green font-extrabold")}>
+                  <span className={cn(hasActiveItem && "text-tag-greenText font-extrabold")}>
                     {group.label}
                   </span>
                   <span className="text-muted/80">
@@ -188,8 +188,8 @@ export const Sidebar = React.forwardRef<HTMLElement, SidebarProps>(
                         className={cn(
                           "flex w-full items-center justify-between rounded-md px-2.5 py-2 text-xs font-medium transition-colors text-left",
                           item.active
-                            ? "bg-mint text-green font-bold shadow-xs border-l-2 border-green"
-                            : "text-[#65736d] hover:bg-mint/40 hover:text-ink"
+                            ? "bg-mint text-tag-greenText font-bold shadow-xs border-l-2 border-green"
+                            : "text-muted hover:bg-mint/50 hover:text-ink"
                         )}
                       >
                         <div className="flex items-center gap-2.5 min-w-0">

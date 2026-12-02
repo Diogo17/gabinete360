@@ -3,7 +3,7 @@
 import * as React from "react";
 import { cn } from "../../lib/utils";
 import { Sidebar, type NavGroup } from "./sidebar";
-import { Topbar, type BreadcrumbCrumb } from "./topbar";
+import { Topbar, type BreadcrumbCrumb, type AppNotification } from "./topbar";
 import { MobileNav } from "./mobile-nav";
 
 export interface AppShellProps {
@@ -22,6 +22,10 @@ export interface AppShellProps {
   userAvatarSrc?: string;
   userInitials?: string;
   notificationCount?: number;
+  notifications?: AppNotification[];
+  onNotificationClick?: () => void;
+  onNotificationItemClick?: (notification: AppNotification) => void;
+  onMarkAllNotificationsRead?: () => void;
   topbarActions?: React.ReactNode;
   sidebarFooter?: React.ReactNode;
   showDemoWatermark?: boolean;
@@ -46,6 +50,10 @@ export function AppShell({
   userAvatarSrc,
   userInitials = "G3",
   notificationCount = 0,
+  notifications,
+  onNotificationClick,
+  onNotificationItemClick,
+  onMarkAllNotificationsRead,
   topbarActions,
   sidebarFooter,
   showDemoWatermark = true,
@@ -96,6 +104,10 @@ export function AppShell({
           userAvatarSrc={userAvatarSrc}
           userInitials={userInitials}
           notificationCount={notificationCount}
+          notifications={notifications}
+          onNotificationClick={onNotificationClick}
+          onNotificationItemClick={onNotificationItemClick}
+          onMarkAllNotificationsRead={onMarkAllNotificationsRead}
           onMobileMenuClick={() => setMobileNavOpen(true)}
           onLogoutClick={onLogoutClick}
           onProfileClick={onProfileClick}

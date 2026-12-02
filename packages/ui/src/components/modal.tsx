@@ -62,7 +62,7 @@ export function Modal({
       {/* Modal Dialog */}
       <div
         className={cn(
-          "relative z-10 w-full rounded-xl border border-line bg-white shadow-modal transition-all animate-in zoom-in-95 duration-200 flex flex-col max-h-[90vh]",
+          "relative z-10 w-full rounded-xl border border-line bg-surface shadow-modal transition-all animate-in zoom-in-95 duration-200 flex flex-col max-h-[90vh]",
           size === "sm" && "max-w-md",
           size === "md" && "max-w-lg",
           size === "lg" && "max-w-2xl",

@@ -15,7 +15,7 @@ export const NoticeBanner = React.forwardRef<HTMLDivElement, NoticeBannerProps>(
         className={cn(
           "flex items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs transition-colors select-none",
           variant === "institutional" &&
-            "border-[#e7ebdc] bg-[#fbfcf5] text-[#64724f]",
+            "border-notice-border bg-notice-bg text-notice-text",
           variant === "warning" &&
             "border-gold/25 bg-tag-amberBg text-tag-amberText",
           variant === "info" &&

@@ -16,8 +16,8 @@ export const FilterChip = React.forwardRef<HTMLButtonElement, FilterChipProps>(
         className={cn(
           "inline-flex items-center gap-1.5 rounded-pill px-3 py-1.5 text-xs font-semibold transition-all select-none border min-h-[32px]",
           active
-            ? "border-green/30 bg-mint text-green shadow-xs font-bold"
-            : "border-line bg-white text-muted hover:border-line-dark hover:text-ink hover:bg-paper",
+            ? "border-green/35 bg-mint text-tag-greenText shadow-xs font-bold"
+            : "border-line bg-surface text-muted hover:border-line-dark hover:text-ink hover:bg-paper",
           className
         )}
         {...props}

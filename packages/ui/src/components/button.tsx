@@ -10,9 +10,9 @@ export const buttonVariants = cva(
         primary:
           "bg-green text-white hover:bg-green-hover active:bg-green-dark shadow-sm",
         secondary:
-          "bg-mint text-green hover:bg-mint-dark font-semibold",
+          "bg-mint text-tag-greenText hover:bg-mint-dark font-semibold",
         outline:
-          "border border-line bg-white text-ink hover:bg-paper hover:border-line-dark",
+          "border border-line bg-surface text-ink hover:bg-paper hover:border-line-dark",
         ghost:
           "text-muted hover:text-ink hover:bg-mint/60",
         danger:
@@ -25,7 +25,7 @@ export const buttonVariants = cva(
         md: "h-10 px-4 text-sm rounded-md gap-2",
         lg: "h-12 px-6 text-base rounded-lg gap-2.5",
         icon: "h-9 w-9 rounded-full p-0 flex items-center justify-center",
-        circle: "h-[34px] w-[34px] rounded-full border border-line bg-white text-muted hover:text-ink hover:border-muted p-0 flex items-center justify-center shadow-sm",
+        circle: "h-[34px] w-[34px] rounded-full border border-line bg-surface text-muted hover:text-ink hover:border-muted p-0 flex items-center justify-center shadow-sm",
       },
     },
     defaultVariants: {

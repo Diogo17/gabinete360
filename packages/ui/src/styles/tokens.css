@@ -6,7 +6,7 @@
 
 @layer base {
   :root {
-    /* Palette from prototipo/index.html */
+    /* Palette from prototipo/index.html (exact hex tokens preserved for design system contracts) */
     --ink: #172b27;
     --muted: #77847f;
     --line: #e8eeea;
@@ -19,6 +19,34 @@
     --gold: #c78c38;
     --red: #bb5d51;
     --blue: #557a98;
+
+    /* RGB channel tokens for Tailwind alpha utilities (Light Mode) */
+    --ink-rgb: 23 43 39;
+    --ink-light-rgb: 38 66 60;
+    --muted-rgb: 119 132 127;
+    --muted-light-rgb: 164 173 168;
+    --muted-dark-rgb: 84 96 91;
+    --line-rgb: 232 238 234;
+    --line-dark-rgb: 213 223 216;
+    --paper-rgb: 246 248 245;
+    --surface-rgb: 255 255 255;
+    --green-rgb: 23 107 82;
+    --green-hover-rgb: 18 84 64;
+    --green-dark-rgb: 13 58 44;
+    --green-light-rgb: 33 138 106;
+    --green-text-rgb: 23 107 82;
+    --mint-rgb: 232 243 237;
+    --mint-dark-rgb: 214 229 221;
+    --mint-light-rgb: 242 248 245;
+    --gold-rgb: 199 140 56;
+    --gold-hover-rgb: 168 116 43;
+    --gold-light-rgb: 255 244 223;
+    --red-rgb: 187 93 81;
+    --red-hover-rgb: 159 74 63;
+    --red-light-rgb: 250 236 234;
+    --blue-rgb: 85 122 152;
+    --blue-hover-rgb: 69 100 125;
+    --blue-light-rgb: 234 241 246;
 
     /* Semantic tokens */
     --background: #f6f8f5;
@@ -37,6 +65,13 @@
     --input: #e2e8e4;
     --ring: #176b52;
 
+    --background-rgb: 246 248 245;
+    --foreground-rgb: 23 43 39;
+    --card-rgb: 255 255 255;
+    --popover-rgb: 255 255 255;
+    --primary-rgb: 23 107 82;
+    --muted-bg-rgb: 235 240 236;
+
     /* Status tags */
     --tag-amber-bg: #fdf3e2;
     --tag-amber-text: #966723;
@@ -47,12 +82,27 @@
     --tag-red-bg: #fbedeb;
     --tag-red-text: #a13d31;
 
+    --tag-amber-bg-rgb: 253 243 226;
+    --tag-amber-text-rgb: 150 103 35;
+    --tag-blue-bg-rgb: 234 241 247;
+    --tag-blue-text-rgb: 60 101 133;
+    --tag-green-bg-rgb: 232 243 237;
+    --tag-green-text-rgb: 40 102 75;
+    --tag-red-bg-rgb: 251 237 235;
+    --tag-red-text-rgb: 161 61 49;
+
     /* Notice and Toast */
     --notice-bg: #f9fbf4;
     --notice-border: #e3ebd6;
     --notice-text: #596b44;
     --toast-bg: #15382d;
     --toast-text: #ffffff;
+
+    --notice-bg-rgb: 249 251 244;
+    --notice-border-rgb: 227 235 214;
+    --notice-text-rgb: 89 107 68;
+    --toast-bg-rgb: 21 56 45;
+    --toast-text-rgb: 255 255 255;
 
     /* Typography */
     --font-manrope: 'Manrope', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -69,84 +119,132 @@
 
   /* ==========================================================================
      MODO ESCURO / NOTURNO (DARK MODE)
-     Ativado automaticamente com classe .dark ou preferência do sistema
      ========================================================================== */
   .dark,
   [data-theme="dark"] {
-    --ink: #e5ece8;
-    --muted: #9aa8a3;
-    --line: #22352f;
-    --paper: #0f1916; /* Fundo escuro profundo e confortável */
-    --surface: #14221e; /* Superfície de cards com alto contraste e sem reflexo */
-    --green: #238b6d;
-    --green-hover: #2db38c;
+    --ink: #ebf3f0;
+    --muted: #a6b8b1;
+    --line: #274038;
+    --paper: #0f1916;
+    --surface: #152420;
+    --green: #1d8465;
+    --green-hover: #259e7a;
     --green-dark: #0a1512;
-    --mint: #173329;
-    --gold: #d49842;
-    --red: #d96253;
-    --blue: #6496bd;
+    --mint: #16362c;
+    --gold: #e0a54b;
+    --red: #e06d5e;
+    --blue: #76a8d0;
+
+    --ink-rgb: 235 243 240;
+    --ink-light-rgb: 205 222 216;
+    --muted-rgb: 166 184 177;
+    --muted-light-rgb: 194 209 203;
+    --muted-dark-rgb: 132 152 144;
+    --line-rgb: 39 64 56;
+    --line-dark-rgb: 55 88 78;
+    --paper-rgb: 15 25 22;
+    --surface-rgb: 21 36 32;
+    --green-rgb: 29 132 101;
+    --green-hover-rgb: 37 158 122;
+    --green-dark-rgb: 10 21 18;
+    --green-light-rgb: 94 226 179;
+    --green-text-rgb: 94 226 179;
+    --mint-rgb: 22 54 44;
+    --mint-dark-rgb: 29 70 57;
+    --mint-light-rgb: 18 43 35;
+    --gold-rgb: 224 165 75;
+    --gold-hover-rgb: 235 181 96;
+    --gold-light-rgb: 48 37 18;
+    --red-rgb: 224 109 94;
+    --red-hover-rgb: 235 130 116;
+    --red-light-rgb: 53 26 24;
+    --blue-rgb: 118 168 208;
+    --blue-hover-rgb: 142 186 222;
+    --blue-light-rgb: 21 41 58;
 
     /* Semantic tokens escuros */
     --background: #0f1916;
-    --foreground: #e5ece8;
+    --foreground: #ebf3f0;
     --card: #152420;
-    --card-foreground: #e5ece8;
-    --popover: #172824;
-    --popover-foreground: #e5ece8;
-    --primary: #238b6d;
+    --card-foreground: #ebf3f0;
+    --popover: #182b26;
+    --popover-foreground: #ebf3f0;
+    --primary: #1d8465;
     --primary-foreground: #ffffff;
-    --secondary: #19382e;
-    --secondary-foreground: #60d2aa;
-    --muted-bg: #1a2c27;
-    --muted-foreground: #9aa8a3;
-    --border: #223832;
-    --input: #223832;
-    --ring: #2db38c;
+    --secondary: #16362c;
+    --secondary-foreground: #5ee2b3;
+    --muted-bg: #1b2e28;
+    --muted-foreground: #a6b8b1;
+    --border: #274038;
+    --input: #274038;
+    --ring: #5ee2b3;
 
-    /* Status tags escuras */
-    --tag-amber-bg: #2d2414;
-    --tag-amber-text: #f0b55c;
-    --tag-blue-bg: #172633;
-    --tag-blue-text: #82b9e3;
-    --tag-green-bg: #132a22;
-    --tag-green-text: #5ad49f;
-    --tag-red-bg: #301a18;
-    --tag-red-text: #f38578;
+    --background-rgb: 15 25 22;
+    --foreground-rgb: 235 243 240;
+    --card-rgb: 21 36 32;
+    --popover-rgb: 24 43 38;
+    --primary-rgb: 29 132 101;
+    --muted-bg-rgb: 27 46 40;
+
+    /* Status tags escuras com alto contraste */
+    --tag-amber-bg: #302512;
+    --tag-amber-text: #f5bf66;
+    --tag-blue-bg: #15293a;
+    --tag-blue-text: #8ac2ee;
+    --tag-green-bg: #133027;
+    --tag-green-text: #5ee2b3;
+    --tag-red-bg: #351a18;
+    --tag-red-text: #f69084;
+
+    --tag-amber-bg-rgb: 48 37 18;
+    --tag-amber-text-rgb: 245 191 102;
+    --tag-blue-bg-rgb: 21 41 58;
+    --tag-blue-text-rgb: 138 194 238;
+    --tag-green-bg-rgb: 19 48 39;
+    --tag-green-text-rgb: 94 226 179;
+    --tag-red-bg-rgb: 53 26 24;
+    --tag-red-text-rgb: 246 144 132;
 
     /* Notice and Toast escuros */
-    --notice-bg: #1c2618;
-    --notice-border: #2f4026;
-    --notice-text: #badca0;
+    --notice-bg: #18281c;
+    --notice-border: #2f4b34;
+    --notice-text: #bfe4ae;
     --toast-bg: #09120f;
-    --toast-text: #e5ece8;
+    --toast-text: #ebf3f0;
+
+    --notice-bg-rgb: 24 40 28;
+    --notice-border-rgb: 47 75 52;
+    --notice-text-rgb: 191 228 174;
+    --toast-bg-rgb: 9 18 15;
+    --toast-text-rgb: 235 243 240;
   }
 
   * {
     border-color: var(--border);
     box-sizing: border-box;
-    transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
   }
 
   /* Tipografia Fluida Responsiva (Mobile -> Tablet -> Notebook/Desktop) */
   html {
-    font-size: 14px; /* Base compacta e legível em celulares */
+    font-size: 14px;
   }
 
   @media (min-width: 640px) {
     html {
-      font-size: 14.5px; /* Tablet */
+      font-size: 14.5px;
     }
   }
 
   @media (min-width: 1024px) {
     html {
-      font-size: 15px; /* Notebook */
+      font-size: 15px;
     }
   }
 
   @media (min-width: 1440px) {
     html {
-      font-size: 15.5px; /* Desktop amplo */
+      font-size: 15.5px;
     }
   }
 
@@ -208,4 +306,37 @@
     background: var(--foreground);
     opacity: 0.5;
   }
+}
+
+/* ==========================================================================
+   GARANTIA DE CONTRASTE NO MODO ESCURO (DARK MODE) PARA CLASSES UTILITÁRIAS
+   ========================================================================== */
+html.dark {
+  color-scheme: dark;
+}
+
+html.dark .bg-white {
+  background-color: rgb(var(--surface-rgb));
+  color: rgb(var(--ink-rgb));
+}
+
+html.dark .text-green {
+  color: rgb(var(--green-text-rgb));
+}
+
+html.dark .bg-green,
+html.dark .bg-green.text-white {
+  background-color: rgb(var(--green-rgb));
+  color: #ffffff;
+}
+
+html.dark input,
+html.dark select,
+html.dark textarea {
+  color: rgb(var(--ink-rgb));
+}
+
+html.dark select option {
+  background-color: rgb(var(--surface-rgb));
+  color: rgb(var(--ink-rgb));
 }

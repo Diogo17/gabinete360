@@ -27,7 +27,7 @@ export const Textarea = React.forwardRef<HTMLTextAreaElement, TextareaProps>(
           rows={rows}
           ref={ref}
           className={cn(
-            "flex w-full rounded-md border border-line bg-white px-3 py-2 text-base sm:text-sm text-ink placeholder:text-muted/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green focus-visible:border-transparent disabled:cursor-not-allowed disabled:opacity-50 resize-y",
+            "flex w-full rounded-md border border-line bg-surface px-3 py-2 text-base sm:text-sm text-ink placeholder:text-muted/65 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green focus-visible:border-transparent disabled:cursor-not-allowed disabled:opacity-50 resize-y",
             error && "border-red focus-visible:ring-red",
             className
           )}

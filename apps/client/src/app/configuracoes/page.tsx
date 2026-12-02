@@ -41,8 +41,14 @@ const ROLE_LABELS: Record<string, string> = {
 };
 
 export default function ConfiguracoesPerfilPage() {
-  const { organization, profile, parliamentaryProfile, isLoading, refreshMembership } =
-    useOrganization();
+  const {
+    organization,
+    profile,
+    parliamentaryProfile,
+    isLoading,
+    loadError,
+    refreshMembership,
+  } = useOrganization();
 
   const [cabinetName, setCabinetName] = useState("");
   const [portalSlug, setPortalSlug] = useState("");
@@ -224,9 +230,9 @@ export default function ConfiguracoesPerfilPage() {
       }
     >
       <div className="space-y-6 max-w-4xl">
-        <div className="bg-mint/40 border border-green/20 rounded-lg p-3.5 text-xs text-green flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="bg-mint/60 border border-green/30 rounded-lg p-3.5 text-xs text-ink flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <UserCog className="h-4 w-4 shrink-0" />
+            <UserCog className="h-4 w-4 shrink-0 text-tag-greenText" />
             <span>
               <strong>Fonte Única da Verdade do Portal Público</strong> — Tudo o que você salvar aqui
               atualiza automaticamente o cabeçalho, biografia, selos, formulário e rodapé da página pública.
@@ -269,6 +275,35 @@ export default function ConfiguracoesPerfilPage() {
             <CardContent className="p-6 space-y-4">
               <SkeletonLoader variant="text" count={3} />
               <SkeletonLoader variant="card" count={2} />
+            </CardContent>
+          </Card>
+        ) : !organization ? (
+          <Card>
+            <CardContent className="p-6 space-y-4 text-xs">
+              <NoticeBanner variant="warning">
+                <div className="space-y-1">
+                  <div className="font-bold">Não foi possível carregar os dados do gabinete</div>
+                  <p>
+                    {loadError ||
+                      "Sua sessão não retornou um gabinete ativo vinculado. Tente recarregar ou entrar novamente."}
+                  </p>
+                </div>
+              </NoticeBanner>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  onClick={() => refreshMembership()}
+                >
+                  Recarregar Dados
+                </Button>
+                <Link href="/login">
+                  <Button type="button" variant="outline" size="sm">
+                    Ir para Login
+                  </Button>
+                </Link>
+              </div>
             </CardContent>
           </Card>
         ) : (
@@ -413,7 +448,7 @@ export default function ConfiguracoesPerfilPage() {
                     {highlights.map((item, idx) => (
                       <span
                         key={idx}
-                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-mint/40 border border-green/20 text-green font-semibold"
+                        className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-mint/60 border border-green/30 text-tag-greenText font-semibold"
                       >
                         <span>✓ {item}</span>
                         <button

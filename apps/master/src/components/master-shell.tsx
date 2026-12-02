@@ -1,12 +1,12 @@
 "use client";
 
-import React from "react";
+import React, { useState, useEffect } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import {
   AppShell,
   Badge,
-  DemoWatermark,
   type BreadcrumbCrumb,
+  type AppNotification,
 } from "@gabinete360/ui";
 import {
   LayoutDashboard,
@@ -41,6 +41,47 @@ export function MasterShell({
 }: MasterShellProps) {
   const router = useRouter();
   const pathname = usePathname() || "/";
+  const [readIds, setReadIds] = useState<string[]>([]);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem("gabinete360_master_read_notifs");
+      if (raw) setReadIds(JSON.parse(raw));
+    } catch {
+      // Ignora erro de storage
+    }
+  }, []);
+
+  const masterNotifications: AppNotification[] = [
+    {
+      id: "master-jit-1",
+      category: "system",
+      title: "Solicitação de Acesso JIT pendente",
+      description: "Há uma requisição de suporte emergencial aguardando segunda aprovação.",
+      href: "/suporte",
+      timeLabel: "Agora",
+      unread: !readIds.includes("master-jit-1"),
+    },
+    {
+      id: "master-health-1",
+      category: "system",
+      title: "Provisionamento & Telemetria",
+      description: "Acompanhe a saúde dos serviços e pipelines ativos do Control Plane.",
+      href: "/monitoramento",
+      timeLabel: "Hoje",
+      unread: !readIds.includes("master-health-1"),
+    },
+  ];
+
+  const markMasterNotificationsRead = (ids: string[]) => {
+    const merged = Array.from(new Set([...readIds, ...ids]));
+    setReadIds(merged);
+    try {
+      localStorage.setItem("gabinete360_master_read_notifs", JSON.stringify(merged));
+    } catch {
+      // Ignora erro de storage
+    }
+  };
 
   const isCurrent = (path: string) => {
     if (path === "/" || path === "/dashboard") {
@@ -137,7 +178,14 @@ export function MasterShell({
       userInitials="DM"
       navGroups={navGroups}
       breadcrumbs={breadcrumbs || defaultBreadcrumbs}
-      notificationCount={2}
+      notifications={masterNotifications}
+      onNotificationItemClick={(item) => {
+        markMasterNotificationsRead([item.id]);
+        if (item.href) router.push(item.href);
+      }}
+      onMarkAllNotificationsRead={() => {
+        markMasterNotificationsRead(masterNotifications.map((n) => n.id));
+      }}
       topbarActions={
         <div className="flex items-center gap-2">
           <button

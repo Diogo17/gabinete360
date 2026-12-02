@@ -19,11 +19,28 @@ export interface OrganizationContextValue {
   parliamentaryProfile: ParliamentaryProfile | null;
   availableOrganizations: Organization[];
   isLoading: boolean;
+  loadError: string | null;
   switchOrganization: (slug: string) => Promise<void>;
   refreshMembership: () => Promise<void>;
 }
 
 const OrganizationContext = createContext<OrganizationContextValue | undefined>(undefined);
+
+const CONTEXT_TIMEOUT_MS = 8000;
+
+async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<T>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`Timeout ao carregar ${label}`)), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 
 export interface OrganizationProviderProps {
   children: React.ReactNode;
@@ -46,6 +63,7 @@ export function OrganizationProvider({
   const [membership, setMembership] = useState<Membership | null>(initialMembership);
   const [parliamentaryProfile, setParliamentaryProfile] = useState<ParliamentaryProfile | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(!initialOrganization);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadParliamentaryProfile = useCallback(async (orgId: string | undefined) => {
     if (!orgId) {
@@ -54,108 +72,178 @@ export function OrganizationProvider({
     }
     try {
       const supabase = createClient();
-      const { data } = await supabase
-        .from("parliamentary_profiles")
-        .select("*")
-        .eq("organization_id", orgId)
-        .maybeSingle();
+      const { data } = await withTimeout(
+        Promise.resolve(
+          supabase
+            .from("parliamentary_profiles")
+            .select("*")
+            .eq("organization_id", orgId)
+            .maybeSingle()
+        ),
+        CONTEXT_TIMEOUT_MS,
+        "perfil parlamentar"
+      );
       setParliamentaryProfile((data as ParliamentaryProfile | null) ?? null);
     } catch {
       setParliamentaryProfile(null);
     }
   }, []);
 
-  useEffect(() => {
-    if (initialOrganization && initialMembership) return;
+  const resolveCurrentUser = useCallback(async (supabase: ReturnType<typeof createClient>) => {
+    try {
+      const {
+        data: { user },
+      } = await withTimeout(supabase.auth.getUser(), CONTEXT_TIMEOUT_MS, "autenticação");
+      if (user) return user;
+    } catch {
+      // Fallback para sessão em cache local caso getUser() sofra timeout ou lock contention
+    }
 
-    async function loadUserContext() {
-      setIsLoading(true);
-      try {
-        const supabase = createClient();
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
+    try {
+      const {
+        data: { session },
+      } = await withTimeout(supabase.auth.getSession(), 4000, "sessão local");
+      return session?.user ?? null;
+    } catch {
+      return null;
+    }
+  }, []);
 
-        if (!user) {
-          setIsLoading(false);
-          return;
-        }
+  const loadUserContext = useCallback(async () => {
+    setIsLoading(true);
+    setLoadError(null);
+    try {
+      const supabase = createClient();
+      const user = await resolveCurrentUser(supabase);
 
-        const { data: memberships, error: memErr } = await supabase
-          .from("memberships")
-          .select("*, organization:organizations(*)")
-          .eq("user_id", user.id)
-          .eq("status", "active");
-
-        if (memErr || !memberships || memberships.length === 0) {
-          setIsLoading(false);
-          return;
-        }
-
-        const { data: profileData } = await supabase
-          .from("profiles")
-          .select("*")
-          .eq("user_id", user.id)
-          .maybeSingle();
-
-        const orgs = memberships
-          .map((m: any) => m.organization)
-          .filter(Boolean) as Organization[];
-        setAvailableOrganizations(orgs);
-
-        const targetMembership = initialSlug
-          ? memberships.find((m: any) => m.organization?.slug === initialSlug) || memberships[0]
-          : memberships[0];
-
-        if (targetMembership) {
-          const orgObj = (targetMembership.organization || null) as Organization | null;
-          setOrganization(orgObj);
-          setSlug(orgObj?.slug || "");
-          setMembership({
-            id: targetMembership.id,
-            organization_id: targetMembership.organization_id,
-            user_id: targetMembership.user_id,
-            role: targetMembership.role || "parliamentarian",
-            status: targetMembership.status,
-            joined_at: targetMembership.joined_at,
-            created_at: targetMembership.created_at,
-            profile: profileData || null,
-          });
-          await loadParliamentaryProfile(orgObj?.id);
-        }
-      } catch (err) {
-        console.error("Erro ao carregar contexto de organização:", err);
-      } finally {
-        setIsLoading(false);
+      if (!user) {
+        setOrganization(null);
+        setMembership(null);
+        setParliamentaryProfile(null);
+        setAvailableOrganizations([]);
+        return;
       }
+
+      const [{ data: memberships, error: memErr }, { data: profileData }] = await withTimeout(
+        Promise.all([
+          supabase
+            .from("memberships")
+            .select("*, organization:organizations(*)")
+            .eq("user_id", user.id)
+            .eq("status", "active"),
+          supabase.from("profiles").select("*").eq("user_id", user.id).maybeSingle(),
+        ]),
+        CONTEXT_TIMEOUT_MS,
+        "dados do gabinete"
+      );
+
+      if (memErr) {
+        setLoadError("Não foi possível consultar o vínculo do gabinete.");
+        return;
+      }
+
+      if (!memberships || memberships.length === 0) {
+        setOrganization(null);
+        setMembership(null);
+        setParliamentaryProfile(null);
+        setAvailableOrganizations([]);
+        setLoadError("Nenhum gabinete ativo vinculado a este usuário.");
+        return;
+      }
+
+      const orgs = memberships
+        .map((m: any) => m.organization)
+        .filter(Boolean) as Organization[];
+      setAvailableOrganizations(orgs);
+
+      const targetMembership = initialSlug
+        ? memberships.find((m: any) => m.organization?.slug === initialSlug) || memberships[0]
+        : memberships[0];
+
+      if (targetMembership) {
+        const orgObj = (targetMembership.organization || null) as Organization | null;
+        setOrganization(orgObj);
+        setSlug(orgObj?.slug || "");
+        setMembership({
+          id: targetMembership.id,
+          organization_id: targetMembership.organization_id,
+          user_id: targetMembership.user_id,
+          role: targetMembership.role || "parliamentarian",
+          status: targetMembership.status,
+          joined_at: targetMembership.joined_at,
+          created_at: targetMembership.created_at,
+          profile: profileData || null,
+        });
+        await loadParliamentaryProfile(orgObj?.id);
+      }
+    } catch (err) {
+      console.error("Erro ao carregar contexto de organização:", err);
+      setLoadError(
+        err instanceof Error ? err.message : "Erro ao conectar com o servidor do gabinete."
+      );
+    } finally {
+      setIsLoading(false);
+    }
+  }, [initialSlug, loadParliamentaryProfile, resolveCurrentUser]);
+
+  useEffect(() => {
+    if (initialOrganization && initialMembership) {
+      setIsLoading(false);
+      return;
     }
 
     loadUserContext();
-  }, [initialOrganization, initialMembership, initialSlug, loadParliamentaryProfile]);
+
+    let subscription: { unsubscribe: () => void } | null = null;
+    try {
+      const supabase = createClient();
+      const { data } = supabase.auth.onAuthStateChange((event) => {
+        if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") {
+          loadUserContext();
+        } else if (event === "SIGNED_OUT") {
+          setOrganization(null);
+          setMembership(null);
+          setParliamentaryProfile(null);
+          setAvailableOrganizations([]);
+          setIsLoading(false);
+        }
+      });
+      subscription = data.subscription;
+    } catch {
+      // Ignora erro caso env vars não estejam definidas em contexto estático
+    }
+
+    return () => {
+      subscription?.unsubscribe();
+    };
+  }, [initialOrganization, initialMembership, loadUserContext]);
 
   const switchOrganization = useCallback(
     async (targetSlug: string) => {
       setIsLoading(true);
+      setLoadError(null);
       try {
         const targetOrg = availableOrganizations.find((o) => o.slug === targetSlug);
         if (!targetOrg) return;
 
         const supabase = createClient();
-        const {
-          data: { user },
-        } = await supabase.auth.getUser();
+        const user = await resolveCurrentUser(supabase);
         if (!user) return;
 
-        const [{ data: mem }, { data: profileData }] = await Promise.all([
-          supabase
-            .from("memberships")
-            .select("*")
-            .eq("user_id", user.id)
-            .eq("organization_id", targetOrg.id)
-            .eq("status", "active")
-            .maybeSingle(),
-          supabase.from("profiles").select("*").eq("user_id", user.id).maybeSingle(),
-        ]);
+        const [{ data: mem }, { data: profileData }] = await withTimeout(
+          Promise.all([
+            supabase
+              .from("memberships")
+              .select("*")
+              .eq("user_id", user.id)
+              .eq("organization_id", targetOrg.id)
+              .eq("status", "active")
+              .maybeSingle(),
+            supabase.from("profiles").select("*").eq("user_id", user.id).maybeSingle(),
+          ]),
+          CONTEXT_TIMEOUT_MS,
+          "troca de gabinete"
+        );
 
         setSlug(targetSlug);
         setOrganization(targetOrg);
@@ -172,33 +260,48 @@ export function OrganizationProvider({
           });
         }
         await loadParliamentaryProfile(targetOrg.id);
+      } catch (err) {
+        setLoadError(
+          err instanceof Error ? err.message : "Erro ao alternar gabinete."
+        );
       } finally {
         setIsLoading(false);
       }
     },
-    [availableOrganizations, loadParliamentaryProfile]
+    [availableOrganizations, loadParliamentaryProfile, resolveCurrentUser]
   );
 
   const refreshMembership = useCallback(async () => {
+    if (!organization) {
+      await loadUserContext();
+      return;
+    }
+
     setIsLoading(true);
+    setLoadError(null);
     try {
       const supabase = createClient();
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (!user || !organization) return;
+      const user = await resolveCurrentUser(supabase);
+      if (!user) {
+        await loadUserContext();
+        return;
+      }
 
-      const [{ data: mem }, { data: orgData }, { data: profileData }] = await Promise.all([
-        supabase
-          .from("memberships")
-          .select("*")
-          .eq("user_id", user.id)
-          .eq("organization_id", organization.id)
-          .eq("status", "active")
-          .maybeSingle(),
-        supabase.from("organizations").select("*").eq("id", organization.id).maybeSingle(),
-        supabase.from("profiles").select("*").eq("user_id", user.id).maybeSingle(),
-      ]);
+      const [{ data: mem }, { data: orgData }, { data: profileData }] = await withTimeout(
+        Promise.all([
+          supabase
+            .from("memberships")
+            .select("*")
+            .eq("user_id", user.id)
+            .eq("organization_id", organization.id)
+            .eq("status", "active")
+            .maybeSingle(),
+          supabase.from("organizations").select("*").eq("id", organization.id).maybeSingle(),
+          supabase.from("profiles").select("*").eq("user_id", user.id).maybeSingle(),
+        ]),
+        CONTEXT_TIMEOUT_MS,
+        "atualização do gabinete"
+      );
 
       if (orgData) {
         const updatedOrg = orgData as Organization;
@@ -221,10 +324,14 @@ export function OrganizationProvider({
         });
       }
       await loadParliamentaryProfile(organization.id);
+    } catch (err) {
+      setLoadError(
+        err instanceof Error ? err.message : "Erro ao atualizar dados do gabinete."
+      );
     } finally {
       setIsLoading(false);
     }
-  }, [organization, loadParliamentaryProfile]);
+  }, [organization, loadParliamentaryProfile, loadUserContext, resolveCurrentUser]);
 
   const value: OrganizationContextValue = {
     organization,
@@ -235,6 +342,7 @@ export function OrganizationProvider({
     parliamentaryProfile,
     availableOrganizations,
     isLoading,
+    loadError,
     switchOrganization,
     refreshMembership,
   };

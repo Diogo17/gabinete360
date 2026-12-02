@@ -19,7 +19,11 @@ export const Thead = React.forwardRef<
   HTMLTableSectionElement,
   React.HTMLAttributes<HTMLTableSectionElement>
 >(({ className, ...props }, ref) => (
-  <thead ref={ref} className={cn("border-b border-line bg-paper/60", className)} {...props} />
+  <thead
+    ref={ref}
+    className={cn("border-b border-line bg-muted-bg/85", className)}
+    {...props}
+  />
 ));
 Thead.displayName = "Thead";
 
@@ -29,7 +33,7 @@ export const Tbody = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <tbody
     ref={ref}
-    className={cn("divide-y divide-[#f0f3f1] [&_tr:last-child]:border-0", className)}
+    className={cn("divide-y divide-line [&_tr:last-child]:border-0", className)}
     {...props}
   />
 ));
@@ -42,7 +46,7 @@ export const Tr = React.forwardRef<
   <tr
     ref={ref}
     className={cn(
-      "transition-colors hover:bg-[#fafcfa] data-[state=selected]:bg-mint/40",
+      "transition-colors hover:bg-paper/70 data-[state=selected]:bg-mint/40",
       className
     )}
     {...props}
@@ -57,7 +61,7 @@ export const Th = React.forwardRef<
   <th
     ref={ref}
     className={cn(
-      "px-3.5 py-2.5 text-left text-[9px] md:text-[10px] font-bold uppercase tracking-wider text-[#98a39d] select-none",
+      "px-3.5 py-2.5 text-left text-[9px] md:text-[10px] font-bold uppercase tracking-wider text-muted select-none",
       className
     )}
     {...props}

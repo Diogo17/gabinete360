@@ -20,7 +20,7 @@ export const StatCard = React.forwardRef<HTMLDivElement, StatCardProps>(
       <div
         ref={ref}
         className={cn(
-          "rounded-xl border border-line bg-white p-4 md:p-[18px] shadow-card transition-all duration-200 hover:shadow-md",
+          "rounded-xl border border-line bg-surface p-4 md:p-[18px] shadow-card transition-all duration-200 hover:shadow-md",
           className
         )}
         {...props}
@@ -29,7 +29,7 @@ export const StatCard = React.forwardRef<HTMLDivElement, StatCardProps>(
           {icon && (
             <div
               className={cn(
-                "flex h-[34px] w-[34px] items-center justify-center rounded-sm bg-mint text-green text-sm font-bold shadow-xs",
+                "flex h-[34px] w-[34px] items-center justify-center rounded-sm bg-mint text-tag-greenText text-sm font-bold shadow-xs",
                 iconBgColor
               )}
             >
@@ -41,7 +41,7 @@ export const StatCard = React.forwardRef<HTMLDivElement, StatCardProps>(
               className={cn(
                 "inline-flex items-center gap-1 rounded-pill px-2 py-0.5 text-[10px] font-bold tracking-tight",
                 trend.isPositive !== false
-                  ? "bg-mint text-green"
+                  ? "bg-mint text-tag-greenText"
                   : "bg-tag-redBg text-tag-redText"
               )}
             >

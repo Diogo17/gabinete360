@@ -246,12 +246,12 @@ export default function LegislativoPage() {
       }
     >
       <div className="space-y-6">
-        <div className="bg-mint/40 border border-green/20 rounded-lg p-3 text-xs text-green flex items-center justify-between">
+        <div className="bg-mint/60 border border-green/30 rounded-lg p-3 text-xs text-ink flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <FileSpreadsheet className="h-4 w-4 shrink-0" />
+            <FileSpreadsheet className="h-4 w-4 shrink-0 text-tag-greenText" />
             <span>
               <strong>Produção Legislativa do Mandato</strong> — Proposituras marcadas como{" "}
-              <strong>Públicas</strong> (e não rascunho) são exibidas automaticamente no Portal da Transparência.
+              <strong className="text-tag-greenText">Públicas</strong> (e não rascunho) são exibidas automaticamente no Portal da Transparência.
             </span>
           </div>
         </div>
@@ -266,7 +266,7 @@ export default function LegislativoPage() {
                 placeholder="Buscar por número (007/2025), ementa ou assunto..."
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="w-full pl-9 pr-4 py-2 border border-line rounded-lg text-sm bg-white focus:outline-none focus:ring-1 focus:ring-green"
+                className="w-full pl-9 pr-4 py-2 border border-line rounded-lg text-sm bg-surface text-ink placeholder:text-muted/65 focus:outline-none focus:ring-1 focus:ring-green"
               />
             </div>
             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-line text-xs">
@@ -359,7 +359,7 @@ export default function LegislativoPage() {
                               onClick={() => handleTogglePublic(item)}
                               className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold border transition-colors ${
                                 item.is_public
-                                  ? "bg-mint/40 border-green/30 text-green"
+                                  ? "bg-tag-greenBg border-green/30 text-tag-greenText"
                                   : "bg-paper border-line text-muted hover:text-ink"
                               }`}
                               title="Alternar exibição no Portal Público"
@@ -372,7 +372,7 @@ export default function LegislativoPage() {
                               onClick={() => handleToggleFeatured(item)}
                               className={`p-1 rounded border transition-colors ${
                                 item.is_featured
-                                  ? "bg-amber-50 border-amber-300 text-amber-600"
+                                  ? "bg-tag-amberBg border-gold/30 text-tag-amberText"
                                   : "bg-paper border-line text-muted hover:text-ink"
                               }`}
                               title="Destacar na capa do Portal Público"
