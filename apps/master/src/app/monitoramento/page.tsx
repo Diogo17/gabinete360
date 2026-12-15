@@ -37,6 +37,9 @@ import {
   Smartphone,
   CheckCircle2,
   RotateCcw,
+  Activity,
+  ShieldOff,
+  ShieldCheck,
 } from "lucide-react";
 import { MasterShell } from "../../components/master-shell";
 import { getMonitoringTelemetryAction } from "../../lib/actions/control-plane";
@@ -49,6 +52,8 @@ import {
   deleteWhatsappNodeAction,
   manageWhatsappInstanceAction,
   manageWhatsappQueueItemAction,
+  probeWhatsappNodeAction,
+  toggleWhatsappGlobalEntitlementAction,
 } from "../../lib/actions/master-operations";
 
 interface ServiceHealthCard {
@@ -107,6 +112,20 @@ export default function MonitoringHealthPage() {
     max_instances: 20,
     status: "active" as "active" | "draining" | "offline",
   });
+  const [nodeProbes, setNodeProbes] = useState<
+    Record<
+      string,
+      {
+        httpStatus: number;
+        latencyMs: number;
+        reachable: boolean;
+        billingBlocked: boolean;
+        errorDetail?: string;
+      }
+    >
+  >({});
+  const [probingNodeId, setProbingNodeId] = useState<string | null>(null);
+  const [togglingWhatsapp, setTogglingWhatsapp] = useState(false);
 
   const loadTelemetry = useCallback(async (isManualRefresh = false) => {
     if (isManualRefresh) setIsRefreshing(true);
@@ -181,6 +200,62 @@ export default function MonitoringHealthPage() {
       await loadTelemetry(true);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleProbeNode = async (nodeId: string) => {
+    setProbingNodeId(nodeId);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      const res = await probeWhatsappNodeAction(nodeId);
+      if (!res.success) {
+        setActionError(res.error);
+        return;
+      }
+      const d = res.data;
+      setNodeProbes((prev) => ({ ...prev, [nodeId]: d }));
+      if (d.billingBlocked) {
+        setActionError(
+          `Nó "${d.name}" retornou HTTP ${d.httpStatus} em ${d.latencyMs} ms (hospedagem externa suspensa ou exigindo cobrança/cota).`
+        );
+      } else if (d.reachable) {
+        setActionSuccess(
+          `Nó "${d.name}" respondeu via HTTP ${d.httpStatus} em ${d.latencyMs} ms.`
+        );
+      } else {
+        setActionError(
+          `Nó "${d.name}" indisponível: ${d.errorDetail || `HTTP ${d.httpStatus}`} (${d.latencyMs} ms).`
+        );
+      }
+    } finally {
+      setProbingNodeId(null);
+    }
+  };
+
+  const handleToggleWhatsappGlobal = async (enabled: boolean) => {
+    const confirmMsg = enabled
+      ? "Reativar o módulo WhatsApp para todos os gabinetes e câmaras no Control Plane?"
+      : "Desativar o módulo WhatsApp para todos os gabinetes e câmaras (ocultando a aba WhatsApp nos clientes enquanto mantém IA e Gabinete Digital)?";
+    if (!confirm(confirmMsg)) return;
+
+    setTogglingWhatsapp(true);
+    setActionError(null);
+    setActionSuccess(null);
+    try {
+      const res = await toggleWhatsappGlobalEntitlementAction(enabled);
+      if (!res.success) {
+        setActionError(res.error);
+        return;
+      }
+      setActionSuccess(
+        enabled
+          ? `Módulo WhatsApp reativado globalmente em ${res.affectedTenants} inquilino(s).`
+          : `Módulo WhatsApp desativado globalmente em ${res.affectedTenants} inquilino(s). O painel do cliente ocultará o canal automaticamente.`
+      );
+      await loadTelemetry(true);
+    } finally {
+      setTogglingWhatsapp(false);
     }
   };
 
@@ -366,6 +441,37 @@ export default function MonitoringHealthPage() {
               </Button>
             </CardHeader>
             <CardContent className="space-y-4">
+              <div className="rounded-lg border border-line bg-paper/60 p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+                <div className="text-xs text-muted space-y-1">
+                  <div className="font-semibold text-ink">
+                    Avaliação de Canal: Evolution API vs. Proxy WhatsApp Web
+                  </div>
+                  <p className="leading-relaxed">
+                    O WhatsApp Web oficial (<code>web.whatsapp.com</code>) bloqueia incorporação via proxy ou iframe por política de segurança (X-Frame-Options/CSP). Caso este gateway Evolution não esteja ativo, você pode desativar o módulo WhatsApp globalmente e operar exclusivamente com a IA Integrada.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={togglingWhatsapp}
+                    onClick={() => handleToggleWhatsappGlobal(true)}
+                    className="text-xs whitespace-nowrap"
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5 mr-1 text-green" /> Ativar WhatsApp (Global)
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={togglingWhatsapp}
+                    onClick={() => handleToggleWhatsappGlobal(false)}
+                    className="text-xs whitespace-nowrap text-red border-red/30 hover:bg-red/5"
+                  >
+                    <ShieldOff className="h-3.5 w-3.5 mr-1" /> Desativar WhatsApp (Clientes)
+                  </Button>
+                </div>
+              </div>
+
               <div className="overflow-x-auto border border-line rounded-lg">
                 <Table>
                   <Thead>
@@ -379,29 +485,55 @@ export default function MonitoringHealthPage() {
                   <Tbody>
                     {waInfra.nodes.length === 0 ? (
                       <Tr>
-                        <Td colSpan={4} className="text-center py-6 text-xs text-muted">Nenhum nó cadastrado em `whatsapp_nodes`.</Td>
+                        <Td colSpan={4} className="text-center py-6 text-xs text-muted">Nenhum nó cadastrado no cluster.</Td>
                       </Tr>
                     ) : (
-                      waInfra.nodes.map((node) => (
+                      waInfra.nodes.map((node) => {
+                        const probe = nodeProbes[node.id];
+                        return (
                         <Tr key={node.id}>
                           <Td>
                             <div className="font-semibold text-xs text-ink">{node.name}</div>
                             <div className="text-[11px] font-mono text-muted">{node.base_url}</div>
+                            {probe && (
+                              <div className={`text-[10px] font-mono mt-0.5 ${probe.reachable ? "text-green" : "text-red"}`}>
+                                Último teste: HTTP {probe.httpStatus || "—"} · {probe.latencyMs} ms
+                                {probe.billingBlocked ? " (Conta/Hospedagem 402)" : probe.errorDetail ? ` (${probe.errorDetail})` : ""}
+                              </div>
+                            )}
                           </Td>
                           <Td className="text-xs text-ink font-mono">
                             {node.active_instances ?? 0} / {node.max_instances ?? 20}
                           </Td>
                           <Td>
                             <Badge variant={node.status === "active" ? "green" : node.status === "draining" ? "amber" : "red"} dot>
-                              {node.status}
+                              {node.status === "active"
+                                ? "Ativo"
+                                : node.status === "draining"
+                                ? "Em Drenagem"
+                                : "Offline"}
                             </Badge>
                           </Td>
                           <Td className="text-right">
                             <div className="flex items-center justify-end gap-1">
                               <Button
+                                variant="outline"
+                                size="sm"
+                                className="h-7 px-2 text-[11px] whitespace-nowrap"
+                                disabled={probingNodeId === node.id}
+                                title={`Testar conexão HTTP com ${node.name}`}
+                                aria-label={`Testar nó ${node.name}`}
+                                onClick={() => handleProbeNode(node.id)}
+                              >
+                                <Activity className={`h-3 w-3 mr-1 ${probingNodeId === node.id ? "animate-pulse" : ""}`} />
+                                {probingNodeId === node.id ? "Testando..." : "Testar Nó"}
+                              </Button>
+                              <Button
                                 variant="ghost"
                                 size="sm"
                                 className="h-7 w-7 p-0"
+                                title={`Editar nó ${node.name}`}
+                                aria-label={`Editar nó ${node.name}`}
                                 onClick={() => {
                                   setNodeForm({
                                     id: node.id,
@@ -420,6 +552,8 @@ export default function MonitoringHealthPage() {
                                 variant="ghost"
                                 size="sm"
                                 className="h-7 w-7 p-0 text-red hover:bg-red/10"
+                                title={`Remover nó ${node.name}`}
+                                aria-label={`Remover nó ${node.name}`}
                                 onClick={async () => {
                                   if (!confirm(`Remover nó WhatsApp "${node.name}"?`)) return;
                                   const r = await deleteWhatsappNodeAction(node.id);
@@ -432,7 +566,8 @@ export default function MonitoringHealthPage() {
                             </div>
                           </Td>
                         </Tr>
-                      ))
+                        );
+                      })
                     )}
                   </Tbody>
                 </Table>
@@ -459,7 +594,11 @@ export default function MonitoringHealthPage() {
                           <Td className="text-xs font-mono text-ink">{inst.phone_number || "—"}</Td>
                           <Td>
                             <Badge variant={inst.status === "connected" ? "green" : inst.status === "connecting" ? "amber" : "neutral"}>
-                              {inst.status}
+                              {inst.status === "connected"
+                                ? "Conectado"
+                                : inst.status === "connecting"
+                                ? "Conectando"
+                                : "Desconectado"}
                             </Badge>
                           </Td>
                           <Td className="text-right">
@@ -482,6 +621,8 @@ export default function MonitoringHealthPage() {
                                 variant="ghost"
                                 size="sm"
                                 className="h-7 w-7 p-0 text-red hover:bg-red/10"
+                                title={`Remover instância ${inst.instance_name}`}
+                                aria-label={`Remover instância ${inst.instance_name}`}
                                 onClick={async () => {
                                   if (!confirm("Remover registro desta instância WhatsApp?")) return;
                                   const r = await manageWhatsappInstanceAction(inst.id, "delete");
@@ -502,7 +643,7 @@ export default function MonitoringHealthPage() {
 
               {waInfra.queue.length > 0 && (
                 <div className="space-y-2">
-                  <div className="text-xs font-bold text-ink">Fila Recente WhatsApp (`whatsapp_outbound_queue`)</div>
+                  <div className="text-xs font-bold text-ink">Fila Recente de Mensagens WhatsApp</div>
                   <div className="overflow-x-auto border border-line rounded-lg">
                     <Table>
                       <Thead>
@@ -520,7 +661,7 @@ export default function MonitoringHealthPage() {
                             <Td className="text-xs">{q.attempts}</Td>
                             <Td className="text-xs">
                               <Badge variant={q.status === "sent" ? "green" : q.status === "failed" ? "red" : "amber"}>
-                                {q.status}
+                                {q.status === "sent" ? "Enviada" : q.status === "failed" ? "Falhou" : "Na Fila"}
                               </Badge>
                               {q.last_error && <div className="text-[10px] text-red mt-0.5">{q.last_error}</div>}
                             </Td>
@@ -544,6 +685,8 @@ export default function MonitoringHealthPage() {
                                   variant="ghost"
                                   size="sm"
                                   className="h-7 w-7 p-0 text-red"
+                                  title={`Excluir item ${q.phone} da fila`}
+                                  aria-label={`Excluir item ${q.phone} da fila`}
                                   onClick={async () => {
                                     const r = await manageWhatsappQueueItemAction(q.id, "delete");
                                     if (!r.success) setActionError(r.error);
@@ -568,7 +711,7 @@ export default function MonitoringHealthPage() {
           <Card>
             <CardHeader className="flex-row items-center justify-between pb-3">
               <div>
-                <CardTitle>Gestão de Incidentes (`platform_incidents`)</CardTitle>
+                <CardTitle>Gestão de Incidentes da Plataforma</CardTitle>
                 <p className="text-xs text-muted mt-0.5">Registre, acompanhe e encerre ocorrências técnicas da plataforma</p>
               </div>
               <Badge variant="neutral">{incidents.length} registro(s)</Badge>
@@ -625,6 +768,8 @@ export default function MonitoringHealthPage() {
                             variant="ghost"
                             size="sm"
                             className="h-7 w-7 p-0 text-red hover:bg-red/10"
+                            title={`Excluir incidente ${inc.title}`}
+                            aria-label={`Excluir incidente ${inc.title}`}
                             onClick={async () => {
                               if (!confirm(`Excluir incidente "${inc.title}"?`)) return;
                               const r = await deletePlatformIncidentAction(inc.id);

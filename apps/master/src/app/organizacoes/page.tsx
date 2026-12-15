@@ -526,7 +526,10 @@ export default function OrganizationsManagementPage() {
             <div className="text-xs text-muted">Organizações Registradas</div>
             <div className="text-2xl font-bold font-heading text-ink">{orgs.length}</div>
             <div className="text-[11px] text-muted">
-              {orgs.filter((o) => o.kind === "chamber").length} câmaras · {orgs.filter((o) => o.kind === "individual").length} gabinetes
+              {orgs.filter((o) => o.kind === "chamber").length}{" "}
+              {orgs.filter((o) => o.kind === "chamber").length === 1 ? "câmara" : "câmaras"} ·{" "}
+              {orgs.filter((o) => o.kind === "individual").length}{" "}
+              {orgs.filter((o) => o.kind === "individual").length === 1 ? "gabinete" : "gabinetes"}
             </div>
           </div>
           <Building2 className="h-8 w-8 text-green/60" />
@@ -781,6 +784,8 @@ export default function OrganizationsManagementPage() {
                                     variant="ghost"
                                     size="sm"
                                     className="h-7 w-7 p-0"
+                                    title="Editar Workspace"
+                                    aria-label={`Editar workspace ${ws.name}`}
                                     onClick={() => {
                                       setModalError(null);
                                       setEditingWsId(ws.id);
@@ -797,6 +802,8 @@ export default function OrganizationsManagementPage() {
                                       variant="ghost"
                                       size="sm"
                                       className="h-7 w-7 p-0 text-red hover:bg-red/10"
+                                      title="Remover Workspace"
+                                      aria-label={`Remover workspace ${ws.name}`}
                                       onClick={async () => {
                                         if (!confirm(`Remover workspace "${ws.name}"?`)) return;
                                         const r = await deleteWorkspaceAction(org.id, ws.id);
@@ -1193,8 +1200,7 @@ export default function OrganizationsManagementPage() {
                   value={newMember.role}
                   onChange={(e) => setNewMember({ ...newMember, role: e.target.value })}
                   options={[
-                    { value: "parliamentarian", label: "Parlamentar" },
-                    { value: "owner", label: "Owner" },
+                    { value: "parliamentarian", label: "Parlamentar / Titular" },
                     { value: "chief_of_staff", label: "Chefe de Gabinete" },
                     { value: "advisor", label: "Assessor" },
                     { value: "staff", label: "Equipe" },
@@ -1243,7 +1249,15 @@ export default function OrganizationsManagementPage() {
               </div>
               <div className="rounded border border-line p-3 bg-paper/40">
                 <span className="text-muted block">Tipo Institucional:</span>
-                <span className="font-bold text-ink uppercase">{selectedWorkspace.ws.kind}</span>
+                <span className="font-bold text-ink">
+                  {selectedWorkspace.ws.kind === "presidency"
+                    ? "Presidência"
+                    : selectedWorkspace.ws.kind === "committee"
+                      ? "Comissão"
+                      : selectedWorkspace.ws.kind === "leadership"
+                        ? "Liderança"
+                        : "Gabinete"}
+                </span>
               </div>
               <div className="rounded border border-line p-3 bg-paper/40">
                 <span className="text-muted block">Titular:</span>
@@ -1288,7 +1302,10 @@ export default function OrganizationsManagementPage() {
                   onChange={(e) => setPortalForm({ ...portalForm, portal_enabled: e.target.checked })}
                   className="h-4 w-4 accent-[#176B52]"
                 />
-                <span>Portal Público publicado e acessível em `/portal/{portalForm.portal_slug || "..."}`</span>
+                <span>
+                  Portal Público publicado e acessível em{" "}
+                  <code className="font-mono text-green">/portal/{portalForm.portal_slug || "..."}</code>
+                </span>
               </label>
               {portalForm.portal_slug && (
                 <a
@@ -1330,7 +1347,7 @@ export default function OrganizationsManagementPage() {
                 onChange={(e) => setPortalForm({ ...portalForm, party: e.target.value })}
               />
               <Select
-                label="Cargo / Natureza"
+                label={portalOrg?.kind === "chamber" ? "Natureza do Portal" : "Cargo / Natureza"}
                 value={portalForm.parliamentary_role}
                 onChange={(e) =>
                   setPortalForm({
@@ -1339,7 +1356,13 @@ export default function OrganizationsManagementPage() {
                   })
                 }
                 options={[
-                  { value: "vereador", label: "Vereador(a)" },
+                  {
+                    value: "vereador",
+                    label:
+                      portalOrg?.kind === "chamber"
+                        ? "Câmara Municipal / Vereança"
+                        : "Vereador(a)",
+                  },
                   { value: "deputado_estadual", label: "Deputado(a) Estadual" },
                   { value: "deputado_federal", label: "Deputado(a) Federal" },
                   { value: "senador", label: "Senador(a)" },

@@ -146,7 +146,7 @@ export function MasterShell({
           onClick: () => router.push("/clientes"),
         },
         {
-          label: "Organizações & Gabinetes",
+          label: "Organizações",
           icon: <Building2 className="h-4 w-4" />,
           active: isCurrent("/organizacoes"),
           badge: shellStats ? String(shellStats.orgsCount) : undefined,
@@ -181,7 +181,7 @@ export function MasterShell({
           onClick: () => router.push("/provisionamento"),
         },
         {
-          label: "Monitoramento & Saúde",
+          label: "Monitoramento",
           icon: <Activity className="h-4 w-4" />,
           active: isCurrent("/monitoramento"),
           badge:
@@ -244,6 +244,7 @@ export function MasterShell({
         if (crumb.href) router.push(crumb.href);
       }}
       notifications={masterNotifications}
+      notificationsEmptyText="Tudo operacional no Control Plane"
       onNotificationItemClick={(item) => {
         markMasterNotificationsRead([item.id]);
         if (item.href) router.push(item.href);
@@ -252,14 +253,14 @@ export function MasterShell({
         markMasterNotificationsRead(masterNotifications.map((n) => n.id));
       }}
       topbarActions={
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => {
               sessionStorage.removeItem("gabinete360_superuser_panel_choice");
               window.location.href = "/master?selectPanel=1";
             }}
-            className="px-2.5 py-1 text-xs font-semibold rounded-lg border border-line bg-paper text-ink hover:bg-mint hover:text-green transition-colors cursor-pointer"
+            className="px-2.5 py-1 text-xs font-semibold rounded-lg border border-line bg-paper text-ink hover:bg-mint hover:text-green transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             Trocar Painel
           </button>

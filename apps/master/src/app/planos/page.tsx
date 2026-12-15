@@ -378,7 +378,9 @@ export default function PlansAndModulesPage() {
                         <span className="text-[10px] font-mono text-muted uppercase font-bold tracking-wider">
                           {plan.plan_key}
                         </span>
-                        <Badge variant={plan.status === "active" ? "green" : "neutral"}>{plan.status}</Badge>
+                        <Badge variant={plan.status === "active" ? "green" : "neutral"}>
+                          {plan.status === "active" ? "Ativo" : plan.status === "retired" ? "Descontinuado" : plan.status}
+                        </Badge>
                       </div>
                       <CardTitle className="text-base font-bold font-heading">{plan.name}</CardTitle>
                       <p className="text-xs text-muted leading-snug">
@@ -448,6 +450,8 @@ export default function PlansAndModulesPage() {
                     <Button
                       variant="ghost"
                       size="sm"
+                      title="Remover Plano"
+                      aria-label={`Remover plano ${plan.name}`}
                       className="text-red hover:bg-red/10 px-2"
                       onClick={async () => {
                         if (!confirm(`Remover o plano "${plan.name}"?`)) return;
@@ -468,7 +472,7 @@ export default function PlansAndModulesPage() {
             <Card>
               <CardHeader className="flex-row items-center justify-between pb-3">
                 <div>
-                  <CardTitle>Catálogo Global de Módulos (`platform_modules`)</CardTitle>
+                  <CardTitle>Catálogo Global de Módulos (platform_modules)</CardTitle>
                   <p className="text-xs text-muted mt-0.5">Relação de componentes funcionais do Operational Plane</p>
                 </div>
                 <Badge variant="green" dot>Sincronizado</Badge>
@@ -494,12 +498,12 @@ export default function PlansAndModulesPage() {
                         <Td className="font-mono text-xs text-muted">{mod.module_key}</Td>
                         <Td>
                           <Badge variant={mod.release_channel === "stable" ? "green" : "amber"}>
-                            {mod.release_channel}
+                            {mod.release_channel === "stable" ? "Estável" : mod.release_channel === "beta" ? "Beta" : "Interno"}
                           </Badge>
                         </Td>
                         <Td>
                           <Badge variant={mod.status === "active" ? "green" : "neutral"} dot>
-                            {mod.status}
+                            {mod.status === "active" ? "Ativo" : mod.status === "inactive" ? "Inativo" : "Descontinuado"}
                           </Badge>
                         </Td>
                         <Td className="text-right">
@@ -507,6 +511,8 @@ export default function PlansAndModulesPage() {
                             <Button
                               variant="ghost"
                               size="sm"
+                              title="Editar Módulo"
+                              aria-label={`Editar módulo ${mod.name}`}
                               className="h-7 w-7 p-0"
                               onClick={() => {
                                 setModalError(null);
@@ -526,6 +532,8 @@ export default function PlansAndModulesPage() {
                             <Button
                               variant="ghost"
                               size="sm"
+                              title="Remover Módulo"
+                              aria-label={`Remover módulo ${mod.name}`}
                               className="h-7 w-7 p-0 text-red hover:bg-red/10"
                               onClick={async () => {
                                 if (!confirm(`Remover módulo "${mod.name}"?`)) return;
@@ -549,7 +557,7 @@ export default function PlansAndModulesPage() {
           {activeTab === "matrix" && (
             <Card>
               <CardHeader className="pb-3">
-                <CardTitle>Matriz Padrão Plano × Módulo (`platform_plan_modules`)</CardTitle>
+                <CardTitle>Matriz Padrão Plano × Módulo (platform_plan_modules)</CardTitle>
                 <p className="text-xs text-muted mt-0.5">Defina quais módulos vêm habilitados por padrão em cada plano.</p>
               </CardHeader>
               <CardContent className="p-0 overflow-x-auto">
@@ -603,7 +611,7 @@ export default function PlansAndModulesPage() {
                   <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                     <div>
                       <span className="text-xs font-bold text-ink block">Selecione o Inquilino Contratante:</span>
-                      <span className="text-[11px] text-muted">Ative ou desative módulos diretamente em `tenant_module_entitlements`</span>
+                      <span className="text-[11px] text-muted">Ative ou desative módulos por cliente diretamente</span>
                     </div>
                     <Select
                       aria-label="Inquilino para gerenciar módulos"
@@ -627,7 +635,7 @@ export default function PlansAndModulesPage() {
                 <CardHeader className="flex-row items-center justify-between pb-3">
                   <div>
                     <CardTitle>Entitlements de Módulos — {selectedTenantObj?.name || "Nenhum inquilino"}</CardTitle>
-                    <p className="text-xs text-muted mt-0.5">Interruptores persistidos em `tenant_module_entitlements`</p>
+                    <p className="text-xs text-muted mt-0.5">Controle em tempo real aplicado aos painéis dos clientes</p>
                   </div>
                   <Badge variant="green" dot>Sincronizado</Badge>
                 </CardHeader>

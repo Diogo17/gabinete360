@@ -518,31 +518,31 @@ export default function ClientsManagementPage() {
             <Table>
               <Thead>
                 <Tr>
-                  <Th>Inquilino / Razão Social</Th>
-                  <Th>Tipo</Th>
-                  <Th>Plano</Th>
-                  <Th>Localidade</Th>
-                  <Th>Contatos &amp; Domínios</Th>
-                  <Th>Status</Th>
-                  <Th className="text-right">Ações</Th>
+                  <Th className="px-2.5">Inquilino</Th>
+                  <Th className="px-2.5">Tipo</Th>
+                  <Th className="px-2.5">Plano</Th>
+                  <Th className="px-2.5 hidden xl:table-cell">Localidade</Th>
+                  <Th className="px-2.5">Contatos / Domínios</Th>
+                  <Th className="px-2.5">Status</Th>
+                  <Th className="px-2.5 text-right">Ações</Th>
                 </Tr>
               </Thead>
               <Tbody>
                 {filteredClients.map((client) => (
                   <Tr key={client.id} className="hover:bg-paper/40 transition-colors">
-                    <Td>
-                      <div className="font-semibold text-ink text-xs">{client.name}</div>
-                      <div className="text-[10px] text-muted font-mono">
-                        {client.slug} {client.legal_name && client.legal_name !== client.name ? `· ${client.legal_name}` : ""}
+                    <Td className="px-2.5 max-w-[180px]">
+                      <div className="font-semibold text-ink text-xs truncate" title={client.name}>{client.name}</div>
+                      <div className="text-[10px] text-muted font-mono truncate">
+                        {client.slug}
                       </div>
                     </Td>
-                    <Td>
+                    <Td className="px-2.5">
                       <Badge variant={client.customer_type === "municipal_chamber" ? "blue" : "neutral"}>
-                        {client.customer_type === "municipal_chamber" ? "Câmara Municipal" : "Gabinete Individual"}
+                        {client.customer_type === "municipal_chamber" ? "Câmara" : "Gabinete"}
                       </Badge>
                     </Td>
-                    <Td>
-                      <span className="font-semibold text-xs text-ink uppercase tracking-wide">
+                    <Td className="px-2.5">
+                      <span className="font-semibold text-[11px] text-ink uppercase tracking-wide whitespace-nowrap">
                         {client.plan_key === "chamber"
                           ? "Enterprise 360°"
                           : client.plan_key === "premium"
@@ -552,11 +552,11 @@ export default function ClientsManagementPage() {
                               : "Essencial"}
                       </span>
                     </Td>
-                    <Td className="text-xs text-muted">
+                    <Td className="px-2.5 text-xs text-muted hidden xl:table-cell whitespace-nowrap">
                       {client.city ? `${client.city} / ${client.state || ""}` : "Não informada"}
                     </Td>
-                    <Td>
-                      <div className="flex flex-col gap-1">
+                    <Td className="px-2.5 whitespace-nowrap">
+                      <div className="flex flex-col gap-0.5">
                         <button
                           type="button"
                           onClick={() => {
@@ -581,7 +581,7 @@ export default function ClientsManagementPage() {
                         </button>
                       </div>
                     </Td>
-                    <Td>
+                    <Td className="px-2.5 whitespace-nowrap">
                       {client.status === "active" ? (
                         <Badge variant="green" dot>Ativo</Badge>
                       ) : client.status === "suspended" ? (
@@ -592,14 +592,14 @@ export default function ClientsManagementPage() {
                         <Badge variant="amber" dot>Pendente</Badge>
                       )}
                     </Td>
-                    <Td className="text-right">
+                    <Td className="px-2.5 text-right whitespace-nowrap">
                       <div className="flex items-center justify-end gap-1">
                         <Button
                           variant="ghost"
                           size="sm"
                           onClick={() => handleOpenEdit(client)}
                           title="Editar Dados Cadastrais"
-                          className="h-8 w-8 p-0"
+                          className="h-7 w-7 p-0"
                         >
                           <Edit2 className="h-3.5 w-3.5 text-muted hover:text-ink" />
                         </Button>
@@ -610,7 +610,7 @@ export default function ClientsManagementPage() {
                             size="sm"
                             onClick={() => handleToggleStatus(client)}
                             title={client.status === "active" ? "Suspender Acesso" : "Reativar Cliente"}
-                            className={`h-8 px-2 text-xs whitespace-nowrap ${
+                            className={`h-7 px-2 text-xs whitespace-nowrap ${
                               client.status === "active" ? "text-amber-700 hover:bg-amber-50" : "text-green"
                             }`}
                           >
@@ -625,7 +625,7 @@ export default function ClientsManagementPage() {
                             size="sm"
                             onClick={() => handleArchiveTenant(client)}
                             title="Arquivar Cliente"
-                            className="h-8 w-8 p-0 text-muted hover:text-ink"
+                            className="h-7 w-7 p-0 text-muted hover:text-ink"
                           >
                             <Archive className="h-3.5 w-3.5" />
                           </Button>
@@ -640,7 +640,7 @@ export default function ClientsManagementPage() {
                             setDeleteTarget(client);
                           }}
                           title="Excluir Definitivamente"
-                          className="h-8 w-8 p-0 text-red hover:bg-red/10"
+                          className="h-7 w-7 p-0 text-red hover:bg-red/10"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>
@@ -820,7 +820,10 @@ export default function ClientsManagementPage() {
                 onChange={(e) => setFormData({ ...formData, portal_enabled: e.target.checked })}
                 className="h-4 w-4 accent-[#176B52]"
               />
-              <span>Publicar Portal Público da Transparência automaticamente (`/portal/[slug]`)</span>
+              <span>
+                Publicar Portal Público da Transparência automaticamente em{" "}
+                <code className="font-mono text-green">/portal/[slug]</code>
+              </span>
             </label>
           </div>
 

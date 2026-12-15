@@ -195,7 +195,7 @@ export default function SupportJITPage() {
       case "denied":
         return <Badge variant="red" dot>Negado</Badge>;
       default:
-        return <Badge variant="neutral">{req.status}</Badge>;
+        return <Badge variant="neutral">{req.status === "completed" || req.status === "closed" ? "Encerrado" : req.status}</Badge>;
     }
   };
 
@@ -285,7 +285,7 @@ export default function SupportJITPage() {
         <Card>
           <CardHeader className="flex-row items-center justify-between pb-3">
             <div>
-              <CardTitle>Solicitações de Acesso JIT (`support_access_requests`)</CardTitle>
+              <CardTitle>Solicitações de Acesso Emergencial (JIT)</CardTitle>
               <p className="text-xs text-muted mt-0.5">Histórico completo de pedidos e controle de validade</p>
             </div>
             <Badge variant="green" dot>Sincronizado</Badge>

@@ -1450,6 +1450,10 @@ export async function getMonitoringTelemetryAction() {
   const authProbe = await adminClient.auth.admin.listUsers({ page: 1, perPage: 1 });
   const authLatency = Date.now() - authStart;
 
+  const storageStart = Date.now();
+  const storageProbe = await adminClient.storage.listBuckets();
+  const storageLatency = Date.now() - storageStart;
+
   let geminiStatus: "healthy" | "degraded" | "down" = "degraded";
   let geminiLatency = 0;
   let geminiDetails = "GEMINI_API_KEY ausente";
@@ -1481,11 +1485,43 @@ export async function getMonitoringTelemetryAction() {
 
   const activeNodes = (nodesRes.data ?? []).filter((n: any) => n.status === "active");
 
+  let waStatus: "healthy" | "degraded" | "down" = "degraded";
+  let waLatency = 0;
+  let waDetails = "Nenhum nó WhatsApp ativo cadastrado";
+  if (activeNodes.length > 0) {
+    const primaryNode = activeNodes[0];
+    const waStart = Date.now();
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
+      const waRes = await fetch(primaryNode.base_url, {
+        method: "GET",
+        signal: controller.signal,
+        cache: "no-store",
+      }).finally(() => clearTimeout(timer));
+      waLatency = Date.now() - waStart;
+      if (waRes.ok || waRes.status === 401 || waRes.status === 403 || waRes.status === 404) {
+        waStatus = "healthy";
+        waDetails = `${primaryNode.name} acessível (HTTP ${waRes.status})`;
+      } else if (waRes.status === 402) {
+        waStatus = "down";
+        waDetails = `${primaryNode.name} bloqueado por cobrança no host (HTTP 402)`;
+      } else {
+        waStatus = "degraded";
+        waDetails = `${primaryNode.name} respondeu HTTP ${waRes.status}`;
+      }
+    } catch (err: any) {
+      waLatency = Date.now() - waStart;
+      waStatus = "down";
+      waDetails = `${primaryNode.name} inacessível (${err?.name === "AbortError" ? "timeout 3.5s" : "falha de rede"})`;
+    }
+  }
+
   const liveServices = [
     {
       id: "probe-db-op",
       name: "Supabase PostgreSQL (Operational Plane)",
-      category: "Database & RLS",
+      category: "Banco de Dados & RLS",
       status: orgProbe.error ? ("degraded" as const) : ("healthy" as const),
       latency_ms: dbLatency,
       last_checked: new Date().toISOString(),
@@ -1495,7 +1531,7 @@ export async function getMonitoringTelemetryAction() {
     {
       id: "probe-db-cp",
       name: "Control Plane Registry",
-      category: "Governance Schema",
+      category: "Schema de Governança",
       status: cpProbe.error ? ("degraded" as const) : ("healthy" as const),
       latency_ms: cpLatency,
       last_checked: new Date().toISOString(),
@@ -1507,7 +1543,7 @@ export async function getMonitoringTelemetryAction() {
     {
       id: "probe-auth",
       name: "Supabase Auth & TOTP MFA",
-      category: "Identity & Security",
+      category: "Identidade & Segurança",
       status: authProbe.error ? ("degraded" as const) : ("healthy" as const),
       latency_ms: authLatency,
       last_checked: new Date().toISOString(),
@@ -1517,9 +1553,21 @@ export async function getMonitoringTelemetryAction() {
       iconType: "auth" as const,
     },
     {
+      id: "probe-storage",
+      name: "Supabase Storage & Anexos",
+      category: "Armazenamento de Mídia",
+      status: storageProbe.error ? ("degraded" as const) : ("healthy" as const),
+      latency_ms: storageLatency,
+      last_checked: new Date().toISOString(),
+      details: storageProbe.error
+        ? storageProbe.error.message
+        : `${(storageProbe.data ?? []).length} bucket(s) operacional(is)`,
+      iconType: "storage" as const,
+    },
+    {
       id: "probe-gemini",
       name: "Gemini AI Engine (Assistente Legislativo)",
-      category: "AI Provider",
+      category: "Motor de Inteligência Artificial",
       status: geminiStatus,
       latency_ms: geminiLatency,
       last_checked: new Date().toISOString(),
@@ -1528,26 +1576,48 @@ export async function getMonitoringTelemetryAction() {
     },
     {
       id: "probe-whatsapp",
-      name: "Cluster WhatsApp (Evolution API Nodes)",
-      category: "Messaging Infrastructure",
-      status: activeNodes.length > 0 ? ("healthy" as const) : ("degraded" as const),
-      latency_ms: dbLatency,
+      name: "Cluster WhatsApp (Gateway HTTP Real)",
+      category: "Infraestrutura de Mensageria",
+      status: waStatus,
+      latency_ms: waLatency,
       last_checked: new Date().toISOString(),
-      details: `${activeNodes.length} nó(s) ativo(s) de ${(nodesRes.data ?? []).length} cadastrado(s)`,
+      details: waDetails,
       iconType: "edge" as const,
     },
-    ...(servicesRes.data ?? []).map((svc: any) => ({
-      id: svc.id,
-      name: svc.display_name,
-      category: `${svc.environment} · ${svc.criticality}`,
-      status: (svc.status === "healthy" || svc.status === "degraded" || svc.status === "down"
-        ? svc.status
-        : "degraded") as "healthy" | "degraded" | "down",
-      latency_ms: dbLatency,
-      last_checked: new Date().toISOString(),
-      details: `Chave: ${svc.service_key}`,
-      iconType: "edge" as const,
-    })),
+    ...(servicesRes.data ?? []).map((svc: any) => {
+      const key = String(svc.service_key || "").toLowerCase();
+      let mappedLatency = cpLatency;
+      let mappedStatus = (
+        svc.status === "healthy" || svc.status === "degraded" || svc.status === "down"
+          ? svc.status
+          : "degraded"
+      ) as "healthy" | "degraded" | "down";
+
+      if (key.includes("whatsapp")) {
+        mappedLatency = waLatency;
+        mappedStatus = waStatus;
+      } else if (key.includes("ai") || key.includes("gemini")) {
+        mappedLatency = geminiLatency;
+        mappedStatus = geminiStatus;
+      } else if (key.includes("auth")) {
+        mappedLatency = authLatency;
+      } else if (key.includes("storage")) {
+        mappedLatency = storageLatency;
+      } else if (key.includes("db") || key.includes("postgres")) {
+        mappedLatency = dbLatency;
+      }
+
+      return {
+        id: svc.id,
+        name: svc.display_name,
+        category: `${svc.environment === "production" ? "Produção" : svc.environment} · ${svc.criticality === "critical" ? "Crítico" : svc.criticality === "high" ? "Alto" : "Normal"}`,
+        status: mappedStatus,
+        latency_ms: mappedLatency,
+        last_checked: new Date().toISOString(),
+        details: `Chave: ${svc.service_key}`,
+        iconType: "edge" as const,
+      };
+    }),
   ];
 
   return {

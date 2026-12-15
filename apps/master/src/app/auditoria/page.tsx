@@ -261,9 +261,9 @@ export default function AdministrativeAuditPage() {
                           setResultFilter(e.target.value);
                           setPage(1);
                         }}
-                        className="min-w-[160px]"
+                        className="min-w-[175px]"
                         options={[
-                          { value: "all", label: "Todos Resultados" },
+                          { value: "all", label: "Todos os Status" },
                           { value: "success", label: "Sucesso" },
                           { value: "denied", label: "Negado (Bloqueado)" },
                           { value: "failure", label: "Falha Técnica" },
@@ -288,13 +288,13 @@ export default function AdministrativeAuditPage() {
                   <Table>
                     <Thead>
                       <Tr>
-                        <Th>Data / Hora</Th>
-                        <Th>Operador Responsável</Th>
-                        <Th>Ação Executada</Th>
-                        <Th>Recurso</Th>
-                        <Th>Inquilino</Th>
-                        <Th>Resultado</Th>
-                        <Th className="text-right">Payload</Th>
+                        <Th className="px-3">Data / Hora</Th>
+                        <Th className="px-3">Operador</Th>
+                        <Th className="px-3">Ação</Th>
+                        <Th className="px-3 hidden xl:table-cell">Recurso</Th>
+                        <Th className="px-3">Inquilino</Th>
+                        <Th className="px-3">Status</Th>
+                        <Th className="px-3 text-right">Payload</Th>
                       </Tr>
                     </Thead>
                     <Tbody>
@@ -307,27 +307,27 @@ export default function AdministrativeAuditPage() {
                       ) : (
                         pagedLogs.map((log) => (
                           <Tr key={log.id} className="hover:bg-paper/40 transition-colors">
-                            <Td className="text-xs text-muted whitespace-nowrap">
+                            <Td className="px-3 text-[11px] text-muted whitespace-nowrap">
                               {new Date(log.occurred_at).toLocaleString("pt-BR")}
                             </Td>
-                            <Td>
-                              <div className="font-semibold text-xs text-ink">{log.actor_name}</div>
-                              <div className="text-[10px] text-muted font-mono">{log.request_id || "—"}</div>
+                            <Td className="px-3 max-w-[140px]">
+                              <div className="font-semibold text-xs text-ink truncate" title={log.actor_name || undefined}>{log.actor_name}</div>
+                              <div className="text-[10px] text-muted font-mono truncate">{log.request_id || "—"}</div>
                             </Td>
-                            <Td>
-                              <code className="rounded bg-paper px-2 py-0.5 font-mono text-xs font-semibold text-green border border-line">
+                            <Td className="px-3 max-w-[190px]">
+                              <code className="rounded bg-paper px-1.5 py-0.5 font-mono text-[11px] font-semibold text-green border border-line inline-block max-w-full truncate" title={log.action || undefined}>
                                 {log.action}
                               </code>
                             </Td>
-                            <Td className="text-xs text-muted font-mono">{log.resource_type}</Td>
-                            <Td className="text-xs font-medium text-ink">{log.tenant_name || "Plataforma Global"}</Td>
-                            <Td>{getResultBadge(log.result)}</Td>
-                            <Td className="text-right">
+                            <Td className="px-3 hidden xl:table-cell text-[11px] text-muted font-mono max-w-[140px] truncate" title={log.resource_type || undefined}>{log.resource_type}</Td>
+                            <Td className="px-3 text-xs font-medium text-ink max-w-[140px] truncate" title={log.tenant_name || "Plataforma Global"}>{log.tenant_name || "Plataforma Global"}</Td>
+                            <Td className="px-3 whitespace-nowrap">{getResultBadge(log.result)}</Td>
+                            <Td className="px-3 text-right whitespace-nowrap">
                               <Button
                                 variant="ghost"
                                 size="sm"
                                 onClick={() => setSelectedLog(log)}
-                                className="text-xs text-green hover:underline h-7 px-2"
+                                className="text-xs text-green hover:underline h-7 px-2 whitespace-nowrap"
                               >
                                 <Code2 className="h-3.5 w-3.5 mr-1" /> Inspecionar
                               </Button>
@@ -367,7 +367,7 @@ export default function AdministrativeAuditPage() {
 
           {activeTab === "demands" && (
             <Card>
-              <CardHeader><CardTitle>Logs Operacionais de Demandas (`demand_events`)</CardTitle></CardHeader>
+              <CardHeader><CardTitle>Logs Operacionais de Demandas</CardTitle></CardHeader>
               <CardContent className="p-0 overflow-x-auto">
                 <Table>
                   <Thead>
@@ -392,7 +392,7 @@ export default function AdministrativeAuditPage() {
 
           {activeTab === "signatures" && (
             <Card>
-              <CardHeader><CardTitle>Logs Criptográficos Assinatura 360° (`signature_audit_events`)</CardTitle></CardHeader>
+              <CardHeader><CardTitle>Logs Criptográficos Assinatura 360°</CardTitle></CardHeader>
               <CardContent className="p-0 overflow-x-auto">
                 <Table>
                   <Thead>
@@ -415,7 +415,7 @@ export default function AdministrativeAuditPage() {
 
           {activeTab === "vault" && (
             <Card>
-              <CardHeader><CardTitle>Concessões do Cofre de Denúncias (`report_access_grants`)</CardTitle></CardHeader>
+              <CardHeader><CardTitle>Concessões do Cofre de Denúncias</CardTitle></CardHeader>
               <CardContent className="p-0 overflow-x-auto">
                 <Table>
                   <Thead>
@@ -446,7 +446,7 @@ export default function AdministrativeAuditPage() {
 
           {activeTab === "whatsapp" && (
             <Card>
-              <CardHeader><CardTitle>Logs de Disparo WhatsApp (`whatsapp_outbound_queue`)</CardTitle></CardHeader>
+              <CardHeader><CardTitle>Logs de Disparo WhatsApp</CardTitle></CardHeader>
               <CardContent className="p-0 overflow-x-auto">
                 <Table>
                   <Thead>

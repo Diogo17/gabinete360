@@ -61,12 +61,21 @@ interface EnrichedProvisioningJob {
 }
 
 const PIPELINE_STAGES = [
-  { key: "draft", label: "Draft", desc: "Cadastro inicial do tenant" },
+  { key: "draft", label: "Rascunho", desc: "Cadastro inicial do inquilino" },
   { key: "pending_provisioning", label: "Pendente", desc: "Enfileirado para execução" },
-  { key: "provisioning", label: "Provisionando", desc: "Execução dos scripts e roles" },
+  { key: "provisioning", label: "Provisionando", desc: "Execução dos scripts e papéis" },
   { key: "ready", label: "Pronto", desc: "Instância operacional configurada" },
   { key: "active", label: "Ativo", desc: "Gabinete liberado em produção" },
 ];
+
+const JOB_TYPE_LABELS: Record<string, string> = {
+  create: "Criação de Gabinete",
+  sync_entitlements: "Sincronizar Módulos",
+  suspend: "Suspensão",
+  resume: "Reativação",
+  close: "Encerramento",
+  rotate_integration: "Rotação de Chaves",
+};
 
 export default function ProvisioningPipelinePage() {
   const [jobs, setJobs] = useState<EnrichedProvisioningJob[]>([]);
@@ -174,8 +183,8 @@ export default function ProvisioningPipelinePage() {
   return (
     <MasterShell
       title="Pipeline Visual de Provisionamento"
-      subtitle="Automação idempotente de provisionamento no Control Plane (`tenant_provisioning_jobs`)"
-      badgeText="Provisioning Engine"
+      subtitle="Automação idempotente de provisionamento no Control Plane"
+      badgeText="Motor de Provisionamento"
       actions={
         <Button
           variant="primary"
@@ -214,8 +223,8 @@ export default function ProvisioningPipelinePage() {
       <Card className="p-4 sm:p-6">
         <div className="flex items-center justify-between mb-4">
           <div>
-            <h3 className="font-heading font-bold text-sm text-ink">Fluxo do Ciclo de Vida do Tenant (State Machine)</h3>
-            <p className="text-xs text-muted">Transição de estados do Control Plane até liberação no Operational Plane</p>
+            <h3 className="font-heading font-bold text-sm text-ink">Fluxo do Ciclo de Vida do Inquilino (Máquina de Estados)</h3>
+            <p className="text-xs text-muted">Transição de estados do Control Plane até liberação no ambiente do cliente</p>
           </div>
           <Badge variant="green" dot>Sincronizado</Badge>
         </div>
@@ -252,17 +261,17 @@ export default function ProvisioningPipelinePage() {
         <Card>
           <CardHeader className="flex-row items-center justify-between pb-3">
             <div>
-              <CardTitle>Tarefas de Provisionamento (`tenant_provisioning_jobs`)</CardTitle>
+              <CardTitle>Tarefas de Provisionamento</CardTitle>
               <p className="text-xs text-muted mt-0.5">{jobs.length} execução(ões) registrada(s)</p>
             </div>
-            <Badge variant="green" dot>Worker Pool Conectado</Badge>
+            <Badge variant="green" dot>Fila Conectada</Badge>
           </CardHeader>
           <CardContent className="p-0 overflow-x-auto">
             <Table>
               <Thead>
                 <Tr>
                   <Th>Inquilino / Chave</Th>
-                  <Th>Tipo de Job</Th>
+                  <Th>Tipo de Tarefa</Th>
                   <Th>Etapa Atual</Th>
                   <Th>Status</Th>
                   <Th>Início</Th>
@@ -284,7 +293,9 @@ export default function ProvisioningPipelinePage() {
                         <div className="text-[10px] text-muted font-mono">{job.idempotency_key}</div>
                       </Td>
                       <Td>
-                        <Badge variant="neutral" className="text-[10px]">{job.job_type}</Badge>
+                        <Badge variant="neutral" className="text-[10px]">
+                          {JOB_TYPE_LABELS[job.job_type] || job.job_type}
+                        </Badge>
                       </Td>
                       <Td>
                         <span className="font-mono text-xs font-medium text-ink">{job.current_step}</span>
@@ -294,8 +305,10 @@ export default function ProvisioningPipelinePage() {
                           <Badge variant="green" dot>Concluído</Badge>
                         ) : job.status === "running" || job.status === "queued" ? (
                           <Badge variant="amber" dot>{job.status === "queued" ? "Na Fila" : "Executando"}</Badge>
+                        ) : job.status === "cancelled" ? (
+                          <Badge variant="neutral" dot>Cancelado</Badge>
                         ) : (
-                          <Badge variant="red" dot>{job.status}</Badge>
+                          <Badge variant="red" dot>Falhou</Badge>
                         )}
                       </Td>
                       <Td className="text-xs text-muted">

@@ -23,6 +23,7 @@ export interface AppShellProps {
   userInitials?: string;
   notificationCount?: number;
   notifications?: AppNotification[];
+  notificationsEmptyText?: string;
   onNotificationClick?: () => void;
   onNotificationItemClick?: (notification: AppNotification) => void;
   onMarkAllNotificationsRead?: () => void;
@@ -53,6 +54,7 @@ export function AppShell({
   userInitials = "G3",
   notificationCount = 0,
   notifications,
+  notificationsEmptyText,
   onNotificationClick,
   onNotificationItemClick,
   onMarkAllNotificationsRead,
@@ -109,6 +111,7 @@ export function AppShell({
           userInitials={userInitials}
           notificationCount={notificationCount}
           notifications={notifications}
+          notificationsEmptyText={notificationsEmptyText}
           onNotificationClick={onNotificationClick}
           onNotificationItemClick={onNotificationItemClick}
           onMarkAllNotificationsRead={onMarkAllNotificationsRead}

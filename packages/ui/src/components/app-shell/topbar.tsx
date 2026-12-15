@@ -30,6 +30,7 @@ export interface TopbarProps extends React.HTMLAttributes<HTMLElement> {
   userInitials?: string;
   notificationCount?: number;
   notifications?: AppNotification[];
+  notificationsEmptyText?: string;
   onNotificationClick?: () => void;
   onNotificationItemClick?: (notification: AppNotification) => void;
   onMarkAllNotificationsRead?: () => void;
@@ -53,6 +54,7 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
       userInitials = "US",
       notificationCount = 0,
       notifications,
+      notificationsEmptyText = "Tudo em dia no gabinete",
       onNotificationClick,
       onNotificationItemClick,
       onMarkAllNotificationsRead,
@@ -143,7 +145,7 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
         {...props}
       >
         {/* Left: Mobile hamburger + Breadcrumbs */}
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 mr-2">
           {onMobileMenuClick && (
             <button
               type="button"
@@ -191,7 +193,7 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
         </div>
 
         {/* Right: Global Search, Actions, Demo Watermark, Theme Toggle, Notifications, Profile */}
-        <div className="flex items-center gap-2 sm:gap-3">
+        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
           {searchSlot}
           {showDemoWatermark && (
             <div className="hidden sm:block">
@@ -250,7 +252,7 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
                     <div className="text-[10px] text-muted">
                       {effectiveCount > 0
                         ? `${effectiveCount} pendência(s) não lida(s)`
-                        : "Tudo em dia no gabinete"}
+                        : notificationsEmptyText}
                     </div>
                   </div>
                   {onMarkAllNotificationsRead && effectiveCount > 0 && (
@@ -330,12 +332,12 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
                 size="md"
                 paletteIndex={0}
               />
-              <div className="hidden lg:flex flex-col text-left">
-                <span className="text-xs font-bold text-foreground leading-tight hover:underline flex items-center gap-1">
+              <div className="hidden lg:flex flex-col text-left min-w-0 max-w-[155px]">
+                <span className="text-xs font-bold text-foreground leading-tight hover:underline truncate">
                   {userName}
                 </span>
                 {userRole && (
-                  <span className="text-[10px] text-muted">
+                  <span className="text-[10px] text-muted truncate">
                     {userRole}
                   </span>
                 )}

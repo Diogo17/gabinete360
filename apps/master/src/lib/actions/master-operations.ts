@@ -674,3 +674,112 @@ export async function getSystemDiagnosticsAction() {
     },
   };
 }
+
+export async function probeWhatsappNodeAction(nodeId: string) {
+  if (!UUID_REGEX.test(nodeId)) {
+    return { success: false as const, error: "ID de nó inválido." };
+  }
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.READ);
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient } = auth.ctx;
+  const { data: node, error } = await adminClient
+    .from("whatsapp_nodes")
+    .select("id, name, base_url, status")
+    .eq("id", nodeId)
+    .maybeSingle();
+
+  if (error || !node) {
+    return { success: false as const, error: "Nó WhatsApp não localizado." };
+  }
+
+  const startedAt = Date.now();
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4000);
+    const res = await fetch(node.base_url, {
+      method: "GET",
+      signal: controller.signal,
+      cache: "no-store",
+    }).finally(() => clearTimeout(timer));
+    const latencyMs = Date.now() - startedAt;
+    return {
+      success: true as const,
+      data: {
+        id: node.id,
+        name: node.name,
+        baseUrl: node.base_url,
+        httpStatus: res.status,
+        latencyMs,
+        reachable: res.ok || res.status === 401 || res.status === 403 || res.status === 404,
+        billingBlocked: res.status === 402,
+      },
+    };
+  } catch (err: any) {
+    return {
+      success: true as const,
+      data: {
+        id: node.id,
+        name: node.name,
+        baseUrl: node.base_url,
+        httpStatus: 0,
+        latencyMs: Date.now() - startedAt,
+        reachable: false,
+        billingBlocked: false,
+        errorDetail: err?.name === "AbortError" ? "Timeout (4s)" : "Host inacessível",
+      },
+    };
+  }
+}
+
+export async function toggleWhatsappGlobalEntitlementAction(enabled: boolean) {
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.PLANS_MANAGE);
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient, admin } = auth.ctx;
+  const [modRes, tenantsRes] = await Promise.all([
+    cpQuery<any>(adminClient, "platform_modules", (t) =>
+      t.select("id, module_key").eq("module_key", "whatsapp").maybeSingle()
+    ),
+    cpQuery<any[]>(adminClient, "platform_tenants", (t) => t.select("id")),
+  ]);
+
+  const moduleRow = modRes.data;
+  const tenants = tenantsRes.data ?? [];
+  if (!moduleRow?.id) {
+    return { success: false as const, error: "Módulo whatsapp não encontrado em platform_modules." };
+  }
+
+  if (tenants.length > 0) {
+    const rows = tenants.map((t: any) => ({
+      tenant_id: t.id,
+      module_id: moduleRow.id,
+      status: enabled ? "enabled" : "disabled",
+      version: 1,
+      updated_by: admin.id,
+    }));
+    const up = await cpQuery(adminClient, "tenant_module_entitlements", (t) =>
+      t.upsert(rows, { onConflict: "tenant_id,module_id" })
+    );
+    if (up.error) {
+      return { success: false as const, error: up.error.message };
+    }
+  }
+
+  await logPlatformAuditEvent({
+    actorAdminId: admin.id,
+    action: "module.whatsapp_global_toggle",
+    resourceType: "tenant_module_entitlements",
+    resourceId: moduleRow.id,
+    metadata: { enabled, affected_tenants: tenants.length },
+  });
+
+  revalidatePath("/monitoramento");
+  revalidatePath("/planos");
+  revalidatePath("/planos-modulos");
+  return {
+    success: true as const,
+    affectedTenants: tenants.length,
+    enabled,
+  };
+}

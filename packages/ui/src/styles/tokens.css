@@ -286,13 +286,6 @@
     overflow-wrap: break-word;
   }
 
-  select.appearance-none {
-    -webkit-appearance: none;
-    -moz-appearance: none;
-    appearance: none;
-    background-image: none;
-  }
-
   /* Scrollbar estilizada e discreta para modo escuro/claro */
   ::-webkit-scrollbar {
     width: 6px;
@@ -349,4 +342,20 @@ html.dark textarea {
 html.dark select option {
   background-color: rgb(var(--surface-rgb));
   color: rgb(var(--ink-rgb));
+}
+
+select.appearance-none {
+  display: block;
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
+  appearance: none !important;
+  background-image: none !important;
+}
+
+select.appearance-none::-ms-expand {
+  display: none;
+}
+
+select.appearance-none::picker-icon {
+  display: none;
 }

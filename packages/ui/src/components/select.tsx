@@ -16,7 +16,7 @@ export interface SelectProps
 }
 
 export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
-  ({ className, error, label, helperText, id, options, children, ...props }, ref) => {
+  ({ className, error, label, helperText, id, options, children, style, ...props }, ref) => {
     const selectId = id || (label ? label.toLowerCase().replace(/\s+/g, "-") : undefined);
 
     return (
@@ -33,8 +33,14 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
           <select
             id={selectId}
             ref={ref}
+            style={{
+              WebkitAppearance: "none",
+              MozAppearance: "none",
+              appearance: "none",
+              ...style,
+            }}
             className={cn(
-              "flex h-10 w-full appearance-none rounded-md border border-line bg-surface px-3 py-2 text-base sm:text-sm text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green focus-visible:border-transparent disabled:cursor-not-allowed disabled:opacity-50 pr-8",
+              "block h-10 w-full appearance-none rounded-md border border-line bg-surface px-3 py-2 text-base sm:text-sm text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green focus-visible:border-transparent disabled:cursor-not-allowed disabled:opacity-50 pr-8",
               error && "border-red focus-visible:ring-red",
               className
             )}

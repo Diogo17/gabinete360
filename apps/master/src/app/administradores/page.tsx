@@ -344,7 +344,7 @@ export default function AdminsManagementPage() {
           <CardHeader className="flex-row items-center justify-between pb-3">
             <div>
               <CardTitle>Operadores do Control Plane</CardTitle>
-              <p className="text-xs text-muted mt-0.5">Registros persistidos em `platform_admins` ({admins.length})</p>
+              <p className="text-xs text-muted mt-0.5">Registros persistidos em platform_admins ({admins.length})</p>
             </div>
             <Badge variant="green" dot>Sincronizado</Badge>
           </CardHeader>
@@ -353,9 +353,9 @@ export default function AdminsManagementPage() {
               <Thead>
                 <Tr>
                   <Th>Operador / E-mail</Th>
-                  <Th>Papel (Role)</Th>
-                  <Th>MFA Status</Th>
-                  <Th>Último Login</Th>
+                  <Th>Perfil de Acesso</Th>
+                  <Th>Autenticação MFA</Th>
+                  <Th>Último Acesso</Th>
                   <Th>Status</Th>
                   <Th className="text-right">Ações</Th>
                 </Tr>
