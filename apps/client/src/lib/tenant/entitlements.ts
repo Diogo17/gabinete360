@@ -9,7 +9,6 @@ export const ALL_PLATFORM_MODULE_KEYS = [
   "inspections",
   "participation",
   "reports_vault",
-  "whatsapp",
   "assistive_ai",
 ] as const;
 
@@ -133,6 +132,10 @@ export async function getOrganizationEntitlements(
     const enabledModules: string[] = [];
     const disabledModules: string[] = [];
     for (const mod of allModules) {
+      if (mod.status !== "active") {
+        disabledModules.push(mod.module_key);
+        continue;
+      }
       const entStatus = statusByModuleId.get(mod.id);
       if (entStatus === undefined || entStatus === "enabled") {
         enabledModules.push(mod.module_key);

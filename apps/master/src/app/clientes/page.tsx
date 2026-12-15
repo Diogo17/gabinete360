@@ -752,7 +752,7 @@ export default function ClientsManagementPage() {
                 onChange={(e) => setFormData({ ...formData, contact_email: e.target.value })}
               />
               <Input
-                label="Telefone / WhatsApp"
+                label="Telefone de Contato"
                 placeholder="(38) 99999-9999"
                 value={formData.contact_phone}
                 onChange={(e) => setFormData({ ...formData, contact_phone: e.target.value })}
@@ -1000,7 +1000,7 @@ export default function ClientsManagementPage() {
                 onChange={(e) => setContactEmail(e.target.value)}
               />
               <Input
-                label="Telefone / WhatsApp"
+                label="Telefone de Contato"
                 value={contactPhone}
                 onChange={(e) => setContactPhone(e.target.value)}
               />

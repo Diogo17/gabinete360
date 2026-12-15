@@ -551,7 +551,7 @@ export default function IAPage() {
                               </>
                             ) : (
                               <>
-                                <Copy className="h-3 w-3 mr-1" /> Copiar para WhatsApp
+                                <Copy className="h-3 w-3 mr-1" /> Copiar Resposta
                               </>
                             )}
                           </Button>
@@ -751,13 +751,13 @@ export default function IAPage() {
                 {captionStatus === "error" ? (
                   <div className="p-3 rounded border border-red-200 bg-red-50 text-red-700">{captionError}</div>
                 ) : captionStatus === "loading" ? (
-                  <p className="text-muted py-6 text-center">Redigindo versões para Instagram, WhatsApp e X...</p>
+                  <p className="text-muted py-6 text-center">Redigindo versões para Instagram, Comunicado Direto e X...</p>
                 ) : captionResult ? (
                   <>
                     {(
                       [
                         { key: "instagram", label: "Instagram / Facebook", text: captionResult.instagram },
-                        { key: "whatsapp", label: "Lista de Transmissão (WhatsApp)", text: captionResult.whatsapp },
+                        { key: "whatsapp", label: "Comunicado Direto ao Cidadão", text: captionResult.whatsapp },
                         { key: "twitter", label: "X / Chamada Curta", text: captionResult.twitter },
                       ] as const
                     )

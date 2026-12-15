@@ -112,7 +112,7 @@ Analise a demanda do munícipe e retorne OBRIGATORIAMENTE um JSON válido (sem m
   "category": "<categoria da demanda: Iluminação Pública, Saúde, Educação, Zeladoria, Segurança, Saneamento, Transporte ou Outros>",
   "urgency": "<grau de criticidade: Baixa, Normal, Alta ou Urgente — com justificativa breve entre parênteses>",
   "summary": "<resumo executivo em 2–3 frases para a equipe do gabinete>",
-  "suggestedResponse": "<minuta de resposta ao munícipe, em tom institucional, acolhedor e profissional, pronta para envio por WhatsApp>",
+  "suggestedResponse": "<minuta de resposta ao munícipe, em tom institucional, acolhedor e profissional, pronta para atendimento>",
   "suggestedAction": "<próximo passo concreto recomendado para a equipe, ex: encaminhar ofício, agendar visita, etc.>"
 }
 Responda SOMENTE com o JSON, sem texto adicional.`,

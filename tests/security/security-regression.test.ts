@@ -21,12 +21,14 @@ assert.equal(
   "SEC-001 regression: AAL2 MFA check missing in master middleware"
 );
 
-// SEC-002: WhatsApp webhook must fail-closed when WHATSAPP_WEBHOOK_SECRET is missing
-const whatsappWebhook = read("apps/client/src/app/api/whatsapp/webhook/route.ts");
+// SEC-002: Legacy WhatsApp webhook and Evolution gateway routes must remain removed/decommissioned
 assert.equal(
-  whatsappWebhook.includes("if (!webhookSecret)"),
-  true,
-  "SEC-002 regression: webhook must fail-closed when WHATSAPP_WEBHOOK_SECRET is missing"
+  fs.existsSync(path.join(root, "apps/client/src/app/api/whatsapp/webhook/route.ts")) ||
+    fs.existsSync(path.join(root, "apps/client/src/app/api/whatsapp/instance/route.ts")) ||
+    fs.existsSync(path.join(root, "apps/client/src/app/api/whatsapp/send/route.ts")) ||
+    fs.existsSync(path.join(root, "apps/client/src/lib/whatsapp/client.ts")),
+  false,
+  "SEC-002 regression: legacy WhatsApp webhook/Evolution client files should remain removed"
 );
 
 // SEC-003: Public intake must not use hardcoded fallback organization_id
@@ -127,9 +129,8 @@ assert.equal(
   "SEC-010 regression: tenant isolation or ADMIN_ROLES check missing in /api/lgpd/citizen-rights"
 );
 
-// SEC-011: No hardcoded Supabase fallback credentials or WhatsApp tokens in app code
+// SEC-011: No hardcoded Supabase fallback credentials or Evolution tokens in app code
 for (const srcPath of [
-  "apps/client/src/lib/whatsapp/client.ts",
   "apps/client/src/lib/supabase/middleware.ts",
   "apps/master/src/lib/supabase/middleware.ts",
 ]) {
@@ -371,15 +372,11 @@ console.log("✔ Security regression checks passed (SEC-001..SEC-023)");
 // SEC-024: Server-side module entitlements enforcement in client routes and Control Plane helper
 const entHelper = read("apps/client/src/lib/tenant/entitlements.ts");
 const entRoute = read("apps/client/src/app/api/tenant/entitlements/route.ts");
-const whatsappInstanceRoute = read("apps/client/src/app/api/whatsapp/instance/route.ts");
-const whatsappSend = read("apps/client/src/app/api/whatsapp/send/route.ts");
 const clientShell = read("apps/client/src/components/client-shell.tsx");
 assert.equal(
   entHelper.includes("tenant_module_entitlements") &&
     entHelper.includes("isModuleEnabledForOrganization") &&
     entRoute.includes("memberships") &&
-    whatsappInstanceRoute.includes("isModuleEnabledForOrganization") &&
-    whatsappSend.includes("isModuleEnabledForOrganization") &&
     iaAssist.includes("isModuleEnabledForOrganization") &&
     clientShell.includes("isModuleEnabled"),
   true,

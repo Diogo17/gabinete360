@@ -92,7 +92,7 @@ Sua missão é redigir 3 formatos de legenda de alto engajamento a partir da aç
 Retorne OBRIGATORIAMENTE um JSON válido (sem crases de markdown) com exatamente estes campos:
 {
   "instagram": "Texto para Instagram/Facebook com gancho de atenção, corpo claro, emojis estratégicos, CTA comunitária convidando para comentar e 5 hashtags relevantes.",
-  "whatsapp": "Texto formatado com negrito (*texto*) e itálico (_texto_) otimizado para listas de transmissão e mensagens aos cidadãos.",
+  "whatsapp": "Texto formatado com negrito (*texto*) e itálico (_texto_) otimizado para comunicados diretos e mensagens aos cidadãos.",
   "twitter": "Texto dinâmico, conciso (máximo 280 caracteres), direto ao ponto com hashtags estratégicas."
 }`;
 

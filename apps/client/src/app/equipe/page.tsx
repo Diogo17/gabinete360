@@ -532,7 +532,7 @@ export default function EquipePage() {
                 />
               </div>
               <div>
-                <label className="font-semibold block mb-1">Telefone / WhatsApp</label>
+                <label className="font-semibold block mb-1">Telefone de Contato</label>
                 <Input
                   value={editPhone}
                   onChange={(e) => setEditPhone(e.target.value)}

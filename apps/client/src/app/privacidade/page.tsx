@@ -66,7 +66,7 @@ export default async function PrivacidadePage({
           </h2>
           <p className="mt-2 text-muted">
             São solicitados apenas os dados estritamente necessários para identificação do atendimento e retorno
-            ao cidadão (como nome, telefone/WhatsApp, bairro e descrição da solicitação). Denúncias anônimas
+            ao cidadão (como nome, telefone de contato, bairro e descrição da solicitação). Denúncias anônimas
             não vinculam dados pessoais de identificação ao registro sigiloso.
           </p>
         </section>

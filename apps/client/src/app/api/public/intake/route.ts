@@ -188,7 +188,7 @@ export async function POST(req: NextRequest) {
             name: citizen_name,
             phone: citizen_phone || null,
             neighborhood: neighborhood || null,
-            preferred_channel: citizen_phone ? "whatsapp" : "in_person",
+            preferred_channel: citizen_phone ? "phone" : "in_person",
           })
           .select("id")
           .maybeSingle();

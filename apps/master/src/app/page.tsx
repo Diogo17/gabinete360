@@ -203,7 +203,7 @@ export default function MasterDashboardPage() {
                 {m?.catalogModules ?? 0}
               </div>
               <div className="mt-1 text-[11px] text-muted">
-                CRM, Demandas, IA, Denúncias, WhatsApp...
+                CRM, Demandas, Legislativo, IA, Denúncias...
               </div>
             </div>
 

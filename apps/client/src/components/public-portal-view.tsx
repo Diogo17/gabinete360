@@ -609,7 +609,7 @@ export function PublicPortalView({ initialData }: { initialData: PublicPortalPay
             </div>
 
             <div>
-              <label className="font-semibold block mb-1">WhatsApp / Telefone (opcional)</label>
+              <label className="font-semibold block mb-1">Telefone de Contato (opcional)</label>
               <Input
                 value={citizenPhone}
                 onChange={(e) => setCitizenPhone(e.target.value)}

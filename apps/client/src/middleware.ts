@@ -81,7 +81,6 @@ export async function middleware(request: NextRequest) {
     lowerPath.startsWith("/fiscalizacao") ||
     lowerPath.startsWith("/participacao") ||
     lowerPath.startsWith("/denuncias") ||
-    lowerPath.startsWith("/whatsapp") ||
     lowerPath.startsWith("/ia") ||
     lowerPath.startsWith("/configuracoes") ||
     lowerPath.startsWith("/org");

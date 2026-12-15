@@ -146,7 +146,7 @@ export default function JanuariaDocumentosPage() {
 
       setEditingItemId(res.data.id);
       setSaveSuccess(
-        `Minuta ${res.data.number} salva na coluna oficial \`content\` com histórico versionado.`
+        `Minuta ${res.data.number} salva no banco legislativo com histórico versionado.`
       );
       await loadDrafts();
     } finally {

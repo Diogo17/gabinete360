@@ -67,7 +67,7 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "Gabinete Digital 360° | Mandato de Alta Performance",
     description:
-      "CRM de cidadãos, atuação legislativa integrada, WhatsApp com protocolo e inteligência política.",
+      "CRM de cidadãos, atuação legislativa integrada, protocolo digital e inteligência política.",
     images: ["/logo-full.svg"],
   },
   robots: {

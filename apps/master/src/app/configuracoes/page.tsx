@@ -195,13 +195,6 @@ export default function MasterSettingsPage() {
               </div>
 
               <div className="flex items-center justify-between py-2 border-b border-line">
-                <span className="font-medium text-ink">Webhook WhatsApp Secret</span>
-                <Badge variant={diag?.environment?.whatsappWebhookConfigured ? "green" : "amber"}>
-                  {diag?.environment?.whatsappWebhookConfigured ? "Configurado" : "Não Definido"}
-                </Badge>
-              </div>
-
-              <div className="flex items-center justify-between py-2 border-b border-line">
                 <span className="font-medium text-ink">Rate Limit Distribuído (Upstash)</span>
                 <Badge variant={diag?.environment?.upstashRateLimitConfigured ? "green" : "neutral"}>
                   {diag?.environment?.upstashRateLimitConfigured ? "Upstash Redis" : "Memória Local (Dev)"}

@@ -76,7 +76,7 @@ function normalizeCitizenRow(
     display_name: safeName,
     phone: typeof row.phone === "string" ? row.phone : "",
     email: typeof row.email === "string" ? row.email : null,
-    preferred_channel: (row.preferred_channel || "whatsapp") as DemoCitizen["preferred_channel"],
+    preferred_channel: (row.preferred_channel || "phone") as DemoCitizen["preferred_channel"],
     neighborhood: typeof row.neighborhood === "string" ? row.neighborhood : "",
     city: typeof row.city === "string" ? row.city : "",
     state: typeof row.state === "string" ? row.state : "",
@@ -118,7 +118,7 @@ export default function CidadaosPage() {
   const [editPhone, setEditPhone] = useState("");
   const [editEmail, setEditEmail] = useState("");
   const [editNeighborhood, setEditNeighborhood] = useState("");
-  const [editChannel, setEditChannel] = useState("whatsapp");
+  const [editChannel, setEditChannel] = useState("phone");
   const [editTagInput, setEditTagInput] = useState("");
   const [editNotes, setEditNotes] = useState("");
   const [editError, setEditError] = useState<string | null>(null);
@@ -129,7 +129,7 @@ export default function CidadaosPage() {
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
   const [neighborhood, setNeighborhood] = useState("");
-  const [preferredChannel, setPreferredChannel] = useState("whatsapp");
+  const [preferredChannel, setPreferredChannel] = useState("phone");
   const [tagInput, setTagInput] = useState("Liderança Comunitária");
   const [notes, setNotes] = useState("");
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
@@ -310,7 +310,7 @@ export default function CidadaosPage() {
     setEditPhone(citizen.phone || "");
     setEditEmail(citizen.email || "");
     setEditNeighborhood(citizen.neighborhood || "");
-    setEditChannel(citizen.preferred_channel || "whatsapp");
+    setEditChannel(citizen.preferred_channel || "phone");
     setEditTagInput((citizen.tags || []).join(", "));
     setEditNotes(citizen.notes || "");
   };
@@ -477,11 +477,11 @@ export default function CidadaosPage() {
             <div className="text-[10px] text-green font-medium">Base ativa no mandato</div>
           </div>
           <div className="p-3 bg-white rounded-lg border border-line">
-            <div className="text-[11px] text-muted font-medium">Canal WhatsApp</div>
+            <div className="text-[11px] text-muted font-medium">Contato Telefônico</div>
             <div className="text-xl font-bold font-heading text-ink">
-              {citizens.filter((c) => c.preferred_channel === "whatsapp").length}
+              {citizens.filter((c) => c.preferred_channel === "phone" || c.preferred_channel === "whatsapp").length}
             </div>
-            <div className="text-[10px] text-muted">Preferência de contato</div>
+            <div className="text-[10px] text-muted">Atendimento direto</div>
           </div>
           <div className="p-3 bg-white rounded-lg border border-line">
             <div className="text-[11px] text-muted font-medium">Lideranças Mapeadas</div>
@@ -856,7 +856,7 @@ export default function CidadaosPage() {
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="font-semibold block mb-1">Telefone / WhatsApp *</label>
+              <label className="font-semibold block mb-1">Telefone de Contato *</label>
               <Input
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
@@ -891,8 +891,8 @@ export default function CidadaosPage() {
                 value={preferredChannel}
                 onChange={(e) => setPreferredChannel(e.target.value)}
                 options={[
-                  { value: "whatsapp", label: "WhatsApp" },
-                  { value: "phone", label: "Ligação Telefônica" },
+                  { value: "phone", label: "Ligação / Mensagem" },
+                  { value: "whatsapp", label: "Mensagem Direta (Tel.)" },
                   { value: "email", label: "E-mail" },
                   { value: "in_person", label: "Presencial no Gabinete" },
                 ]}
@@ -971,7 +971,7 @@ export default function CidadaosPage() {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="font-semibold block mb-1">Telefone / WhatsApp *</label>
+              <label className="font-semibold block mb-1">Telefone de Contato *</label>
               <Input value={editPhone} onChange={(e) => setEditPhone(e.target.value)} required />
             </div>
             <div>
@@ -990,8 +990,8 @@ export default function CidadaosPage() {
                 value={editChannel}
                 onChange={(e) => setEditChannel(e.target.value)}
                 options={[
-                  { value: "whatsapp", label: "WhatsApp" },
-                  { value: "phone", label: "Ligação Telefônica" },
+                  { value: "phone", label: "Ligação / Mensagem" },
+                  { value: "whatsapp", label: "Mensagem Direta (Tel.)" },
                   { value: "email", label: "E-mail" },
                   { value: "in_person", label: "Presencial no Gabinete" },
                 ]}

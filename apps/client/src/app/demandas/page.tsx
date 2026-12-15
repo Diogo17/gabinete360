@@ -167,7 +167,7 @@ export default function DemandasPage() {
           workspace_id: d.workspace_id,
           protocol: d.protocol || `DEM-${d.id.slice(0, 8).toUpperCase()}`,
           citizen_name: d.requester_name || d.citizen_name || "Munícipe",
-          preferred_channel: d.source_channel === "portal" ? "in_person" : "whatsapp",
+          preferred_channel: d.source_channel === "portal" ? "in_person" : "phone",
           title: d.title,
           description: d.description || "",
           category: (d.demand_categories?.category_key || d.category_key || "outros") as any,
@@ -296,7 +296,7 @@ export default function DemandasPage() {
         workspace_id: saveResult.data?.workspace_id || "",
         protocol: protocolCode,
         citizen_name: citizenName || "Munícipe Geral",
-        preferred_channel: "whatsapp",
+        preferred_channel: "phone",
         title,
         description,
         category: category as any,
@@ -948,7 +948,7 @@ export default function DemandasPage() {
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="font-semibold block mb-1">Telefone / WhatsApp</label>
+              <label className="font-semibold block mb-1">Telefone de Contato</label>
               <Input
                 value={editCitizenPhone}
                 onChange={(e) => setEditCitizenPhone(e.target.value)}
@@ -1051,7 +1051,7 @@ export default function DemandasPage() {
               />
             </div>
             <div>
-              <label className="font-semibold block mb-1">Telefone / WhatsApp</label>
+              <label className="font-semibold block mb-1">Telefone de Contato</label>
               <Input
                 value={citizenPhone}
                 onChange={(e) => setCitizenPhone(e.target.value)}

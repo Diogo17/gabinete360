@@ -21,6 +21,7 @@ import {
   Badge,
   NoticeBanner,
   SkeletonLoader,
+  Modal,
 } from "@gabinete360/ui";
 import {
   UserCog,
@@ -33,6 +34,7 @@ import {
   AlertCircle,
   Globe,
   Building2,
+  Lock,
 } from "lucide-react";
 
 const ROLE_LABELS: Record<string, string> = {
@@ -40,6 +42,18 @@ const ROLE_LABELS: Record<string, string> = {
   deputado_estadual: "Deputado(a) Estadual",
   deputado_federal: "Deputado(a) Federal",
   senador: "Senador(a)",
+};
+
+const MODULE_LABELS: Record<string, string> = {
+  crm: "CRM de Cidadãos",
+  demands: "Demandas & Protocolos",
+  agenda: "Agenda Parlamentar",
+  team: "Equipe & Tarefas",
+  legislative: "Atuação Legislativa",
+  inspections: "Fiscalização",
+  participation: "Participação Popular",
+  reports_vault: "Canal de Denúncias",
+  assistive_ai: "IA Assistiva",
 };
 
 export default function ConfiguracoesPerfilPage() {
@@ -108,6 +122,11 @@ export default function ConfiguracoesPerfilPage() {
   const [recentEvents, setRecentEvents] = useState<
     Array<{ id: string; event_type: string; note: string | null; created_at: string }>
   >([]);
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [passwordFeedback, setPasswordFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -762,7 +781,7 @@ export default function ConfiguracoesPerfilPage() {
               </CardHeader>
               <CardContent className="p-4 space-y-4 text-xs">
                 {isLeader && (
-                  <form onSubmit={handleSaveCategory} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <form onSubmit={handleSaveCategory} className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <Input
                       value={catName}
                       onChange={(e) => setCatName(e.target.value)}
@@ -774,18 +793,19 @@ export default function ConfiguracoesPerfilPage() {
                       onChange={(e) => setCatKey(e.target.value.toLowerCase())}
                       placeholder="Chave (ex: estradas)"
                     />
-                    <div className="flex gap-1.5">
-                      <Input
-                        type="number"
-                        min={1}
-                        max={720}
-                        value={catSla}
-                        onChange={(e) => setCatSla(Number(e.target.value))}
-                        placeholder="SLA (h)"
-                        className="w-20"
-                      />
-                      <Button type="submit" variant="secondary" size="sm" disabled={catSaving}>
-                        {catSaving ? "..." : "Adicionar"}
+                    <div className="sm:col-span-2 flex items-center gap-2">
+                      <div className="w-28 shrink-0">
+                        <Input
+                          type="number"
+                          min={1}
+                          max={720}
+                          value={catSla}
+                          onChange={(e) => setCatSla(Number(e.target.value))}
+                          placeholder="SLA (h)"
+                        />
+                      </div>
+                      <Button type="submit" variant="secondary" size="sm" disabled={catSaving} className="shrink-0">
+                        {catSaving ? "..." : "Adicionar Categoria"}
                       </Button>
                     </div>
                   </form>
@@ -832,17 +852,25 @@ export default function ConfiguracoesPerfilPage() {
                         Módulos habilitados no Control Plane: {enabledModules.length > 0 ? enabledModules.length : "padrão ativo"}
                       </div>
                     </div>
-                    <Link href="/recuperar-senha">
-                      <Button type="button" variant="outline" size="sm">
-                        Redefinir Senha de Acesso
-                      </Button>
-                    </Link>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setPasswordFeedback(null);
+                        setNewPassword("");
+                        setConfirmPassword("");
+                        setPasswordModalOpen(true);
+                      }}
+                    >
+                      <Lock className="h-3.5 w-3.5 mr-1.5" /> Alterar Senha de Acesso
+                    </Button>
                   </div>
                   {enabledModules.length > 0 && (
                     <div className="flex flex-wrap gap-1.5">
                       {enabledModules.map((mod) => (
                         <Badge key={mod} variant="green">
-                          {mod}
+                          {MODULE_LABELS[mod] || mod}
                         </Badge>
                       ))}
                     </div>
@@ -876,6 +904,80 @@ export default function ConfiguracoesPerfilPage() {
           </>
         )}
       </div>
+
+      <Modal
+        isOpen={passwordModalOpen}
+        onClose={() => setPasswordModalOpen(false)}
+        title="Alterar Senha de Acesso"
+        description="Atualize a senha da sua conta autenticada neste gabinete."
+        size="sm"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setPasswordFeedback(null);
+            if (newPassword.length < 8) {
+              setPasswordFeedback({ type: "error", text: "A nova senha deve ter pelo menos 8 caracteres." });
+              return;
+            }
+            if (newPassword !== confirmPassword) {
+              setPasswordFeedback({ type: "error", text: "A confirmação não confere com a nova senha." });
+              return;
+            }
+            setPasswordBusy(true);
+            try {
+              const supabase = createClient();
+              const { error } = await supabase.auth.updateUser({ password: newPassword });
+              if (error) {
+                setPasswordFeedback({ type: "error", text: error.message });
+                return;
+              }
+              setPasswordFeedback({ type: "success", text: "Senha atualizada com segurança." });
+              setNewPassword("");
+              setConfirmPassword("");
+            } finally {
+              setPasswordBusy(false);
+            }
+          }}
+          className="space-y-3 text-xs"
+        >
+          {passwordFeedback && (
+            <div
+              className={`p-2.5 rounded border ${
+                passwordFeedback.type === "success"
+                  ? "border-green/30 bg-mint/30 text-green"
+                  : "border-red/30 bg-red/5 text-red"
+              }`}
+            >
+              {passwordFeedback.text}
+            </div>
+          )}
+          <Input
+            label="Nova Senha *"
+            type="password"
+            placeholder="Mínimo 8 caracteres"
+            value={newPassword}
+            onChange={(e) => setNewPassword(e.target.value)}
+            required
+          />
+          <Input
+            label="Confirmar Nova Senha *"
+            type="password"
+            placeholder="Repita a nova senha"
+            value={confirmPassword}
+            onChange={(e) => setConfirmPassword(e.target.value)}
+            required
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button type="button" variant="outline" size="sm" onClick={() => setPasswordModalOpen(false)}>
+              Fechar
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={passwordBusy}>
+              {passwordBusy ? "Salvando..." : "Atualizar Senha"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </ClientShell>
   );
 }

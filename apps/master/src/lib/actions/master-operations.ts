@@ -16,16 +16,6 @@ const PROVISIONING_STEPS = [
   "verify_custom_domain",
 ] as const;
 
-function sanitizeWhatsappBaseUrl(rawUrl: string): string | null {
-  try {
-    const parsed = new URL(rawUrl.trim());
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
-    return parsed.toString().replace(/\/+$/, "");
-  } catch {
-    return null;
-  }
-}
-
 /* ==========================================================================
    PROVISIONAMENTO DE INQUILINOS
    ========================================================================== */
@@ -267,187 +257,14 @@ export async function deletePlatformIncidentAction(incidentId: string) {
 }
 
 /* ==========================================================================
-   INFRAESTRUTURA WHATSAPP (NÓS, INSTÂNCIAS E FILA)
-   ========================================================================== */
-export async function listWhatsappInfrastructureAction() {
-  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.READ);
-  if (!auth.ok) return { success: false as const, error: auth.error };
-
-  const { adminClient } = auth.ctx;
-  const [nodesRes, instRes, queueRes, orgsRes] = await Promise.all([
-    adminClient.from("whatsapp_nodes").select("*").order("created_at", { ascending: true }),
-    adminClient.from("whatsapp_instances").select("*").order("updated_at", { ascending: false }),
-    adminClient
-      .from("whatsapp_outbound_queue")
-      .select("id, gabinete_id, phone, message_type, status, attempts, last_error, created_at")
-      .order("created_at", { ascending: false })
-      .limit(50),
-    adminClient.from("organizations").select("id, name, slug"),
-  ]);
-
-  const orgMap = new Map((orgsRes.data ?? []).map((o: any) => [o.id, o]));
-
-  return {
-    success: true as const,
-    data: {
-      nodes: (nodesRes.data ?? []).map((n: any) => ({
-        ...n,
-        has_token: Boolean(n.global_token),
-        global_token: undefined,
-      })),
-      instances: (instRes.data ?? []).map((inst: any) => ({
-        ...inst,
-        instance_token: undefined,
-        qr_code: undefined,
-        organization_name: orgMap.get(inst.gabinete_id)?.name || inst.gabinete_id,
-      })),
-      queue: queueRes.data ?? [],
-    },
-  };
-}
-
-export async function upsertWhatsappNodeAction(input: {
-  id?: string;
-  name: string;
-  base_url: string;
-  global_token?: string;
-  max_instances: number;
-  status: "active" | "draining" | "offline";
-}) {
-  const cleanUrl = sanitizeWhatsappBaseUrl(input.base_url);
-  if (!cleanUrl || input.name.trim().length < 2) {
-    return { success: false as const, error: "Informe nome válido e URL http(s) do nó Evolution." };
-  }
-  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.MONITORING_MANAGE);
-  if (!auth.ok) return { success: false as const, error: auth.error };
-
-  const { adminClient, admin } = auth.ctx;
-  const payload: Record<string, unknown> = {
-    name: input.name.trim(),
-    base_url: cleanUrl,
-    max_instances: Math.max(1, Math.round(Number(input.max_instances) || 20)),
-    status: input.status,
-    updated_at: new Date().toISOString(),
-  };
-  if (input.global_token && input.global_token.trim().length > 0) {
-    payload.global_token = input.global_token.trim();
-  }
-
-  if (!input.id && !payload.global_token) {
-    return { success: false as const, error: "Informe o global_token da Evolution API para novo nó." };
-  }
-
-  const query =
-    input.id && UUID_REGEX.test(input.id)
-      ? adminClient.from("whatsapp_nodes").update(payload).eq("id", input.id).select("id, name, base_url, status, max_instances").single()
-      : adminClient.from("whatsapp_nodes").insert(payload).select("id, name, base_url, status, max_instances").single();
-
-  const { data, error } = await query;
-  if (error) return { success: false as const, error: error.message };
-
-  await logPlatformAuditEvent({
-    actorAdminId: admin.id,
-    action: input.id ? "whatsapp_node.update" : "whatsapp_node.create",
-    resourceType: "whatsapp_nodes",
-    resourceId: data?.id,
-    metadata: { name: input.name.trim(), base_url: cleanUrl, status: input.status },
-  });
-
-  revalidatePath("/monitoramento");
-  return { success: true as const, data };
-}
-
-export async function deleteWhatsappNodeAction(nodeId: string) {
-  if (!UUID_REGEX.test(nodeId)) return { success: false as const, error: "Nó inválido." };
-  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.MONITORING_MANAGE);
-  if (!auth.ok) return { success: false as const, error: auth.error };
-
-  const { adminClient, admin } = auth.ctx;
-  const { error } = await adminClient.from("whatsapp_nodes").delete().eq("id", nodeId);
-  if (error) return { success: false as const, error: error.message };
-
-  await logPlatformAuditEvent({
-    actorAdminId: admin.id,
-    action: "whatsapp_node.delete",
-    resourceType: "whatsapp_nodes",
-    resourceId: nodeId,
-  });
-
-  revalidatePath("/monitoramento");
-  return { success: true as const };
-}
-
-export async function manageWhatsappInstanceAction(
-  instanceId: string,
-  action: "disconnect" | "delete"
-) {
-  if (!UUID_REGEX.test(instanceId)) return { success: false as const, error: "Instância inválida." };
-  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.MONITORING_MANAGE);
-  if (!auth.ok) return { success: false as const, error: auth.error };
-
-  const { adminClient, admin } = auth.ctx;
-  if (action === "disconnect") {
-    const { error } = await adminClient
-      .from("whatsapp_instances")
-      .update({ status: "disconnected", qr_code: null, pairing_code: null, updated_at: new Date().toISOString() })
-      .eq("id", instanceId);
-    if (error) return { success: false as const, error: error.message };
-  } else {
-    const { error } = await adminClient.from("whatsapp_instances").delete().eq("id", instanceId);
-    if (error) return { success: false as const, error: error.message };
-  }
-
-  await logPlatformAuditEvent({
-    actorAdminId: admin.id,
-    action: action === "disconnect" ? "whatsapp_instance.disconnect" : "whatsapp_instance.delete",
-    resourceType: "whatsapp_instances",
-    resourceId: instanceId,
-  });
-
-  revalidatePath("/monitoramento");
-  return { success: true as const };
-}
-
-export async function manageWhatsappQueueItemAction(
-  itemId: string,
-  action: "retry" | "delete"
-) {
-  if (!UUID_REGEX.test(itemId)) return { success: false as const, error: "Item de fila inválido." };
-  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.MONITORING_MANAGE);
-  if (!auth.ok) return { success: false as const, error: auth.error };
-
-  const { adminClient, admin } = auth.ctx;
-  if (action === "retry") {
-    const { error } = await adminClient
-      .from("whatsapp_outbound_queue")
-      .update({ status: "pending", last_error: null, updated_at: new Date().toISOString() })
-      .eq("id", itemId);
-    if (error) return { success: false as const, error: error.message };
-  } else {
-    const { error } = await adminClient.from("whatsapp_outbound_queue").delete().eq("id", itemId);
-    if (error) return { success: false as const, error: error.message };
-  }
-
-  await logPlatformAuditEvent({
-    actorAdminId: admin.id,
-    action: action === "retry" ? "whatsapp_queue.retry" : "whatsapp_queue.delete",
-    resourceType: "whatsapp_outbound_queue",
-    resourceId: itemId,
-  });
-
-  revalidatePath("/monitoramento");
-  return { success: true as const };
-}
-
-/* ==========================================================================
-   LOGS CONSOLIDADOS DO SISTEMA (MASTER + OPERACIONAL + FILAS)
+   LOGS CONSOLIDADOS DO SISTEMA (MASTER + OPERACIONAL)
    ========================================================================== */
 export async function listUnifiedLogsAction() {
   const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.AUDIT_READ);
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient } = auth.ctx;
-  const [demandEventsRes, signatureEventsRes, reportGrantsRes, whatsappQueueRes, orgsRes] =
+  const [demandEventsRes, signatureEventsRes, reportGrantsRes, orgsRes] =
     await Promise.all([
       adminClient
         .from("demand_events")
@@ -464,11 +281,6 @@ export async function listUnifiedLogsAction() {
         .select("id, organization_id, report_id, granted_by, justification, granted_at, expires_at, revoked_at")
         .order("granted_at", { ascending: false })
         .limit(50),
-      adminClient
-        .from("whatsapp_outbound_queue")
-        .select("id, gabinete_id, phone, message_type, status, attempts, last_error, created_at")
-        .order("created_at", { ascending: false })
-        .limit(80),
       adminClient.from("organizations").select("id, name"),
     ]);
 
@@ -488,10 +300,6 @@ export async function listUnifiedLogsAction() {
       reportGrants: (reportGrantsRes.data ?? []).map((e: any) => ({
         ...e,
         organization_name: orgMap.get(e.organization_id) || e.organization_id,
-      })),
-      whatsappQueue: (whatsappQueueRes.data ?? []).map((e: any) => ({
-        ...e,
-        organization_name: orgMap.get(e.gabinete_id) || e.gabinete_id,
       })),
     },
   };
@@ -610,8 +418,7 @@ export async function getSystemDiagnosticsAction() {
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient, admin } = auth.ctx;
-  const [nodesRes, tenantsRes, adminsRes, modulesRes] = await Promise.all([
-    adminClient.from("whatsapp_nodes").select("id, name, base_url, status"),
+  const [tenantsRes, adminsRes, modulesRes] = await Promise.all([
     cpQuery<any[]>(adminClient, "platform_tenants", (t) => t.select("id", { count: "exact", head: true })),
     cpQuery<any[]>(adminClient, "platform_admins", (t) =>
       t.select("id", { count: "exact", head: true }).eq("status", "active")
@@ -660,7 +467,6 @@ export async function getSystemDiagnosticsAction() {
         geminiModel: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite",
         geminiReachable,
         geminiStatusLabel,
-        whatsappWebhookConfigured: Boolean(process.env.WHATSAPP_WEBHOOK_SECRET),
         upstashRateLimitConfigured: Boolean(
           process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN
         ),
@@ -669,117 +475,7 @@ export async function getSystemDiagnosticsAction() {
         totalTenants: tenantsRes.count ?? 0,
         activeAdmins: adminsRes.count ?? 0,
         activeModules: modulesRes.count ?? 0,
-        whatsappNodes: nodesRes.data ?? [],
       },
     },
-  };
-}
-
-export async function probeWhatsappNodeAction(nodeId: string) {
-  if (!UUID_REGEX.test(nodeId)) {
-    return { success: false as const, error: "ID de nó inválido." };
-  }
-  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.READ);
-  if (!auth.ok) return { success: false as const, error: auth.error };
-
-  const { adminClient } = auth.ctx;
-  const { data: node, error } = await adminClient
-    .from("whatsapp_nodes")
-    .select("id, name, base_url, status")
-    .eq("id", nodeId)
-    .maybeSingle();
-
-  if (error || !node) {
-    return { success: false as const, error: "Nó WhatsApp não localizado." };
-  }
-
-  const startedAt = Date.now();
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4000);
-    const res = await fetch(node.base_url, {
-      method: "GET",
-      signal: controller.signal,
-      cache: "no-store",
-    }).finally(() => clearTimeout(timer));
-    const latencyMs = Date.now() - startedAt;
-    return {
-      success: true as const,
-      data: {
-        id: node.id,
-        name: node.name,
-        baseUrl: node.base_url,
-        httpStatus: res.status,
-        latencyMs,
-        reachable: res.ok || res.status === 401 || res.status === 403 || res.status === 404,
-        billingBlocked: res.status === 402,
-      },
-    };
-  } catch (err: any) {
-    return {
-      success: true as const,
-      data: {
-        id: node.id,
-        name: node.name,
-        baseUrl: node.base_url,
-        httpStatus: 0,
-        latencyMs: Date.now() - startedAt,
-        reachable: false,
-        billingBlocked: false,
-        errorDetail: err?.name === "AbortError" ? "Timeout (4s)" : "Host inacessível",
-      },
-    };
-  }
-}
-
-export async function toggleWhatsappGlobalEntitlementAction(enabled: boolean) {
-  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.PLANS_MANAGE);
-  if (!auth.ok) return { success: false as const, error: auth.error };
-
-  const { adminClient, admin } = auth.ctx;
-  const [modRes, tenantsRes] = await Promise.all([
-    cpQuery<any>(adminClient, "platform_modules", (t) =>
-      t.select("id, module_key").eq("module_key", "whatsapp").maybeSingle()
-    ),
-    cpQuery<any[]>(adminClient, "platform_tenants", (t) => t.select("id")),
-  ]);
-
-  const moduleRow = modRes.data;
-  const tenants = tenantsRes.data ?? [];
-  if (!moduleRow?.id) {
-    return { success: false as const, error: "Módulo whatsapp não encontrado em platform_modules." };
-  }
-
-  if (tenants.length > 0) {
-    const rows = tenants.map((t: any) => ({
-      tenant_id: t.id,
-      module_id: moduleRow.id,
-      status: enabled ? "enabled" : "disabled",
-      version: 1,
-      updated_by: admin.id,
-    }));
-    const up = await cpQuery(adminClient, "tenant_module_entitlements", (t) =>
-      t.upsert(rows, { onConflict: "tenant_id,module_id" })
-    );
-    if (up.error) {
-      return { success: false as const, error: up.error.message };
-    }
-  }
-
-  await logPlatformAuditEvent({
-    actorAdminId: admin.id,
-    action: "module.whatsapp_global_toggle",
-    resourceType: "tenant_module_entitlements",
-    resourceId: moduleRow.id,
-    metadata: { enabled, affected_tenants: tenants.length },
-  });
-
-  revalidatePath("/monitoramento");
-  revalidatePath("/planos");
-  revalidatePath("/planos-modulos");
-  return {
-    success: true as const,
-    affectedTenants: tenants.length,
-    enabled,
   };
 }

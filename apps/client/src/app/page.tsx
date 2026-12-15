@@ -332,7 +332,7 @@ export default function ClientDashboardPage() {
         status: d.status || "received",
         priority: d.priority || "normal",
         neighborhood: d.location_text || "Não informado",
-        preferred_channel: d.source_channel === "portal" ? "portal" : d.source_channel === "whatsapp" ? "whatsapp" : "presencial",
+        preferred_channel: d.source_channel === "portal" ? "portal" : d.source_channel === "phone" ? "telefone" : "presencial",
         assigned_name: d.demand_assignments?.some((a: any) => !a.ended_at) ? "Atribuída" : "Equipe",
       }));
 

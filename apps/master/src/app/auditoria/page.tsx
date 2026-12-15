@@ -34,18 +34,16 @@ function csvCell(val: unknown): string {
 const PAGE_SIZE = 20;
 
 export default function AdministrativeAuditPage() {
-  const [activeTab, setActiveTab] = useState<"master" | "demands" | "signatures" | "vault" | "whatsapp">("master");
+  const [activeTab, setActiveTab] = useState<"master" | "demands" | "signatures" | "vault">("master");
   const [logs, setLogs] = useState<PlatformAuditEvent[]>([]);
   const [opLogs, setOpLogs] = useState<{
     demandEvents: any[];
     signatureEvents: any[];
     reportGrants: any[];
-    whatsappQueue: any[];
   }>({
     demandEvents: [],
     signatureEvents: [],
     reportGrants: [],
-    whatsappQueue: [],
   });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -140,7 +138,7 @@ export default function AdministrativeAuditPage() {
   return (
     <MasterShell
       title="Auditoria & Logs Consolidados da Plataforma"
-      subtitle="Cofre imutável do Control Plane + eventos de demandas, assinaturas 360°, cofre e fila WhatsApp"
+      subtitle="Cofre imutável do Control Plane + eventos de demandas, assinaturas 360° e cofre de denúncias"
       badgeText="Append-Only Audit Vault"
       actions={
         <Button
@@ -195,15 +193,6 @@ export default function AdministrativeAuditPage() {
           }`}
         >
           Cofre Denúncias ({opLogs.reportGrants.length})
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveTab("whatsapp")}
-          className={`px-3.5 py-2 text-xs font-bold border-b-2 transition-colors whitespace-nowrap ${
-            activeTab === "whatsapp" ? "border-green text-green" : "border-transparent text-muted hover:text-ink"
-          }`}
-        >
-          Fila WhatsApp ({opLogs.whatsappQueue.length})
         </button>
       </div>
 
@@ -444,29 +433,6 @@ export default function AdministrativeAuditPage() {
             </Card>
           )}
 
-          {activeTab === "whatsapp" && (
-            <Card>
-              <CardHeader><CardTitle>Logs de Disparo WhatsApp</CardTitle></CardHeader>
-              <CardContent className="p-0 overflow-x-auto">
-                <Table>
-                  <Thead>
-                    <Tr><Th>Data</Th><Th>Organização</Th><Th>Telefone</Th><Th>Status</Th><Th>Erro</Th></Tr>
-                  </Thead>
-                  <Tbody>
-                    {opLogs.whatsappQueue.map((q) => (
-                      <Tr key={q.id}>
-                        <Td className="text-xs text-muted whitespace-nowrap">{new Date(q.created_at).toLocaleString("pt-BR")}</Td>
-                        <Td className="text-xs font-semibold text-ink">{q.organization_name}</Td>
-                        <Td className="text-xs font-mono">{q.phone}</Td>
-                        <Td><Badge variant={q.status === "sent" ? "green" : q.status === "failed" ? "red" : "amber"}>{q.status}</Badge></Td>
-                        <Td className="text-xs text-red">{q.last_error || "—"}</Td>
-                      </Tr>
-                    ))}
-                  </Tbody>
-                </Table>
-              </CardContent>
-            </Card>
-          )}
         </>
       )}
 

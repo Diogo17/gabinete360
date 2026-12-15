@@ -215,7 +215,7 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: "Titular não encontrado neste gabinete." }, { status: 404 });
         }
 
-        // Propaga anonimização para cópias denormalizadas de PII em demandas e contatos WhatsApp
+        // Propaga anonimização para cópias denormalizadas de PII em demandas
         await db
           .from("demands")
           .update({
@@ -225,23 +225,6 @@ export async function POST(req: NextRequest) {
           })
           .eq("organization_id", membership.organization_id)
           .eq("citizen_id", citizenId);
-
-        const rawPhone = existingCitizen.phone ? String(existingCitizen.phone) : "";
-        const phoneDigits = rawPhone.replace(/\D/g, "");
-        if (rawPhone) {
-          await db
-            .from("whatsapp_contacts")
-            .update({ name: "Titular Anonimizado (LGPD)", updated_at: anonymizedAt })
-            .eq("gabinete_id", membership.organization_id)
-            .eq("phone", rawPhone);
-        }
-        if (phoneDigits && phoneDigits !== rawPhone) {
-          await db
-            .from("whatsapp_contacts")
-            .update({ name: "Titular Anonimizado (LGPD)", updated_at: anonymizedAt })
-            .eq("gabinete_id", membership.organization_id)
-            .eq("phone", phoneDigits);
-        }
 
         return NextResponse.json({
           success: true,

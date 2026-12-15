@@ -79,7 +79,6 @@ const DEFAULT_MODULES = [
   { module_key: "inspections", name: "Fiscalização Parlamentar", description: "Vistorias e acompanhamento de ofícios", status: "active", release_channel: "stable" },
   { module_key: "participation", name: "Participação Popular", description: "Sugestões cidadãs e conversão em minutas", status: "active", release_channel: "stable" },
   { module_key: "reports_vault", name: "Cofre Restrito (Denúncias)", description: "Segregação OP-05 com concessão auditada", status: "active", release_channel: "stable" },
-  { module_key: "whatsapp", name: "Inbox WhatsApp", description: "Atendimento integrado multiagente", status: "active", release_channel: "stable" },
   { module_key: "assistive_ai", name: "IA Assistiva", description: "Triagem, minutas, legendas e atas", status: "active", release_channel: "stable" },
 ];
 
@@ -1475,47 +1474,12 @@ export async function getMonitoringTelemetryAction() {
     }
   }
 
-  const [servicesRes, incidentsRes, nodesRes] = await Promise.all([
+  const [servicesRes, incidentsRes] = await Promise.all([
     cpQuery<any[]>(adminClient, "platform_services", (t) => t.select("*").order("service_key", { ascending: true })),
     cpQuery<any[]>(adminClient, "platform_incidents", (t) =>
       t.select("*").order("detected_at", { ascending: false }).limit(20)
     ),
-    adminClient.from("whatsapp_nodes").select("*").order("created_at", { ascending: true }),
   ]);
-
-  const activeNodes = (nodesRes.data ?? []).filter((n: any) => n.status === "active");
-
-  let waStatus: "healthy" | "degraded" | "down" = "degraded";
-  let waLatency = 0;
-  let waDetails = "Nenhum nó WhatsApp ativo cadastrado";
-  if (activeNodes.length > 0) {
-    const primaryNode = activeNodes[0];
-    const waStart = Date.now();
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 3500);
-      const waRes = await fetch(primaryNode.base_url, {
-        method: "GET",
-        signal: controller.signal,
-        cache: "no-store",
-      }).finally(() => clearTimeout(timer));
-      waLatency = Date.now() - waStart;
-      if (waRes.ok || waRes.status === 401 || waRes.status === 403 || waRes.status === 404) {
-        waStatus = "healthy";
-        waDetails = `${primaryNode.name} acessível (HTTP ${waRes.status})`;
-      } else if (waRes.status === 402) {
-        waStatus = "down";
-        waDetails = `${primaryNode.name} bloqueado por cobrança no host (HTTP 402)`;
-      } else {
-        waStatus = "degraded";
-        waDetails = `${primaryNode.name} respondeu HTTP ${waRes.status}`;
-      }
-    } catch (err: any) {
-      waLatency = Date.now() - waStart;
-      waStatus = "down";
-      waDetails = `${primaryNode.name} inacessível (${err?.name === "AbortError" ? "timeout 3.5s" : "falha de rede"})`;
-    }
-  }
 
   const liveServices = [
     {
@@ -1574,16 +1538,6 @@ export async function getMonitoringTelemetryAction() {
       details: geminiDetails,
       iconType: "workers" as const,
     },
-    {
-      id: "probe-whatsapp",
-      name: "Cluster WhatsApp (Gateway HTTP Real)",
-      category: "Infraestrutura de Mensageria",
-      status: waStatus,
-      latency_ms: waLatency,
-      last_checked: new Date().toISOString(),
-      details: waDetails,
-      iconType: "edge" as const,
-    },
     ...(servicesRes.data ?? []).map((svc: any) => {
       const key = String(svc.service_key || "").toLowerCase();
       let mappedLatency = cpLatency;
@@ -1593,10 +1547,7 @@ export async function getMonitoringTelemetryAction() {
           : "degraded"
       ) as "healthy" | "degraded" | "down";
 
-      if (key.includes("whatsapp")) {
-        mappedLatency = waLatency;
-        mappedStatus = waStatus;
-      } else if (key.includes("ai") || key.includes("gemini")) {
+      if (key.includes("ai") || key.includes("gemini")) {
         mappedLatency = geminiLatency;
         mappedStatus = geminiStatus;
       } else if (key.includes("auth")) {

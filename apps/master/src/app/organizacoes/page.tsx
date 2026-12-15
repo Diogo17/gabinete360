@@ -1396,7 +1396,7 @@ export default function OrganizationsManagementPage() {
                 onChange={(e) => setPortalForm({ ...portalForm, official_email: e.target.value })}
               />
               <Input
-                label="Telefone / WhatsApp Oficial"
+                label="Telefone Oficial"
                 value={portalForm.official_phone}
                 onChange={(e) => setPortalForm({ ...portalForm, official_phone: e.target.value })}
               />

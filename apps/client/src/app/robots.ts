@@ -15,7 +15,6 @@ export default function robots(): MetadataRoute.Robots {
         "/legislativo",
         "/configuracoes",
         "/equipe",
-        "/whatsapp",
       ],
     },
     sitemap: `${baseUrl}/sitemap.xml`,

@@ -82,7 +82,7 @@ export function MasterShell({
       id: `master-inc-${shellStats?.openIncidentsCount}`,
       category: "system",
       title: `${shellStats?.openIncidentsCount} incidente(s) ativo(s)`,
-      description: "Verifique a telemetria, nós WhatsApp e planos de mitigação no Control Plane.",
+      description: "Verifique a telemetria e planos de mitigação no Control Plane.",
       href: "/monitoramento",
       timeLabel: "Ativo",
       unread: !readIds.includes(`master-inc-${shellStats?.openIncidentsCount}`),

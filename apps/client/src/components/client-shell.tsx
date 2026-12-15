@@ -17,7 +17,6 @@ import {
   CheckSquare,
   FileSpreadsheet,
   Search,
-  MessageCircle,
   Sparkles,
   Shield,
   HelpCircle,
@@ -248,7 +247,6 @@ export function ClientShell({
     if (currentPath.startsWith("/fiscalizacao")) return "inspections";
     if (currentPath.startsWith("/participacao")) return "participation";
     if (currentPath.startsWith("/denuncias")) return "reports_vault";
-    if (currentPath.startsWith("/whatsapp")) return "whatsapp";
     if (currentPath.startsWith("/ia")) return "assistive_ai";
     return null;
   };
@@ -364,16 +362,8 @@ export function ClientShell({
       ],
     },
     {
-      label: "Comunicação & IA",
+      label: "Inteligência Artificial",
       items: [
-        {
-          label: "WhatsApp Inbox",
-          href: "/whatsapp",
-          moduleKey: "whatsapp",
-          icon: <MessageCircle className="h-4 w-4" />,
-          active: isRouteActive("/whatsapp"),
-          onClick: () => router.push("/whatsapp"),
-        },
         {
           label: "IA Assistiva",
           href: "/ia",
