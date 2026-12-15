@@ -1,5 +1,7 @@
+import { randomUUID } from "crypto";
 import { getMasterAdminSession } from "../auth/actions";
 import { createAdminClient } from "../supabase/server";
+import { cpQuery } from "../supabase/control-plane";
 
 export interface AdminCriticalCheckParams {
   email: string;
@@ -22,13 +24,17 @@ export function executeAdminCriticalAction(admin: AdminCriticalCheckParams) {
 }
 
 /**
- * Server-side guard to verify current caller is an authenticated Master Admin with MFA verified.
+ * Server-side guard to verify current caller is an authenticated, active Master Admin with AAL2 MFA verified.
  */
 export async function requireMasterAdmin() {
-  const { user, mfaVerified } = await getMasterAdminSession();
+  const { user, admin, mfaVerified } = await getMasterAdminSession();
 
   if (!user) {
     throw new Error("UNAUTHORIZED: Sessão de administrador não encontrada.");
+  }
+
+  if (!admin) {
+    throw new Error("FORBIDDEN: Usuário autenticado não é administrador ativo da plataforma.");
   }
 
   if (!mfaVerified) {
@@ -37,11 +43,13 @@ export async function requireMasterAdmin() {
 
   return {
     user,
+    admin,
     mfaVerified,
   };
 }
 
 export interface PlatformAuditLogParams {
+  actorAdminId?: string | null;
   action: string;
   resourceType: string;
   resourceId?: string | null;
@@ -57,20 +65,24 @@ export interface PlatformAuditLogParams {
 export async function logPlatformAuditEvent(params: PlatformAuditLogParams) {
   try {
     const adminClient = await createAdminClient();
-    const { error } = await adminClient.from("platform_audit_events").insert({
-      action: params.action,
-      resource_type: params.resourceType,
-      resource_id: params.resourceId || null,
-      tenant_id: params.tenantId || null,
-      result: params.result || "success",
-      reason: params.reason || null,
-      metadata_minimized: params.metadata || {},
-    });
+    const { error } = await cpQuery(adminClient, "platform_audit_events", (t) =>
+      t.insert({
+        actor_admin_id: params.actorAdminId || null,
+        action: params.action,
+        resource_type: params.resourceType,
+        resource_id: params.resourceId || null,
+        tenant_id: params.tenantId || null,
+        request_id: `req_${randomUUID().slice(0, 12)}`,
+        result: params.result || "success",
+        reason: params.reason || null,
+        metadata_minimized: params.metadata || {},
+      })
+    );
 
     if (error) {
       console.warn("Falha ao registrar auditoria de plataforma:", error.message);
     }
   } catch (err: unknown) {
-    console.warn("Audit logger bypass in local mock:", err instanceof Error ? err.message : err);
+    console.warn("Audit logger error:", err instanceof Error ? err.message : err);
   }
 }

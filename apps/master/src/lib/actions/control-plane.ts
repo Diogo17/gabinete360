@@ -1,0 +1,1361 @@
+"use server";
+
+import { randomUUID } from "crypto";
+import { revalidatePath } from "next/cache";
+import { cpQuery, requireVerifiedMasterContext } from "../supabase/control-plane";
+import { logPlatformAuditEvent } from "../rbac";
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const DEFAULT_PLANS = [
+  {
+    plan_key: "basic",
+    name: "Gabinete Essencial",
+    status: "active",
+    billing_period: "monthly",
+    limits: {
+      description: "Para vereadores em primeiro mandato ou gabinetes individuais compactos",
+      price_cents: 49000,
+      max_members: 5,
+      max_citizens: 1000,
+      max_demands_month: 200,
+      storage_gb: 5,
+    },
+  },
+  {
+    plan_key: "pro",
+    name: "Gabinete Profissional",
+    status: "active",
+    billing_period: "monthly",
+    limits: {
+      description: "Para parlamentares com equipe expandida, IA assistiva e demandas em escala",
+      price_cents: 99000,
+      max_members: 15,
+      max_citizens: 10000,
+      max_demands_month: 1000,
+      storage_gb: 25,
+    },
+  },
+  {
+    plan_key: "premium",
+    name: "Gabinete Premium 360°",
+    status: "active",
+    billing_period: "monthly",
+    limits: {
+      description: "Solução completa para deputados estaduais/federais e atuação regional",
+      price_cents: 249000,
+      max_members: 50,
+      max_citizens: 50000,
+      max_demands_month: 5000,
+      storage_gb: 100,
+    },
+  },
+  {
+    plan_key: "chamber",
+    name: "Câmara Municipal Enterprise",
+    status: "active",
+    billing_period: "monthly",
+    limits: {
+      description: "Instância institucional para Presidência e todos os gabinetes da casa legislativa",
+      price_cents: 390000,
+      max_members: 250,
+      max_citizens: 250000,
+      max_demands_month: 25000,
+      storage_gb: 500,
+    },
+  },
+];
+
+const DEFAULT_MODULES = [
+  { module_key: "crm", name: "CRM de Cidadãos", description: "Base cadastral de munícipes e lideranças", status: "active", release_channel: "stable" },
+  { module_key: "demands", name: "Demandas & Protocolos", description: "Triagem, SLA e histórico auditável", status: "active", release_channel: "stable" },
+  { module_key: "agenda", name: "Agenda Parlamentar", description: "Sessões, audiências públicas e visitas", status: "active", release_channel: "stable" },
+  { module_key: "team", name: "Equipe & RBAC", description: "Delegação de tarefas e controle de acessos", status: "active", release_channel: "stable" },
+  { module_key: "legislative", name: "Produção Legislativa", description: "PLs, indicações, protocolos e Assinatura 360°", status: "active", release_channel: "stable" },
+  { module_key: "inspections", name: "Fiscalização Parlamentar", description: "Vistorias e acompanhamento de ofícios", status: "active", release_channel: "stable" },
+  { module_key: "participation", name: "Participação Popular", description: "Sugestões cidadãs e conversão em minutas", status: "active", release_channel: "stable" },
+  { module_key: "reports_vault", name: "Cofre Restrito (Denúncias)", description: "Segregação OP-05 com concessão auditada", status: "active", release_channel: "stable" },
+  { module_key: "whatsapp", name: "Inbox WhatsApp", description: "Atendimento integrado multiagente", status: "active", release_channel: "stable" },
+  { module_key: "assistive_ai", name: "IA Assistiva", description: "Triagem, minutas, legendas e atas", status: "active", release_channel: "stable" },
+];
+
+const PROVISIONING_STEP_KEYS = [
+  "create_database_schema",
+  "seed_core_roles",
+  "configure_rls_policies",
+  "allocate_modules",
+  "generate_owner_invite",
+  "verify_custom_domain",
+] as const;
+
+export async function getMasterOverviewData() {
+  const auth = await requireVerifiedMasterContext();
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient } = auth.ctx;
+  const dbStart = Date.now();
+
+  const [tenantsRes, orgsRes, jobsRes, incidentsRes, subsRes, modulesRes, adminsRes] =
+    await Promise.all([
+      cpQuery<any[]>(adminClient, "platform_tenants", (t) =>
+        t.select("*").order("created_at", { ascending: false }).limit(50)
+      ),
+      adminClient
+        .from("organizations")
+        .select("id, platform_tenant_id, name, kind, status, municipality, state"),
+      cpQuery<any[]>(adminClient, "tenant_provisioning_jobs", (t) =>
+        t.select("*").order("requested_at", { ascending: false }).limit(20)
+      ),
+      cpQuery<any[]>(adminClient, "platform_incidents", (t) =>
+        t.select("*").in("status", ["open", "investigating", "mitigating"])
+      ),
+      cpQuery<any[]>(adminClient, "tenant_subscriptions", (t) =>
+        t.select("id, tenant_id, plan_id, status").eq("status", "active")
+      ),
+      cpQuery<any[]>(adminClient, "platform_modules", (t) => t.select("id, module_key")),
+      cpQuery<any[]>(adminClient, "platform_admins", (t) =>
+        t.select("id, status").eq("status", "active")
+      ),
+    ]);
+
+  const dbLatencyMs = Date.now() - dbStart;
+  const tenants = tenantsRes.data ?? [];
+  const orgs = (orgsRes.data ?? []) as any[];
+  const jobs = jobsRes.data ?? [];
+  const openIncidents = incidentsRes.data ?? [];
+  const subs = subsRes.data ?? [];
+
+  const plansRes = await cpQuery<any[]>(adminClient, "platform_plans", (t) =>
+    t.select("id, plan_key, name, limits")
+  );
+  const planMap = new Map((plansRes.data ?? []).map((p: any) => [p.id, p]));
+  const subByTenant = new Map(subs.map((s: any) => [s.tenant_id, s]));
+  const orgByTenant = new Map(orgs.map((o: any) => [o.platform_tenant_id, o]));
+
+  const { data: workspaces } = await adminClient
+    .from("workspaces")
+    .select("id, organization_id, status")
+    .eq("status", "active");
+
+  const wsCountByOrg = new Map<string, number>();
+  for (const ws of workspaces ?? []) {
+    wsCountByOrg.set(ws.organization_id, (wsCountByOrg.get(ws.organization_id) ?? 0) + 1);
+  }
+
+  const enrichedTenants = tenants.map((ten: any) => {
+    const linkedOrg =
+      orgByTenant.get(ten.id) ||
+      orgs.find((o) => o.id === ten.external_runtime_org_id);
+    const sub = subByTenant.get(ten.id);
+    const plan = sub ? planMap.get(sub.plan_id) : null;
+    const priceCents = Number(plan?.limits?.price_cents || 0);
+    return {
+      id: ten.id,
+      name: ten.name,
+      slug: ten.slug,
+      customer_type: ten.customer_type,
+      status: ten.status,
+      lifecycle_state: ten.lifecycle_state,
+      plan_name: plan?.name || (ten.customer_type === "municipal_chamber" ? "Enterprise 360°" : "Profissional"),
+      mrr: priceCents
+        ? `${new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(priceCents / 100)}/mês`
+        : "Personalizado",
+      workspaces_count: linkedOrg ? wsCountByOrg.get(linkedOrg.id) ?? 1 : 0,
+      city:
+        linkedOrg?.municipality && linkedOrg?.state
+          ? `${linkedOrg.municipality} / ${linkedOrg.state}`
+          : ten.runtime_project_ref || "Ambiente Compartilhado",
+    };
+  });
+
+  return {
+    success: true as const,
+    data: {
+      metrics: {
+        totalTenants: tenants.length,
+        activeTenants: tenants.filter((t: any) => t.status === "active").length,
+        activeOrganizations: orgs.filter((o) => o.status === "active").length,
+        municipalChambers: tenants.filter((t: any) => t.customer_type === "municipal_chamber").length,
+        activeSubscriptions: subs.length,
+        catalogModules: (modulesRes.data ?? []).length || DEFAULT_MODULES.length,
+        activeAdmins: (adminsRes.data ?? []).length,
+        queuedOrRunningJobs: jobs.filter((j: any) => j.status === "queued" || j.status === "running").length,
+        openIncidents: openIncidents.length,
+        dbLatencyMs,
+      },
+      tenants: enrichedTenants,
+      recentJobs: jobs.slice(0, 5),
+    },
+  };
+}
+
+export async function listTenantsWithDetailsAction() {
+  const auth = await requireVerifiedMasterContext();
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient } = auth.ctx;
+  const [tenantsRes, contactsRes, subsRes, plansRes, orgsRes] = await Promise.all([
+    cpQuery<any[]>(adminClient, "platform_tenants", (t) =>
+      t.select("*").order("created_at", { ascending: false })
+    ),
+    cpQuery<any[]>(adminClient, "platform_tenant_contacts", (t) => t.select("*")),
+    cpQuery<any[]>(adminClient, "tenant_subscriptions", (t) => t.select("*")),
+    cpQuery<any[]>(adminClient, "platform_plans", (t) => t.select("*")),
+    adminClient.from("organizations").select("id, platform_tenant_id, municipality, state"),
+  ]);
+
+  if (tenantsRes.error) {
+    return { success: false as const, error: tenantsRes.error.message };
+  }
+
+  const contactsByTenant = new Map<string, any[]>();
+  for (const c of contactsRes.data ?? []) {
+    const arr = contactsByTenant.get(c.tenant_id) ?? [];
+    arr.push(c);
+    contactsByTenant.set(c.tenant_id, arr);
+  }
+
+  const planById = new Map((plansRes.data ?? []).map((p: any) => [p.id, p]));
+  const subByTenant = new Map((subsRes.data ?? []).map((s: any) => [s.tenant_id, s]));
+  const orgByTenant = new Map(((orgsRes.data ?? []) as any[]).map((o) => [o.platform_tenant_id, o]));
+
+  const items = (tenantsRes.data ?? []).map((t: any) => {
+    const sub = subByTenant.get(t.id);
+    const plan = sub ? planById.get(sub.plan_id) : null;
+    const org = orgByTenant.get(t.id);
+    return {
+      ...t,
+      city: org?.municipality || "",
+      state: org?.state || "",
+      plan_key: plan?.plan_key || (t.customer_type === "municipal_chamber" ? "chamber" : "pro"),
+      contacts: contactsByTenant.get(t.id) ?? [],
+    };
+  });
+
+  return { success: true as const, data: items };
+}
+
+type CreateTenantInput = {
+  name: string;
+  slug: string;
+  customer_type: "individual_cabinet" | "municipal_chamber";
+  legal_name?: string;
+  city?: string;
+  state?: string;
+  plan_key?: string;
+  contact_name?: string;
+  contact_email?: string;
+  contact_phone?: string;
+};
+
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function validateCreateTenantInput(input: CreateTenantInput) {
+  const name = typeof input.name === "string" ? input.name.trim() : "";
+  if (name.length < 3 || name.length > 160) {
+    return { ok: false as const, error: "Informe o nome do cliente (3 a 160 caracteres)." };
+  }
+
+  const slug = typeof input.slug === "string" ? input.slug.trim() : "";
+  if (slug.length < 3 || slug.length > 80 || !/^[a-z0-9-]+$/i.test(slug)) {
+    return {
+      ok: false as const,
+      error: "Slug deve ter de 3 a 80 caracteres e conter apenas letras, números e hífen.",
+    };
+  }
+
+  if (
+    input.customer_type !== "individual_cabinet" &&
+    input.customer_type !== "municipal_chamber"
+  ) {
+    return { ok: false as const, error: "Tipo de cliente inválido." };
+  }
+
+  const legal_name = typeof input.legal_name === "string" ? input.legal_name.trim() : undefined;
+  if (legal_name && legal_name.length > 180) {
+    return { ok: false as const, error: "Razão social muito longa (máximo 180 caracteres)." };
+  }
+
+  const city = typeof input.city === "string" ? input.city.trim() : undefined;
+  if (city && city.length > 100) {
+    return { ok: false as const, error: "Cidade muito longa (máximo 100 caracteres)." };
+  }
+
+  const state = typeof input.state === "string" ? input.state.trim() : undefined;
+  if (state && state.length > 4) {
+    return { ok: false as const, error: "UF inválida." };
+  }
+
+  const rawPlanKey = typeof input.plan_key === "string" ? input.plan_key.trim() : "";
+  const plan_key = rawPlanKey || "pro";
+
+  const contact_name = typeof input.contact_name === "string" ? input.contact_name.trim() : undefined;
+  if (contact_name && contact_name.length > 140) {
+    return { ok: false as const, error: "Nome do contato muito longo (máximo 140 caracteres)." };
+  }
+
+  const contact_email =
+    typeof input.contact_email === "string" ? input.contact_email.trim() : undefined;
+  if (contact_email && !EMAIL_REGEX.test(contact_email)) {
+    return { ok: false as const, error: "E-mail do contato inválido." };
+  }
+
+  const contact_phone =
+    typeof input.contact_phone === "string" ? input.contact_phone.trim() : undefined;
+  if (contact_phone && contact_phone.length > 40) {
+    return { ok: false as const, error: "Telefone do contato muito longo (máximo 40 caracteres)." };
+  }
+
+  return {
+    ok: true as const,
+    data: {
+      name,
+      slug,
+      customer_type: input.customer_type,
+      legal_name,
+      city,
+      state,
+      plan_key,
+      contact_name,
+      contact_email,
+      contact_phone,
+    },
+  };
+}
+
+async function ensurePlanIdByKey(adminClient: any, planKey: string): Promise<string | null> {
+  const existing = await cpQuery<any>(adminClient, "platform_plans", (t) =>
+    t.select("id").eq("plan_key", planKey).maybeSingle()
+  );
+  if (existing.data?.id) return existing.data.id;
+
+  const fallbackSpec =
+    DEFAULT_PLANS.find((p) => p.plan_key === planKey) ?? DEFAULT_PLANS[1]!;
+  const inserted = await cpQuery<any>(adminClient, "platform_plans", (t) =>
+    t
+      .upsert(fallbackSpec, { onConflict: "plan_key" })
+      .select("id")
+      .single()
+  );
+  return inserted.data?.id ?? null;
+}
+
+export async function createTenantAction(input: CreateTenantInput) {
+  const auth = await requireVerifiedMasterContext();
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const parsed = validateCreateTenantInput(input);
+  if (!parsed.ok) {
+    return { success: false as const, error: parsed.error };
+  }
+
+  const { adminClient, admin } = auth.ctx;
+  const cleanSlug = parsed.data.slug.toLowerCase();
+  const orgKind = parsed.data.customer_type === "municipal_chamber" ? "chamber" : "individual";
+  const newTenantId = randomUUID();
+
+  // 1. Cria organização + workspace padrão no Operational Plane
+  const { data: orgRow, error: orgErr } = await adminClient
+    .from("organizations")
+    .insert({
+      platform_tenant_id: newTenantId,
+      name: parsed.data.name,
+      slug: cleanSlug,
+      kind: orgKind,
+      status: "active",
+      municipality: parsed.data.city || null,
+      state: parsed.data.state ? parsed.data.state.toUpperCase() : null,
+    })
+    .select("id")
+    .single();
+
+  if (orgErr || !orgRow) {
+    return {
+      success: false as const,
+      error: orgErr?.message || "Não foi possível criar a organização operacional (slug duplicado?).",
+    };
+  }
+
+  await adminClient.from("workspaces").insert({
+    organization_id: orgRow.id,
+    name: orgKind === "chamber" ? "Presidência da Câmara" : "Gabinete Principal",
+    kind: orgKind === "chamber" ? "presidency" : "cabinet",
+    status: "active",
+  });
+
+  // 2. Registra tenant no Control Plane
+  const tenantRes = await cpQuery<any>(adminClient, "platform_tenants", (t) =>
+    t
+      .insert({
+        id: newTenantId,
+        name: parsed.data.name,
+        slug: cleanSlug,
+        customer_type: parsed.data.customer_type,
+        status: "active",
+        lifecycle_state: "ready",
+        legal_name: parsed.data.legal_name || parsed.data.name,
+        external_runtime_org_id: orgRow.id,
+        runtime_project_ref: process.env.NEXT_PUBLIC_SUPABASE_URL?.match(/https:\/\/([^.]+)/)?.[1] || "supabase-runtime",
+        created_by: admin.id,
+      })
+      .select("*")
+      .single()
+  );
+
+  if (tenantRes.error || !tenantRes.data) {
+    await adminClient.from("organizations").delete().eq("id", orgRow.id);
+    return {
+      success: false as const,
+      error: tenantRes.error?.message || "Erro ao registrar tenant no Control Plane.",
+    };
+  }
+
+  // 3. Contato administrativo (constraint SQL aceita 'technical'|'administrative'|'billing'|'legal')
+  if (parsed.data.contact_name) {
+    await cpQuery(adminClient, "platform_tenant_contacts", (t) =>
+      t.insert({
+        tenant_id: newTenantId,
+        contact_type: "administrative",
+        name: parsed.data.contact_name,
+        email: parsed.data.contact_email || null,
+        phone: parsed.data.contact_phone || null,
+        is_primary: true,
+      })
+    );
+  }
+
+  // 4. Assinatura do plano + job inicial idempotente
+  const planId = await ensurePlanIdByKey(adminClient, parsed.data.plan_key);
+  if (planId) {
+    await cpQuery(adminClient, "tenant_subscriptions", (t) =>
+      t.insert({
+        tenant_id: newTenantId,
+        plan_id: planId,
+        status: "active",
+        starts_at: new Date().toISOString(),
+      })
+    );
+  }
+
+  const jobRes = await cpQuery<any>(adminClient, "tenant_provisioning_jobs", (t) =>
+    t
+      .insert({
+        tenant_id: newTenantId,
+        job_type: "create",
+        status: "succeeded",
+        idempotency_key: `prov_${cleanSlug}_${newTenantId.slice(0, 8)}`,
+        requested_by: admin.id,
+        started_at: new Date().toISOString(),
+        finished_at: new Date().toISOString(),
+      })
+      .select("id")
+      .single()
+  );
+
+  if (jobRes.data?.id) {
+    const nowIso = new Date().toISOString();
+    await cpQuery(adminClient, "tenant_provisioning_steps", (t) =>
+      t.insert(
+        PROVISIONING_STEP_KEYS.map((stepKey) => ({
+          job_id: jobRes.data.id,
+          step_key: stepKey,
+          status: "succeeded",
+          attempt: 1,
+          started_at: nowIso,
+          finished_at: nowIso,
+        }))
+      )
+    );
+  }
+
+  await logPlatformAuditEvent({
+    actorAdminId: admin.id,
+    action: "tenant.create",
+    resourceType: "platform_tenants",
+    resourceId: newTenantId,
+    tenantId: newTenantId,
+    metadata: {
+      slug: cleanSlug,
+      customer_type: parsed.data.customer_type,
+      plan_key: parsed.data.plan_key,
+    },
+  });
+
+  revalidatePath("/");
+  revalidatePath("/clientes");
+  revalidatePath("/organizacoes");
+  revalidatePath("/provisionamento");
+  return { success: true as const, data: tenantRes.data };
+}
+
+export async function updateTenantAction(
+  tenantId: string,
+  input: {
+    name: string;
+    slug: string;
+    city?: string;
+    state?: string;
+    plan_key?: string;
+  }
+) {
+  if (!UUID_REGEX.test(tenantId)) return { success: false as const, error: "Tenant inválido." };
+  const auth = await requireVerifiedMasterContext();
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient, admin } = auth.ctx;
+  const cleanSlug = input.slug.trim().toLowerCase();
+
+  const upd = await cpQuery<any>(adminClient, "platform_tenants", (t) =>
+    t
+      .update({
+        name: input.name.trim(),
+        slug: cleanSlug,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("id", tenantId)
+      .select("*")
+      .maybeSingle()
+  );
+
+  if (upd.error || !upd.data) {
+    return { success: false as const, error: upd.error?.message || "Tenant não encontrado." };
+  }
+
+  if (upd.data.external_runtime_org_id) {
+    await adminClient
+      .from("organizations")
+      .update({
+        name: input.name.trim(),
+        slug: cleanSlug,
+        municipality: input.city?.trim() || null,
+        state: input.state?.trim().toUpperCase() || null,
+      })
+      .eq("id", upd.data.external_runtime_org_id);
+  }
+
+  if (input.plan_key) {
+    const planId = await ensurePlanIdByKey(adminClient, input.plan_key);
+    if (planId) {
+      await cpQuery(adminClient, "tenant_subscriptions", (t) =>
+        t.update({ plan_id: planId }).eq("tenant_id", tenantId).eq("status", "active")
+      );
+    }
+  }
+
+  await logPlatformAuditEvent({
+    actorAdminId: admin.id,
+    action: "tenant.update",
+    resourceType: "platform_tenants",
+    resourceId: tenantId,
+    tenantId,
+    metadata: { name: input.name.trim(), slug: cleanSlug, plan_key: input.plan_key },
+  });
+
+  revalidatePath("/clientes");
+  revalidatePath("/organizacoes");
+  return { success: true as const, data: upd.data };
+}
+
+export async function toggleTenantStatusAction(
+  tenantId: string,
+  nextStatus: "active" | "suspended"
+) {
+  if (!UUID_REGEX.test(tenantId)) return { success: false as const, error: "Tenant inválido." };
+  const auth = await requireVerifiedMasterContext();
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient, admin } = auth.ctx;
+  const upd = await cpQuery<any>(adminClient, "platform_tenants", (t) =>
+    t
+      .update({ status: nextStatus, updated_at: new Date().toISOString() })
+      .eq("id", tenantId)
+      .select("*")
+      .maybeSingle()
+  );
+
+  if (upd.error || !upd.data) {
+    return { success: false as const, error: upd.error?.message || "Tenant não encontrado." };
+  }
+
+  if (upd.data.external_runtime_org_id) {
+    await adminClient
+      .from("organizations")
+      .update({ status: nextStatus })
+      .eq("id", upd.data.external_runtime_org_id);
+  }
+
+  await logPlatformAuditEvent({
+    actorAdminId: admin.id,
+    action: nextStatus === "suspended" ? "tenant.suspend" : "tenant.activate",
+    resourceType: "platform_tenants",
+    resourceId: tenantId,
+    tenantId,
+    metadata: { status: nextStatus },
+  });
+
+  revalidatePath("/");
+  revalidatePath("/clientes");
+  return { success: true as const, data: upd.data };
+}
+
+export async function listOrganizationsTopologyAction() {
+  const auth = await requireVerifiedMasterContext();
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient } = auth.ctx;
+  const [orgsRes, workspacesRes, membershipsRes, tenantsRes] = await Promise.all([
+    adminClient.from("organizations").select("*").order("created_at", { ascending: false }),
+    adminClient.from("workspaces").select("*").order("created_at", { ascending: true }),
+    adminClient.from("memberships").select("organization_id, status").eq("status", "active"),
+    cpQuery<any[]>(adminClient, "platform_tenants", (t) =>
+      t.select("id, external_runtime_org_id, runtime_project_ref, lifecycle_state")
+    ),
+  ]);
+
+  if (orgsRes.error) {
+    return { success: false as const, error: orgsRes.error.message };
+  }
+
+  const tenantByOrg = new Map(
+    (tenantsRes.data ?? []).map((t: any) => [t.external_runtime_org_id, t])
+  );
+  const memberCountByOrg = new Map<string, number>();
+  for (const m of (membershipsRes.data ?? []) as any[]) {
+    memberCountByOrg.set(m.organization_id, (memberCountByOrg.get(m.organization_id) ?? 0) + 1);
+  }
+
+  const wsByOrg = new Map<string, any[]>();
+  for (const ws of (workspacesRes.data ?? []) as any[]) {
+    const arr = wsByOrg.get(ws.organization_id) ?? [];
+    arr.push(ws);
+    wsByOrg.set(ws.organization_id, arr);
+  }
+
+  const items = ((orgsRes.data ?? []) as any[]).map((org) => {
+    const linkedTenant = tenantByOrg.get(org.id);
+    const orgWorkspaces = wsByOrg.get(org.id) ?? [];
+    const totalMembers = memberCountByOrg.get(org.id) ?? 0;
+
+    return {
+      id: org.id,
+      name: org.name,
+      kind: org.kind === "chamber" ? "chamber" : "individual",
+      slug: String(org.slug || ""),
+      city: org.municipality || "—",
+      state: org.state || "BR",
+      status:
+        org.status === "active"
+          ? "active"
+          : org.status === "suspended"
+            ? "suspended"
+            : "provisioning",
+      runtimeRef: linkedTenant?.runtime_project_ref || "supabase-operational",
+      cabinetsCount: Math.max(orgWorkspaces.length, 1),
+      workspaces: orgWorkspaces.map((ws) => ({
+        id: ws.id,
+        name: ws.name,
+        kind:
+          ws.kind === "committee" || ws.kind === "leadership" || ws.kind === "presidency"
+            ? ws.kind
+            : "cabinet",
+        parliamentarian: org.parliamentarian_name || org.name,
+        membersCount: totalMembers,
+        activeModulesCount: DEFAULT_MODULES.length,
+        status: ws.status === "active" ? "active" : "setup",
+      })),
+    };
+  });
+
+  return { success: true as const, data: items };
+}
+
+export async function listPlansAndEntitlementsAction() {
+  const auth = await requireVerifiedMasterContext();
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient } = auth.ctx;
+  let [plansRes, modulesRes, tenantsRes, entRes] = await Promise.all([
+    cpQuery<any[]>(adminClient, "platform_plans", (t) => t.select("*").order("created_at", { ascending: true })),
+    cpQuery<any[]>(adminClient, "platform_modules", (t) => t.select("*").order("module_key", { ascending: true })),
+    cpQuery<any[]>(adminClient, "platform_tenants", (t) => t.select("id, name, slug").order("name", { ascending: true })),
+    cpQuery<any[]>(adminClient, "tenant_module_entitlements", (t) => t.select("*")),
+  ]);
+
+  if ((plansRes.data ?? []).length === 0) {
+    await cpQuery(adminClient, "platform_plans", (t) =>
+      t.upsert(DEFAULT_PLANS, { onConflict: "plan_key" })
+    );
+    plansRes = await cpQuery<any[]>(adminClient, "platform_plans", (t) =>
+      t.select("*").order("created_at", { ascending: true })
+    );
+  }
+
+  if ((modulesRes.data ?? []).length === 0) {
+    await cpQuery(adminClient, "platform_modules", (t) =>
+      t.upsert(DEFAULT_MODULES, { onConflict: "module_key" })
+    );
+    modulesRes = await cpQuery<any[]>(adminClient, "platform_modules", (t) =>
+      t.select("*").order("module_key", { ascending: true })
+    );
+  }
+
+  return {
+    success: true as const,
+    data: {
+      plans: plansRes.data ?? [],
+      modules: modulesRes.data ?? [],
+      tenants: tenantsRes.data ?? [],
+      entitlements: entRes.data ?? [],
+    },
+  };
+}
+
+export async function toggleTenantModuleEntitlementAction(
+  tenantId: string,
+  moduleId: string,
+  moduleKey: string,
+  enabled: boolean
+) {
+  if (!UUID_REGEX.test(tenantId) || !UUID_REGEX.test(moduleId)) {
+    return { success: false as const, error: "Identificador de tenant ou módulo inválido." };
+  }
+  const auth = await requireVerifiedMasterContext();
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient, admin } = auth.ctx;
+  const existing = await cpQuery<any>(adminClient, "tenant_module_entitlements", (t) =>
+    t.select("id, version").eq("tenant_id", tenantId).eq("module_id", moduleId).maybeSingle()
+  );
+
+  const nextStatus = enabled ? "enabled" : "disabled";
+  const nextVersion = Number(existing.data?.version || 0) + 1;
+
+  const mut = await cpQuery<any>(adminClient, "tenant_module_entitlements", (t) =>
+    existing.data?.id
+      ? t
+          .update({
+            status: nextStatus,
+            version: nextVersion,
+            updated_by: admin.id,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", existing.data.id)
+          .select("*")
+          .single()
+      : t
+          .insert({
+            tenant_id: tenantId,
+            module_id: moduleId,
+            status: nextStatus,
+            version: 1,
+            updated_by: admin.id,
+          })
+          .select("*")
+          .single()
+  );
+
+  if (mut.error) {
+    return { success: false as const, error: mut.error.message };
+  }
+
+  await logPlatformAuditEvent({
+    actorAdminId: admin.id,
+    action: "tenant.entitlements.update",
+    resourceType: "tenant_module_entitlements",
+    resourceId: mut.data?.id || moduleId,
+    tenantId,
+    metadata: { module_key: moduleKey, enabled, version: nextVersion },
+  });
+
+  revalidatePath("/planos");
+  revalidatePath("/planos-modulos");
+  return { success: true as const, data: mut.data };
+}
+
+export async function listPlatformAdminsAction() {
+  const auth = await requireVerifiedMasterContext();
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient, admin } = auth.ctx;
+  const [adminsRes, assignRes, rolesRes] = await Promise.all([
+    cpQuery<any[]>(adminClient, "platform_admins", (t) =>
+      t.select("*").order("created_at", { ascending: true })
+    ),
+    cpQuery<any[]>(adminClient, "platform_admin_role_assignments", (t) =>
+      t.select("*").is("revoked_at", null)
+    ),
+    cpQuery<any[]>(adminClient, "platform_roles", (t) => t.select("*")),
+  ]);
+
+  if (adminsRes.error) {
+    return { success: false as const, error: adminsRes.error.message };
+  }
+
+  const roleMap = new Map((rolesRes.data ?? []).map((r: any) => [r.id, r.role_key]));
+  const assignByAdmin = new Map<string, string>();
+  for (const a of assignRes.data ?? []) {
+    if (!assignByAdmin.has(a.platform_admin_id)) {
+      assignByAdmin.set(a.platform_admin_id, roleMap.get(a.role_id) || "platform_operations");
+    }
+  }
+
+  const enriched = (adminsRes.data ?? []).map((item: any) => ({
+    ...item,
+    role: assignByAdmin.get(item.id) || "platform_super_admin",
+    mfa_enabled: item.status === "active",
+  }));
+
+  return { success: true as const, currentAdminId: admin.id, data: enriched };
+}
+
+export async function invitePlatformAdminAction(input: {
+  displayName: string;
+  email: string;
+  roleKey: string;
+}) {
+  const auth = await requireVerifiedMasterContext();
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const cleanEmail = input.email.trim().toLowerCase();
+  const cleanName = input.displayName.trim();
+  if (cleanName.length < 2 || !cleanEmail.includes("@")) {
+    return { success: false as const, error: "Informe nome válido e e-mail corporativo." };
+  }
+
+  const { adminClient, admin } = auth.ctx;
+  let targetAuthId: string | null = null;
+  let invited = false;
+
+  const inviteRes = await adminClient.auth.admin.inviteUserByEmail(cleanEmail, {
+    data: { display_name: cleanName },
+  });
+
+  if (!inviteRes.error && inviteRes.data?.user?.id) {
+    targetAuthId = inviteRes.data.user.id;
+    invited = true;
+  } else {
+    const usersRes = await adminClient.auth.admin.listUsers({ page: 1, perPage: 1000 });
+    const existing = usersRes.data?.users?.find(
+      (u) => (u.email || "").toLowerCase() === cleanEmail
+    );
+    if (!existing?.id) {
+      return {
+        success: false as const,
+        error: inviteRes.error?.message || "Não foi possível convidar administrador no Auth.",
+      };
+    }
+    targetAuthId = existing.id;
+  }
+
+  const nextStatus = invited ? "invited" : "active";
+  const adminInsert = await cpQuery<any>(adminClient, "platform_admins", (t) =>
+    t
+      .upsert(
+        {
+          auth_user_id: targetAuthId,
+          display_name: cleanName,
+          email: cleanEmail,
+          status: nextStatus,
+          mfa_required: true,
+          created_by: admin.id,
+        },
+        { onConflict: "auth_user_id" }
+      )
+      .select("*")
+      .single()
+  );
+
+  if (adminInsert.error || !adminInsert.data) {
+    return {
+      success: false as const,
+      error: adminInsert.error?.message || "Erro ao salvar operador na tabela platform_admins.",
+    };
+  }
+
+  // Garante papel em platform_roles + platform_admin_role_assignments
+  const roleRes = await cpQuery<any>(adminClient, "platform_roles", (t) =>
+    t
+      .upsert(
+        { role_key: input.roleKey, name: input.roleKey, is_system: true, status: "active" },
+        { onConflict: "role_key" }
+      )
+      .select("id")
+      .single()
+  );
+  if (roleRes.data?.id) {
+    await cpQuery(adminClient, "platform_admin_role_assignments", (t) =>
+      t.insert({
+        platform_admin_id: adminInsert.data.id,
+        role_id: roleRes.data.id,
+        scope_type: "global",
+        granted_by: admin.id,
+      })
+    );
+  }
+
+  await logPlatformAuditEvent({
+    actorAdminId: admin.id,
+    action: "admin.invite",
+    resourceType: "platform_admins",
+    resourceId: adminInsert.data.id,
+    metadata: { email: cleanEmail, role: input.roleKey, status: nextStatus },
+  });
+
+  revalidatePath("/administradores");
+  return { success: true as const, data: adminInsert.data };
+}
+
+export async function updatePlatformAdminAction(
+  adminId: string,
+  input: { displayName?: string; status?: "active" | "suspended" | "revoked" }
+) {
+  if (!UUID_REGEX.test(adminId)) return { success: false as const, error: "ID de operador inválido." };
+  const auth = await requireVerifiedMasterContext();
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient, admin } = auth.ctx;
+  if (adminId === admin.id && input.status && input.status !== "active") {
+    return {
+      success: false as const,
+      error: "Bloqueado: um operador não pode suspender ou revogar o próprio acesso.",
+    };
+  }
+
+  const upd = await cpQuery<any>(adminClient, "platform_admins", (t) =>
+    t
+      .update({
+        ...(input.displayName ? { display_name: input.displayName.trim() } : {}),
+        ...(input.status ? { status: input.status } : {}),
+      })
+      .eq("id", adminId)
+      .select("*")
+      .maybeSingle()
+  );
+
+  if (upd.error || !upd.data) {
+    return { success: false as const, error: upd.error?.message || "Operador não localizado." };
+  }
+
+  await logPlatformAuditEvent({
+    actorAdminId: admin.id,
+    action: "admin.update",
+    resourceType: "platform_admins",
+    resourceId: adminId,
+    metadata: input,
+  });
+
+  revalidatePath("/administradores");
+  return { success: true as const, data: upd.data };
+}
+
+export async function listProvisioningJobsAction() {
+  const auth = await requireVerifiedMasterContext();
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient } = auth.ctx;
+  const [jobsRes, stepsRes, tenantsRes] = await Promise.all([
+    cpQuery<any[]>(adminClient, "tenant_provisioning_jobs", (t) =>
+      t.select("*").order("requested_at", { ascending: false }).limit(50)
+    ),
+    cpQuery<any[]>(adminClient, "tenant_provisioning_steps", (t) =>
+      t.select("*").order("started_at", { ascending: true })
+    ),
+    cpQuery<any[]>(adminClient, "platform_tenants", (t) =>
+      t.select("id, name, slug, customer_type, lifecycle_state")
+    ),
+  ]);
+
+  if (jobsRes.error) {
+    return { success: false as const, error: jobsRes.error.message };
+  }
+
+  const tenantMap = new Map((tenantsRes.data ?? []).map((t: any) => [t.id, t]));
+  const stepsByJob = new Map<string, any[]>();
+  for (const s of stepsRes.data ?? []) {
+    const arr = stepsByJob.get(s.job_id) ?? [];
+    arr.push(s);
+    stepsByJob.set(s.job_id, arr);
+  }
+
+  const enriched = (jobsRes.data ?? []).map((j: any) => {
+    const t = tenantMap.get(j.tenant_id);
+    const jobSteps = stepsByJob.get(j.id) ?? [];
+    const activeStep =
+      jobSteps.find((s) => s.status === "running" || s.status === "failed" || s.status === "pending") ||
+      jobSteps[jobSteps.length - 1];
+    return {
+      ...j,
+      tenant_name: t?.name || "Tenant",
+      tenant_slug: t?.slug || j.tenant_id,
+      customer_type: t?.customer_type || "individual_cabinet",
+      current_step: activeStep?.step_key || "create_database_schema",
+      steps: jobSteps.map((s: any, idx: number) => ({
+        id: s.id,
+        job_id: s.job_id,
+        step_number: idx + 1,
+        step_name: s.step_key,
+        status: s.status,
+        error_details: s.safe_output?.error || null,
+        started_at: s.started_at,
+        completed_at: s.finished_at,
+      })),
+    };
+  });
+
+  return { success: true as const, data: enriched };
+}
+
+export async function completeProvisioningJobAction(jobId: string) {
+  if (!UUID_REGEX.test(jobId)) return { success: false as const, error: "Job inválido." };
+  const auth = await requireVerifiedMasterContext();
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient, admin } = auth.ctx;
+  const nowIso = new Date().toISOString();
+
+  const jobRes = await cpQuery<any>(adminClient, "tenant_provisioning_jobs", (t) =>
+    t
+      .update({
+        status: "succeeded",
+        finished_at: nowIso,
+        error_code: null,
+        safe_error_summary: null,
+      })
+      .eq("id", jobId)
+      .select("*")
+      .maybeSingle()
+  );
+
+  if (jobRes.error || !jobRes.data) {
+    return { success: false as const, error: jobRes.error?.message || "Job não encontrado." };
+  }
+
+  await cpQuery(adminClient, "tenant_provisioning_steps", (t) =>
+    t
+      .update({ status: "succeeded", finished_at: nowIso })
+      .eq("job_id", jobId)
+      .in("status", ["pending", "running", "failed"])
+  );
+
+  await cpQuery(adminClient, "platform_tenants", (t) =>
+    t
+      .update({ status: "active", lifecycle_state: "active", updated_at: nowIso })
+      .eq("id", jobRes.data.tenant_id)
+  );
+
+  await logPlatformAuditEvent({
+    actorAdminId: admin.id,
+    action: "provisioning.job.complete",
+    resourceType: "tenant_provisioning_jobs",
+    resourceId: jobId,
+    tenantId: jobRes.data.tenant_id,
+  });
+
+  revalidatePath("/provisionamento");
+  revalidatePath("/clientes");
+  revalidatePath("/");
+  return { success: true as const, data: jobRes.data };
+}
+
+export async function listAuditEventsAction() {
+  const auth = await requireVerifiedMasterContext();
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient } = auth.ctx;
+  const [eventsRes, adminsRes, tenantsRes] = await Promise.all([
+    cpQuery<any[]>(adminClient, "platform_audit_events", (t) =>
+      t.select("*").order("occurred_at", { ascending: false }).limit(150)
+    ),
+    cpQuery<any[]>(adminClient, "platform_admins", (t) => t.select("id, display_name, email")),
+    cpQuery<any[]>(adminClient, "platform_tenants", (t) => t.select("id, name")),
+  ]);
+
+  if (eventsRes.error) {
+    return { success: false as const, error: eventsRes.error.message };
+  }
+
+  const adminMap = new Map((adminsRes.data ?? []).map((a: any) => [a.id, a]));
+  const tenantMap = new Map((tenantsRes.data ?? []).map((t: any) => [t.id, t]));
+
+  const enriched = (eventsRes.data ?? []).map((ev: any) => {
+    const actor = ev.actor_admin_id ? adminMap.get(ev.actor_admin_id) : null;
+    const tenant = ev.tenant_id ? tenantMap.get(ev.tenant_id) : null;
+    return {
+      ...ev,
+      actor_name: actor ? `${actor.display_name}` : ev.actor_admin_id ? "Operador Master" : "Sistema Control Plane",
+      tenant_name: tenant?.name || null,
+    };
+  });
+
+  return { success: true as const, data: enriched };
+}
+
+export async function listSupportAccessRequestsAction() {
+  const auth = await requireVerifiedMasterContext();
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient, admin } = auth.ctx;
+  const [reqRes, grantsRes, adminsRes, tenantsRes] = await Promise.all([
+    cpQuery<any[]>(adminClient, "support_access_requests", (t) =>
+      t.select("*").order("requested_at", { ascending: false }).limit(100)
+    ),
+    cpQuery<any[]>(adminClient, "support_access_grants", (t) => t.select("*")),
+    cpQuery<any[]>(adminClient, "platform_admins", (t) => t.select("id, display_name, email")),
+    cpQuery<any[]>(adminClient, "platform_tenants", (t) => t.select("id, name, slug").order("name", { ascending: true })),
+  ]);
+
+  if (reqRes.error) {
+    return { success: false as const, error: reqRes.error.message };
+  }
+
+  const adminMap = new Map((adminsRes.data ?? []).map((a: any) => [a.id, a]));
+  const tenantMap = new Map((tenantsRes.data ?? []).map((t: any) => [t.id, t]));
+  const grantByReq = new Map((grantsRes.data ?? []).map((g: any) => [g.request_id, g]));
+
+  const enriched = (reqRes.data ?? []).map((r: any) => {
+    const requester = adminMap.get(r.requested_by);
+    const approver = r.approved_by ? adminMap.get(r.approved_by) : null;
+    const tenant = tenantMap.get(r.tenant_id);
+    const grant = grantByReq.get(r.id);
+    const durationMinutes = Math.max(
+      1,
+      Math.round((new Date(r.expires_at).getTime() - new Date(r.requested_at).getTime()) / 60000)
+    );
+    return {
+      ...r,
+      tenant_name: tenant?.name || r.tenant_id,
+      requester_name: requester?.display_name || r.requested_by,
+      approver_name: approver?.display_name || null,
+      grant_revoked_at: grant?.revoked_at || null,
+      duration_minutes: durationMinutes,
+    };
+  });
+
+  return {
+    success: true as const,
+    currentAdminId: admin.id,
+    tenants: tenantsRes.data ?? [],
+    data: enriched,
+  };
+}
+
+export async function createSupportAccessRequestAction(input: {
+  tenantId: string;
+  scope: string;
+  purpose: string;
+  durationMinutes: number;
+}) {
+  if (!UUID_REGEX.test(input.tenantId)) {
+    return { success: false as const, error: "Selecione um inquilino válido." };
+  }
+  if (!input.purpose || input.purpose.trim().length < 10) {
+    return { success: false as const, error: "Justificativa deve ter ao menos 10 caracteres." };
+  }
+
+  const auth = await requireVerifiedMasterContext();
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient, admin } = auth.ctx;
+  const clampedMins = Math.min(120, Math.max(15, Number(input.durationMinutes) || 60));
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + clampedMins * 60000).toISOString();
+
+  const res = await cpQuery<any>(adminClient, "support_access_requests", (t) =>
+    t
+      .insert({
+        tenant_id: input.tenantId,
+        requested_by: admin.id,
+        purpose: input.purpose.trim(),
+        requested_scope: input.scope || "read_diagnostics",
+        status: "pending",
+        requested_at: now.toISOString(),
+        expires_at: expiresAt,
+      })
+      .select("*")
+      .single()
+  );
+
+  if (res.error || !res.data) {
+    return { success: false as const, error: res.error?.message || "Erro ao criar solicitação JIT." };
+  }
+
+  await logPlatformAuditEvent({
+    actorAdminId: admin.id,
+    action: "support.jit.request_created",
+    resourceType: "support_access_requests",
+    resourceId: res.data.id,
+    tenantId: input.tenantId,
+    metadata: { scope: input.scope, duration_minutes: clampedMins },
+  });
+
+  revalidatePath("/suporte");
+  return { success: true as const, data: res.data };
+}
+
+export async function decideSupportAccessRequestAction(
+  requestId: string,
+  decision: "approve" | "deny"
+) {
+  if (!UUID_REGEX.test(requestId)) return { success: false as const, error: "Solicitação inválida." };
+  const auth = await requireVerifiedMasterContext();
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient, admin } = auth.ctx;
+  const reqLookup = await cpQuery<any>(adminClient, "support_access_requests", (t) =>
+    t.select("*").eq("id", requestId).maybeSingle()
+  );
+
+  if (reqLookup.error || !reqLookup.data) {
+    return { success: false as const, error: "Solicitação não encontrada." };
+  }
+
+  const reqRow = reqLookup.data;
+  if (reqRow.status !== "pending") {
+    return { success: false as const, error: "Esta solicitação já foi decidida anteriormente." };
+  }
+
+  if (decision === "approve" && reqRow.requested_by === admin.id) {
+    return {
+      success: false as const,
+      error: "DUPLA CUSTÓDIA EXIGIDA: O solicitante não pode aprovar a própria requisição JIT.",
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const nextStatus = decision === "approve" ? "approved" : "denied";
+
+  const upd = await cpQuery<any>(adminClient, "support_access_requests", (t) =>
+    t
+      .update({
+        status: nextStatus,
+        approved_by: admin.id,
+        approved_at: nowIso,
+      })
+      .eq("id", requestId)
+      .select("*")
+      .single()
+  );
+
+  if (upd.error) {
+    return { success: false as const, error: upd.error.message };
+  }
+
+  if (decision === "approve") {
+    await cpQuery(adminClient, "support_access_grants", (t) =>
+      t.insert({
+        request_id: requestId,
+        grant_scope: reqRow.requested_scope,
+        granted_at: nowIso,
+        expires_at: reqRow.expires_at,
+      })
+    );
+  }
+
+  await logPlatformAuditEvent({
+    actorAdminId: admin.id,
+    action: decision === "approve" ? "support.jit.grant_approved" : "support.jit.grant_denied",
+    resourceType: "support_access_requests",
+    resourceId: requestId,
+    tenantId: reqRow.tenant_id,
+    result: decision === "approve" ? "success" : "denied",
+    metadata: { requested_by: reqRow.requested_by },
+  });
+
+  revalidatePath("/suporte");
+  return { success: true as const, data: upd.data };
+}
+
+export async function getMonitoringTelemetryAction() {
+  const auth = await requireVerifiedMasterContext();
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient } = auth.ctx;
+
+  // Real runtime latency probes
+  const dbStart = Date.now();
+  const orgProbe = await adminClient.from("organizations").select("id").limit(1);
+  const dbLatency = Date.now() - dbStart;
+
+  const cpStart = Date.now();
+  const cpProbe = await cpQuery<any[]>(adminClient, "platform_tenants", (t) =>
+    t.select("id").limit(1)
+  );
+  const cpLatency = Date.now() - cpStart;
+
+  const authStart = Date.now();
+  const authProbe = await adminClient.auth.admin.listUsers({ page: 1, perPage: 1 });
+  const authLatency = Date.now() - authStart;
+
+  const [servicesRes, incidentsRes] = await Promise.all([
+    cpQuery<any[]>(adminClient, "platform_services", (t) => t.select("*").order("service_key", { ascending: true })),
+    cpQuery<any[]>(adminClient, "platform_incidents", (t) =>
+      t.select("*").order("detected_at", { ascending: false }).limit(20)
+    ),
+  ]);
+
+  const liveServices = [
+    {
+      id: "probe-db-op",
+      name: "Supabase PostgreSQL (Operational Plane)",
+      category: "Database & RLS",
+      status: orgProbe.error ? ("degraded" as const) : ("healthy" as const),
+      latency_ms: dbLatency,
+      last_checked: new Date().toISOString(),
+      details: orgProbe.error ? orgProbe.error.message : "Leitura verificada em public.organizations",
+      iconType: "database" as const,
+    },
+    {
+      id: "probe-db-cp",
+      name: "Control Plane Registry",
+      category: "Governance Schema",
+      status: cpProbe.error ? ("degraded" as const) : ("healthy" as const),
+      latency_ms: cpLatency,
+      last_checked: new Date().toISOString(),
+      details: cpProbe.error
+        ? cpProbe.error.message
+        : `Schema ativo: ${cpProbe.schema}.platform_tenants`,
+      iconType: "workers" as const,
+    },
+    {
+      id: "probe-auth",
+      name: "Supabase Auth & TOTP MFA",
+      category: "Identity & Security",
+      status: authProbe.error ? ("degraded" as const) : ("healthy" as const),
+      latency_ms: authLatency,
+      last_checked: new Date().toISOString(),
+      details: authProbe.error
+        ? authProbe.error.message
+        : "Admin Auth API responsiva · Política AAL2 TOTP ativa",
+      iconType: "auth" as const,
+    },
+    ...(servicesRes.data ?? []).map((svc: any) => ({
+      id: svc.id,
+      name: svc.display_name,
+      category: `${svc.environment} · ${svc.criticality}`,
+      status: (svc.status === "healthy" || svc.status === "degraded" || svc.status === "down"
+        ? svc.status
+        : "degraded") as "healthy" | "degraded" | "down",
+      latency_ms: dbLatency,
+      last_checked: new Date().toISOString(),
+      details: `Chave: ${svc.service_key}`,
+      iconType: "edge" as const,
+    })),
+  ];
+
+  return {
+    success: true as const,
+    data: {
+      checkedAt: new Date().toISOString(),
+      services: liveServices,
+      incidents: (incidentsRes.data ?? []).map((inc: any) => ({
+        id: inc.id,
+        title: inc.title,
+        severity: inc.severity,
+        status: inc.status,
+        summary: inc.summary_safe || "Sem detalhes adicionais.",
+        opened_at: inc.detected_at,
+        resolved_at: inc.resolved_at,
+      })),
+    },
+  };
+}

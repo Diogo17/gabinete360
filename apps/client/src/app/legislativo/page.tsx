@@ -1,6 +1,8 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { ClientShell } from "../../components/client-shell";
 import { useOrganization } from "../../lib/tenant/context";
 import { createClient } from "../../lib/supabase/client";
@@ -9,6 +11,7 @@ import {
   toggleLegislativePortalVisibility,
   type DbLegislativeType,
 } from "../../lib/actions/cabinet-management";
+import { safeHttpUrl } from "../../lib/security/sanitize";
 import {
   Card,
   CardContent,
@@ -34,6 +37,7 @@ import {
   Globe,
   Star,
   ExternalLink,
+  PenTool,
 } from "lucide-react";
 
 interface LegislativeRow {
@@ -43,6 +47,7 @@ interface LegislativeRow {
   year: number;
   title: string;
   summary: string;
+  content?: string | null;
   status: string;
   protocol_date?: string | null;
   official_source_url?: string | null;
@@ -53,6 +58,7 @@ interface LegislativeRow {
 }
 
 export default function LegislativoPage() {
+  const router = useRouter();
   const { organization, parliamentaryProfile, profile } = useOrganization();
   const [items, setItems] = useState<LegislativeRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -61,6 +67,11 @@ export default function LegislativoPage() {
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [signTarget, setSignTarget] = useState<LegislativeRow | null>(null);
+  const [signLevel, setSignLevel] = useState<"simple" | "advanced_native">("advanced_native");
+  const [signContent, setSignContent] = useState("");
+  const [signSubmitting, setSignSubmitting] = useState(false);
+  const [signError, setSignError] = useState<string | null>(null);
 
   // Form
   const [numberCode, setNumberCode] = useState("");
@@ -215,6 +226,10 @@ export default function LegislativoPage() {
         return <Badge variant="green">Sancionado / Lei</Badge>;
       case "approved":
         return <Badge variant="green">Aprovado</Badge>;
+      case "ready_to_sign":
+        return <Badge variant="amber">Aguardando Assinatura</Badge>;
+      case "signed":
+        return <Badge variant="green">Assinado</Badge>;
       case "in_commission":
         return <Badge variant="blue">Nas Comissões</Badge>;
       case "protocol_submitted":
@@ -246,13 +261,33 @@ export default function LegislativoPage() {
       }
     >
       <div className="space-y-6">
-        <div className="bg-mint/60 border border-green/30 rounded-lg p-3 text-xs text-ink flex items-center justify-between">
+        <div className="bg-mint/60 border border-green/30 rounded-lg p-3 text-xs text-ink flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <FileSpreadsheet className="h-4 w-4 shrink-0 text-tag-greenText" />
             <span>
               <strong>Produção Legislativa do Mandato</strong> — Proposituras marcadas como{" "}
               <strong className="text-tag-greenText">Públicas</strong> (e não rascunho) são exibidas automaticamente no Portal da Transparência.
             </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <Link
+              href="/legislativo/destinatarios"
+              className="px-2.5 py-1 rounded border border-line bg-white hover:bg-paper font-semibold text-ink"
+            >
+              Destinatários
+            </Link>
+            <Link
+              href="/legislativo/protocolos"
+              className="px-2.5 py-1 rounded border border-line bg-white hover:bg-paper font-semibold text-ink"
+            >
+              Protocolos
+            </Link>
+            <Link
+              href="/legislativo/januaria"
+              className="px-2.5 py-1 rounded border border-line bg-white hover:bg-paper font-semibold text-ink"
+            >
+              Modelos Januária-MG
+            </Link>
           </div>
         </div>
 
@@ -337,9 +372,9 @@ export default function LegislativoPage() {
                         <Td>
                           <div className="font-semibold text-ink text-xs flex items-center gap-1.5">
                             <span>{item.title}</span>
-                            {item.official_source_url && (
+                            {safeHttpUrl(item.official_source_url) && (
                               <a
-                                href={item.official_source_url}
+                                href={safeHttpUrl(item.official_source_url)!}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="text-green hover:opacity-80"
@@ -378,6 +413,22 @@ export default function LegislativoPage() {
                               title="Destacar na capa do Portal Público"
                             >
                               <Star className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSignTarget(item);
+                                setSignLevel("advanced_native");
+                                setSignContent(
+                                  item.content?.trim() || `${item.title}\n\n${item.summary}`
+                                );
+                                setSignError(null);
+                              }}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold border border-green/30 bg-white text-green hover:bg-mint/40 transition-colors"
+                              title="Enviar para Assinatura 360°"
+                            >
+                              <PenTool className="h-3 w-3" />
+                              Assinar 360°
                             </button>
                           </div>
                         </Td>
@@ -503,6 +554,92 @@ export default function LegislativoPage() {
             </Button>
             <Button variant="primary" type="submit" disabled={saving}>
               {saving ? "Salvando..." : "Salvar Propositura"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Iniciar Assinatura 360° */}
+      <Modal
+        isOpen={Boolean(signTarget)}
+        onClose={() => setSignTarget(null)}
+        title="Assinatura 360° — Gerar Envelope"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!signTarget || !organization?.id) return;
+            setSignSubmitting(true);
+            setSignError(null);
+            try {
+              const res = await fetch("/api/signature/request", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  organizationId: organization.id,
+                  documentId: signTarget.id,
+                  content: signContent,
+                  requestedLevel: signLevel,
+                  signingMode: "single",
+                }),
+              });
+              const json = await res.json();
+              if (!res.ok || !json?.signingUrl) {
+                setSignError(json?.error || "Falha ao criar solicitação de assinatura.");
+                return;
+              }
+              setSignTarget(null);
+              router.push(json.signingUrl);
+            } catch {
+              setSignError("Erro de comunicação ao gerar envelope de assinatura.");
+            } finally {
+              setSignSubmitting(false);
+            }
+          }}
+          className="space-y-4 text-xs"
+        >
+          {signError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-red">{signError}</div>
+          )}
+          <div className="rounded-md border border-line bg-paper p-2.5">
+            <div className="font-mono font-bold text-ink">{signTarget?.number}</div>
+            <div className="text-muted line-clamp-2">{signTarget?.title}</div>
+          </div>
+
+          <div>
+            <label className="font-semibold block mb-1">Modalidade de Assinatura *</label>
+            <Select
+              value={signLevel}
+              onChange={(e) => setSignLevel(e.target.value as "simple" | "advanced_native")}
+              options={[
+                {
+                  value: "advanced_native",
+                  label: "Assinatura Eletrônica Avançada Nativa (Lei 14.063/2020)",
+                },
+                {
+                  value: "simple",
+                  label: "Assinatura Eletrônica Simples",
+                },
+              ]}
+            />
+          </div>
+
+          <div>
+            <label className="font-semibold block mb-1">Texto Congelado para Assinatura (SHA-256) *</label>
+            <Textarea
+              value={signContent}
+              onChange={(e) => setSignContent(e.target.value)}
+              rows={6}
+              required
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            <Button variant="ghost" type="button" onClick={() => setSignTarget(null)}>
+              Cancelar
+            </Button>
+            <Button variant="primary" type="submit" disabled={signSubmitting || signContent.trim().length < 10}>
+              {signSubmitting ? "Congelando Versão..." : "Abrir Tela de Assinatura"}
             </Button>
           </div>
         </form>

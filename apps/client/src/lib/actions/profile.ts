@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "../supabase/server";
+import { safeHttpUrl } from "../security/sanitize";
 import {
   parliamentaryProfileSchema,
   type ParliamentaryProfileFormData,
@@ -42,7 +43,7 @@ export async function updateClientUserProfile(input: UpdateProfileInput): Promis
       .upsert({
         user_id: user.id,
         display_name: input.displayName.trim(),
-        avatar_path: input.avatarUrl || null,
+        avatar_path: safeHttpUrl(input.avatarUrl, { allowRelative: true }),
         phone: input.phone || null,
         institutional_role: input.roleTitle || null,
         updated_at: new Date().toISOString(),
@@ -141,8 +142,8 @@ export async function saveParliamentaryPortalProfile(
       office_address: input.officeAddress || null,
       official_email: input.officialEmail || null,
       official_phone: input.officialPhone || null,
-      official_site: input.officialSite || null,
-      avatar_url: input.avatarUrl || null,
+      official_site: safeHttpUrl(input.officialSite),
+      avatar_url: safeHttpUrl(input.avatarUrl, { allowRelative: true }),
       bio_headline: input.bioHeadline || null,
       biography: input.biography || null,
       highlights: cleanHighlights,
@@ -188,9 +189,9 @@ export async function saveParliamentaryPortalProfile(
         parliamentarian_name: input.legislatorName,
         municipality: input.municipality,
         state: input.state.toUpperCase(),
-        avatar_url: input.avatarUrl || null,
+        avatar_url: safeHttpUrl(input.avatarUrl, { allowRelative: true }),
         description: input.bioHeadline || input.biography?.slice(0, 220) || null,
-        agenda_sync_url: input.agendaSyncUrl || null,
+        agenda_sync_url: safeHttpUrl(input.agendaSyncUrl),
       })
       .eq("id", input.organizationId);
 
@@ -202,7 +203,7 @@ export async function saveParliamentaryPortalProfile(
       await supabase.from("profiles").upsert({
         user_id: user.id,
         display_name: displayName,
-        avatar_path: input.avatarUrl || null,
+        avatar_path: safeHttpUrl(input.avatarUrl, { allowRelative: true }),
         phone: input.officialPhone || null,
         institutional_role: input.legislatureNumber
           ? `${input.parliamentaryRole === "vereador" ? "Vereador" : "Parlamentar"} (${input.legislatureNumber})`

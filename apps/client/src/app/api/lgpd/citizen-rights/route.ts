@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { checkRateLimitAsync } from "@/lib/rate-limit";
@@ -171,7 +172,22 @@ export async function POST(req: NextRequest) {
       { "tenant.organization_id": membership.organization_id, "lgpd.citizen_id": citizenId },
       async () => {
         const anonymizedAt = new Date().toISOString();
-        const { data: updated, error: updateErr } = await supabase
+        const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+        const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+        const db = url && serviceKey ? createAdminClient(url, serviceKey) : supabase;
+
+        const { data: existingCitizen } = await db
+          .from("citizens")
+          .select("id, phone")
+          .eq("id", citizenId)
+          .eq("organization_id", membership.organization_id)
+          .maybeSingle();
+
+        if (!existingCitizen) {
+          return NextResponse.json({ error: "Titular não encontrado neste gabinete." }, { status: 404 });
+        }
+
+        const { data: updated, error: updateErr } = await db
           .from("citizens")
           .update({
             name: "Titular Anonimizado (LGPD)",
@@ -197,6 +213,34 @@ export async function POST(req: NextRequest) {
 
         if (!updated) {
           return NextResponse.json({ error: "Titular não encontrado neste gabinete." }, { status: 404 });
+        }
+
+        // Propaga anonimização para cópias denormalizadas de PII em demandas e contatos WhatsApp
+        await db
+          .from("demands")
+          .update({
+            requester_name: "Titular Anonimizado (LGPD)",
+            requester_phone: null,
+            updated_at: anonymizedAt,
+          })
+          .eq("organization_id", membership.organization_id)
+          .eq("citizen_id", citizenId);
+
+        const rawPhone = existingCitizen.phone ? String(existingCitizen.phone) : "";
+        const phoneDigits = rawPhone.replace(/\D/g, "");
+        if (rawPhone) {
+          await db
+            .from("whatsapp_contacts")
+            .update({ name: "Titular Anonimizado (LGPD)", updated_at: anonymizedAt })
+            .eq("gabinete_id", membership.organization_id)
+            .eq("phone", rawPhone);
+        }
+        if (phoneDigits && phoneDigits !== rawPhone) {
+          await db
+            .from("whatsapp_contacts")
+            .update({ name: "Titular Anonimizado (LGPD)", updated_at: anonymizedAt })
+            .eq("gabinete_id", membership.organization_id)
+            .eq("phone", phoneDigits);
         }
 
         return NextResponse.json({

@@ -1,7 +1,29 @@
 "use server";
 
+import { randomInt } from "crypto";
 import { revalidatePath } from "next/cache";
+import { cookies } from "next/headers";
+import { z } from "zod";
 import { createClient } from "../supabase/server";
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export type DbDemandStatus =
+  | "received"
+  | "triage"
+  | "in_progress"
+  | "waiting"
+  | "resolved"
+  | "closed";
+
+const DemandStatusSchema = z.enum([
+  "received",
+  "triage",
+  "in_progress",
+  "waiting",
+  "resolved",
+  "closed",
+]);
 
 export interface DemandInput {
   title: string;
@@ -10,7 +32,7 @@ export interface DemandInput {
   citizen_phone?: string;
   citizen_neighborhood?: string;
   category_key?: string;
-  priority?: "low" | "medium" | "high" | "urgent";
+  priority?: "low" | "normal" | "medium" | "high" | "urgent";
 }
 
 export interface DemandActionResult {
@@ -19,28 +41,58 @@ export interface DemandActionResult {
   error?: string | null;
 }
 
+function normalizePriority(priority?: string): "low" | "medium" | "high" | "urgent" {
+  if (priority === "low" || priority === "medium" || priority === "high" || priority === "urgent") {
+    return priority;
+  }
+  return "medium";
+}
+
 /**
- * Deriva a organização ativa e workspace do usuário autenticado a partir de sua membership.
+ * Deriva a organização ativa e workspace do usuário autenticado a partir de suas memberships,
+ * respeitando o seletor de organização quando o usuário possui vínculo ativo nela.
  */
 async function resolveUserTenant(supabase: any, userId: string | undefined) {
   if (!userId) {
     return null;
   }
 
-  const { data: membership, error } = await supabase
-    .from("memberships")
-    .select("organization_id")
-    .eq("user_id", userId)
-    .eq("status", "active")
-    .order("created_at", { ascending: true })
-    .limit(1)
-    .maybeSingle();
+  let orgId: string | null = null;
 
-  if (error || !membership?.organization_id) {
-    return null;
+  try {
+    const cookieStore = await cookies();
+    const preferredOrgId = cookieStore.get("gabinete360_org_id")?.value;
+    if (preferredOrgId && UUID_REGEX.test(preferredOrgId)) {
+      const { data: preferred } = await supabase
+        .from("memberships")
+        .select("organization_id")
+        .eq("user_id", userId)
+        .eq("organization_id", preferredOrgId)
+        .eq("status", "active")
+        .maybeSingle();
+      if (preferred?.organization_id) {
+        orgId = preferred.organization_id;
+      }
+    }
+  } catch {
+    // Fallback para primeira membership ativa caso cookies() não esteja disponível
   }
 
-  const orgId = membership.organization_id;
+  if (!orgId) {
+    const { data: membership, error } = await supabase
+      .from("memberships")
+      .select("organization_id")
+      .eq("user_id", userId)
+      .eq("status", "active")
+      .order("created_at", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+
+    if (error || !membership?.organization_id) {
+      return null;
+    }
+    orgId = membership.organization_id;
+  }
 
   // Busca o primeiro workspace ativo da organização
   const { data: workspace } = await supabase
@@ -48,10 +100,11 @@ async function resolveUserTenant(supabase: any, userId: string | undefined) {
     .select("id")
     .eq("organization_id", orgId)
     .eq("status", "active")
+    .order("created_at", { ascending: true })
     .limit(1)
     .maybeSingle();
 
-  if (!workspace?.id) {
+  if (!workspace?.id || !orgId) {
     return null;
   }
 
@@ -71,66 +124,120 @@ export async function createDemandAction(input: DemandInput): Promise<DemandActi
     }
 
     const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) {
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+    if (authError || !user) {
       return { success: false, error: "Usuário não autenticado." };
     }
 
     // 1. Deriva o tenant (organização e workspace) a partir do usuário autenticado
-    const tenant = await resolveUserTenant(supabase, user?.id);
+    const tenant = await resolveUserTenant(supabase, user.id);
     if (!tenant) {
       return { success: false, error: "Usuário sem vínculo ativo com nenhuma organização." };
     }
     const { organizationId, workspaceId } = tenant;
+    const normalizedPriority = normalizePriority(input.priority);
+
+    let categoryId: string | null = null;
+    if (input.category_key && input.category_key.trim()) {
+      const { data: cat } = await supabase
+        .from("demand_categories")
+        .select("id")
+        .eq("organization_id", organizationId)
+        .eq("category_key", input.category_key.trim())
+        .maybeSingle();
+      categoryId = cat?.id ?? null;
+    }
 
     // 2. Tenta executar via RPC transacional atômica (função register_demand_transactional)
     const { data: rpcData, error: rpcError } = await supabase.rpc("register_demand_transactional", {
       p_org_id: organizationId,
       p_workspace_id: workspaceId,
-      p_title: input.title,
-      p_description: input.description || null,
+      p_title: input.title.trim(),
+      p_description: input.description?.trim() || null,
       p_classification: "internal",
-      p_priority: input.priority || "medium",
-      p_citizen_name: input.citizen_name || null,
-      p_citizen_phone: input.citizen_phone || null,
-      p_citizen_neighborhood: input.citizen_neighborhood || null,
+      p_priority: normalizedPriority,
+      p_citizen_name: input.citizen_name?.trim() || null,
+      p_citizen_phone: input.citizen_phone?.trim() || null,
+      p_citizen_neighborhood: input.citizen_neighborhood?.trim() || null,
+      p_category_id: categoryId,
     });
 
     if (!rpcError && rpcData?.success) {
       revalidatePath("/demandas");
       revalidatePath("/dashboard");
-      return { success: true, data: rpcData };
+      return {
+        success: true,
+        data: {
+          ...rpcData,
+          id: rpcData.id || rpcData.demand_id,
+          organization_id: rpcData.organization_id || organizationId,
+          workspace_id: rpcData.workspace_id || workspaceId,
+        },
+      };
     }
 
-    // Fallback gracioso com isolamento garantido caso a migração da RPC ainda não tenha sido aplicada no banco remoto
+    // 3. Fallback gracioso com isolamento garantido caso a migração da RPC ainda não esteja atualizada no banco
     let citizenId: string | null = null;
-    if (input.citizen_name && input.citizen_name.trim().length > 0) {
-      const { data: citizen, error: citizenErr } = await supabase
-        .from("citizens")
-        .insert({
-          organization_id: organizationId,
-          name: input.citizen_name.trim(),
-          phone: input.citizen_phone || null,
-          neighborhood: input.citizen_neighborhood || null,
-        })
-        .select("id")
-        .single();
+    const cleanCitizenName = input.citizen_name?.trim() || "";
+    const cleanCitizenPhone = input.citizen_phone?.trim() || "";
+    const cleanNeighborhood = input.citizen_neighborhood?.trim() || "";
 
-      if (!citizenErr && citizen) {
-        citizenId = citizen.id;
+    if (cleanCitizenName.length > 0) {
+      if (cleanCitizenPhone.length > 0) {
+        const { data: existingCitizen } = await supabase
+          .from("citizens")
+          .select("id")
+          .eq("organization_id", organizationId)
+          .eq("phone", cleanCitizenPhone)
+          .limit(1)
+          .maybeSingle();
+        if (existingCitizen?.id) {
+          citizenId = existingCitizen.id;
+        }
+      }
+
+      if (!citizenId) {
+        const { data: citizen, error: citizenErr } = await supabase
+          .from("citizens")
+          .insert({
+            organization_id: organizationId,
+            name: cleanCitizenName,
+            phone: cleanCitizenPhone || null,
+            neighborhood: cleanNeighborhood || null,
+            created_by: user.id,
+          })
+          .select("id")
+          .single();
+
+        if (!citizenErr && citizen) {
+          citizenId = citizen.id;
+        }
       }
     }
+
+    const protocol = `#AT-${randomInt(100000, 999999)}`;
 
     const { data: demand, error: demandErr } = await supabase
       .from("demands")
       .insert({
         organization_id: organizationId,
         workspace_id: workspaceId,
-        created_by: user?.id || "00000000-0000-0000-0000-000000000000",
-        title: input.title,
-        description: input.description || null,
+        created_by: user.id,
+        citizen_id: citizenId,
+        category_id: categoryId,
+        title: input.title.trim(),
+        description: input.description?.trim() || null,
         status: "received",
         classification: "internal",
+        priority: normalizedPriority,
+        location_text: cleanNeighborhood || null,
+        protocol,
+        requester_name: cleanCitizenName || null,
+        requester_phone: cleanCitizenPhone || null,
+        source_channel: "internal",
       })
       .select("*")
       .single();
@@ -141,14 +248,17 @@ export async function createDemandAction(input: DemandInput): Promise<DemandActi
     }
 
     if (demand) {
-      await supabase.from("demand_events").insert({
+      const { error: eventErr } = await supabase.from("demand_events").insert({
         organization_id: organizationId,
         demand_id: demand.id,
         event_type: "created",
         to_status: "received",
-        actor_user_id: user?.id || null,
-        notes: "Demanda registrada via Portal do Gabinete 360",
+        actor_user_id: user.id,
+        note: "Demanda registrada via Painel do Gabinete 360",
       });
+      if (eventErr) {
+        console.warn("Erro ao registrar evento da demanda:", eventErr.message);
+      }
     }
 
     revalidatePath("/demandas");
@@ -160,28 +270,121 @@ export async function createDemandAction(input: DemandInput): Promise<DemandActi
 }
 
 /**
+ * Atualiza o status de uma demanda pertencente ao tenant ativo e registra evento na trilha de auditoria.
+ */
+export async function updateDemandStatusAction(
+  demandId: string,
+  nextStatus: DbDemandStatus
+): Promise<DemandActionResult> {
+  try {
+    if (!demandId || !UUID_REGEX.test(demandId)) {
+      return { success: false, error: "ID de demanda inválido." };
+    }
+
+    const parsedStatus = DemandStatusSchema.safeParse(nextStatus);
+    if (!parsedStatus.success) {
+      return { success: false, error: "Status de demanda inválido." };
+    }
+
+    const supabase = await createClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+    if (authError || !user) {
+      return { success: false, error: "Usuário não autenticado." };
+    }
+
+    const tenant = await resolveUserTenant(supabase, user.id);
+    if (!tenant) {
+      return { success: false, error: "Usuário sem vínculo ativo com nenhuma organização." };
+    }
+
+    const { data: currentDemand, error: fetchErr } = await supabase
+      .from("demands")
+      .select("id, status")
+      .eq("id", demandId)
+      .eq("organization_id", tenant.organizationId)
+      .maybeSingle();
+
+    if (fetchErr || !currentDemand) {
+      return { success: false, error: "Demanda não encontrada neste gabinete." };
+    }
+
+    const updatedAt = new Date().toISOString();
+    const { data: updated, error: updateErr } = await supabase
+      .from("demands")
+      .update({ status: parsedStatus.data, updated_at: updatedAt })
+      .eq("id", demandId)
+      .eq("organization_id", tenant.organizationId)
+      .select("*")
+      .maybeSingle();
+
+    if (updateErr || !updated) {
+      return {
+        success: false,
+        error: updateErr?.message || "Não foi possível atualizar o status desta demanda.",
+      };
+    }
+
+    const { error: eventErr } = await supabase.from("demand_events").insert({
+      organization_id: tenant.organizationId,
+      demand_id: demandId,
+      event_type:
+        parsedStatus.data === "closed"
+          ? "closed"
+          : currentDemand.status === "closed"
+          ? "reopened"
+          : "status_changed",
+      from_status: currentDemand.status,
+      to_status: parsedStatus.data,
+      actor_user_id: user.id,
+      note: `Status alterado de ${currentDemand.status} para ${parsedStatus.data}`,
+    });
+
+    if (eventErr) {
+      console.warn("Erro ao registrar transição na trilha de auditoria:", eventErr.message);
+    }
+
+    revalidatePath("/demandas");
+    revalidatePath("/dashboard");
+    return { success: true, data: updated };
+  } catch (err: any) {
+    return { success: false, error: err?.message || "Erro ao atualizar status da demanda." };
+  }
+}
+
+/**
  * Busca demandas registradas no Supabase vinculadas à organização do usuário autenticado.
  */
 export async function getDemandsAction() {
   try {
     const supabase = await createClient();
-    const { data: { user } } = await supabase.auth.getUser();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
     const tenant = await resolveUserTenant(supabase, user?.id);
     if (!tenant) {
-      return { success: false, error: "Usuário sem vínculo ativo com nenhuma organização.", data: [] };
+      return {
+        success: false,
+        error: "Usuário sem vínculo ativo com nenhuma organização.",
+        data: [],
+      };
     }
     const { organizationId } = tenant;
 
     const { data, error } = await supabase
       .from("demands")
-      .select(`
+      .select(
+        `
         *,
         demand_assignments (
           id,
           assigned_at,
           membership_id
         )
-      `)
+      `
+      )
       .eq("organization_id", organizationId)
       .order("created_at", { ascending: false });
 

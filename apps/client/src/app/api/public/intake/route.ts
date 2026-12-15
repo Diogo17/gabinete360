@@ -36,8 +36,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { organization_id, citizen_name, citizen_phone, neighborhood, title, description } =
-      parsed.data;
+    const {
+      organization_id,
+      citizen_name,
+      citizen_phone,
+      neighborhood,
+      category,
+      title,
+      description,
+    } = parsed.data;
 
     const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -101,21 +108,45 @@ export async function POST(req: NextRequest) {
     const protocol = `#AT-${randomInt(100000, 999999)}`;
     const locationText = neighborhood || "Não informado";
 
-    // 2. Quando houver service_role, também registra/vincula o cidadão e cria evento na trilha
+    // 2. Quando houver service_role, também registra/reutiliza o cidadão, resolve categoria e cria evento na trilha
     let citizenId: string | null = null;
+    let categoryId: string | null = null;
     if (isAdmin) {
-      const { data: citizen } = await supabase
-        .from("citizens")
-        .insert({
-          organization_id,
-          name: citizen_name,
-          phone: citizen_phone || null,
-          neighborhood: neighborhood || null,
-          preferred_channel: citizen_phone ? "whatsapp" : "in_person",
-        })
-        .select("id")
-        .maybeSingle();
-      citizenId = citizen?.id || null;
+      if (citizen_phone) {
+        const { data: existingCitizen } = await supabase
+          .from("citizens")
+          .select("id")
+          .eq("organization_id", organization_id)
+          .eq("phone", citizen_phone)
+          .limit(1)
+          .maybeSingle();
+        citizenId = existingCitizen?.id || null;
+      }
+
+      if (!citizenId) {
+        const { data: citizen } = await supabase
+          .from("citizens")
+          .insert({
+            organization_id,
+            name: citizen_name,
+            phone: citizen_phone || null,
+            neighborhood: neighborhood || null,
+            preferred_channel: citizen_phone ? "whatsapp" : "in_person",
+          })
+          .select("id")
+          .maybeSingle();
+        citizenId = citizen?.id || null;
+      }
+
+      if (category) {
+        const { data: cat } = await supabase
+          .from("demand_categories")
+          .select("id")
+          .eq("organization_id", organization_id)
+          .eq("category_key", category)
+          .maybeSingle();
+        categoryId = cat?.id || null;
+      }
     }
 
     const insertPayload = {
@@ -123,6 +154,7 @@ export async function POST(req: NextRequest) {
       workspace_id: workspaceId,
       created_by: null,
       ...(citizenId ? { citizen_id: citizenId } : {}),
+      ...(categoryId ? { category_id: categoryId } : {}),
       title,
       description,
       location_text: locationText,
@@ -135,13 +167,26 @@ export async function POST(req: NextRequest) {
       source_channel: "portal",
     };
 
-    const { error } = await supabase.from("demands").insert(insertPayload);
+    const { data: insertedDemand, error } = isAdmin
+      ? await supabase.from("demands").insert(insertPayload).select("id").maybeSingle()
+      : await supabase.from("demands").insert(insertPayload);
 
     if (error) {
       return NextResponse.json(
         { error: error.message || "Não foi possível registrar a solicitação." },
         { status: 500 }
       );
+    }
+
+    if (isAdmin && insertedDemand?.id) {
+      await supabase.from("demand_events").insert({
+        organization_id,
+        demand_id: insertedDemand.id,
+        event_type: "created",
+        to_status: "received",
+        actor_user_id: null,
+        note: `Solicitação pública recebida pelo Portal (categoria: ${category ?? "geral"})`,
+      });
     }
 
     return NextResponse.json({

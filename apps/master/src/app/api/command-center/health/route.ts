@@ -1,9 +1,10 @@
 import { NextResponse } from "next/server";
-import { createAdminClient, createClient } from "@/lib/supabase/server";
+import { createClient } from "@/lib/supabase/server";
+import { findActiveMasterAdmin, getMasterCommandCenterMetrics } from "@/lib/auth/master-admin";
 
 /**
  * Command Center (MASTER): retorna visão consolidada de saúde da plataforma
- * exclusivamente para administradores ativos da plataforma.
+ * exclusivamente para administradores ativos da plataforma com MFA AAL2.
  */
 export async function GET() {
   try {
@@ -17,34 +18,23 @@ export async function GET() {
       return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
     }
 
-    const adminClient = await createAdminClient();
-    const { data: adminRow } = await adminClient
-      .from("platform_admins")
-      .select("id")
-      .eq("user_id", user.id)
-      .eq("is_active", true)
-      .maybeSingle();
-
-    if (!adminRow) {
+    const adminCheck = await findActiveMasterAdmin(user.id);
+    if (!adminCheck.configured || !adminCheck.admin) {
       return NextResponse.json({ error: "Acesso negado." }, { status: 403 });
     }
 
-    const [{ count: organizationsCount }, { count: activeAdminsCount }] = await Promise.all([
-      adminClient.from("organizations").select("id", { count: "exact", head: true }),
-      adminClient
-        .from("platform_admins")
-        .select("id", { count: "exact", head: true })
-        .eq("is_active", true),
-    ]);
+    const { data: aalData } = await userClient.auth.mfa.getAuthenticatorAssuranceLevel();
+    if (aalData?.currentLevel !== "aal2") {
+      return NextResponse.json({ error: "AAL2_REQUIRED: MFA TOTP obrigatório." }, { status: 403 });
+    }
+
+    const metrics = await getMasterCommandCenterMetrics();
 
     return NextResponse.json({
       success: true,
       status: "healthy",
       timestamp: new Date().toISOString(),
-      metrics: {
-        organizationsCount: organizationsCount ?? 0,
-        activeAdminsCount: activeAdminsCount ?? 0,
-      },
+      metrics,
     });
   } catch (err: any) {
     return NextResponse.json(

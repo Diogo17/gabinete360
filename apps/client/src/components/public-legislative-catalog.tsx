@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Card, Badge, Button, FilterChip } from "@gabinete360/ui";
 import { ArrowLeft, Search, ExternalLink, FileText } from "lucide-react";
 import type { PublicPortalPayload } from "@/lib/portal/public-portal";
+import { safeHttpUrl } from "@/lib/security/sanitize";
 import {
   formatLegislativeCode,
   getLegislativeStatusBadge,
@@ -112,6 +113,7 @@ export function PublicLegislativeCatalog({ initialData }: { initialData: PublicP
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {filtered.map((item) => {
               const badge = getLegislativeStatusBadge(item.status);
+              const safeOfficialUrl = safeHttpUrl(item.official_source_url);
               return (
                 <Card key={item.id} className="bg-white border-[#E8EEEA] p-4 flex flex-col justify-between space-y-3">
                   <div className="space-y-2">
@@ -132,9 +134,9 @@ export function PublicLegislativeCatalog({ initialData }: { initialData: PublicP
                         ? new Date(item.protocol_date + "T12:00:00Z").toLocaleDateString("pt-BR")
                         : item.year}
                     </span>
-                    {item.official_source_url && (
+                    {safeOfficialUrl && (
                       <a
-                        href={item.official_source_url}
+                        href={safeOfficialUrl}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="inline-flex items-center gap-1 font-semibold text-[#176B52] hover:underline"

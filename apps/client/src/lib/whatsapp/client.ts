@@ -7,14 +7,16 @@ export interface WhatsAppNodeConfig {
   globalToken: string;
 }
 
-const DEFAULT_NODE: WhatsAppNodeConfig = {
-  baseUrl: process.env.WHATSAPP_API_URL || "https://gabinete-360-whatsapp-b6xo7.sprites.app",
-  globalToken: process.env.WHATSAPP_API_GLOBAL_TOKEN || "gab360_global_tok3n_2026_prod",
-};
+function getEnvWhatsAppNode(): WhatsAppNodeConfig {
+  return {
+    baseUrl: (process.env.WHATSAPP_API_URL || "").trim().replace(/\/$/, ""),
+    globalToken: (process.env.WHATSAPP_API_GLOBAL_TOKEN || "").trim(),
+  };
+}
 
 /**
  * Resolve o nó WhatsApp ativo a partir de public.whatsapp_nodes, com fallback para variáveis de ambiente.
- * Evita dependência de FK node_id em whatsapp_instances.
+ * Evita dependência de FK node_id em whatsapp_instances e falha fechado se não houver token configurado.
  */
 export async function resolveActiveWhatsAppNode(
   supabase: { from: (table: string) => any } | null
@@ -29,15 +31,28 @@ export async function resolveActiveWhatsAppNode(
         .limit(1)
         .maybeSingle();
 
-      if (nodeRow?.base_url && nodeRow?.global_token) {
-        return { baseUrl: nodeRow.base_url, globalToken: nodeRow.global_token };
+      if (
+        nodeRow?.base_url &&
+        nodeRow?.global_token &&
+        !String(nodeRow.global_token).startsWith("CONFIGURE_")
+      ) {
+        return {
+          baseUrl: String(nodeRow.base_url).trim().replace(/\/$/, ""),
+          globalToken: String(nodeRow.global_token).trim(),
+        };
       }
     } catch {
       // Tabela whatsapp_nodes pode estar bloqueada por RLS para usuário comum; usa fallback do servidor.
     }
   }
 
-  return DEFAULT_NODE;
+  const envNode = getEnvWhatsAppNode();
+  if (!envNode.baseUrl || !envNode.globalToken) {
+    throw new Error(
+      "Serviço WhatsApp não configurado: defina WHATSAPP_API_URL e WHATSAPP_API_GLOBAL_TOKEN no servidor."
+    );
+  }
+  return envNode;
 }
 
 interface RequestOptions extends RequestInit {
@@ -49,10 +64,10 @@ async function whatsappFetch<T = unknown>(
   path: string,
   options: RequestOptions = {}
 ): Promise<T> {
-  const { instanceToken, node = DEFAULT_NODE, headers, ...rest } = options;
+  const { instanceToken, node = getEnvWhatsAppNode(), headers, ...rest } = options;
 
-  if (!node.baseUrl) {
-    throw new Error("Servidor WhatsApp não configurado (base_url ausente).");
+  if (!node.baseUrl || !node.globalToken) {
+    throw new Error("Servidor WhatsApp não configurado (base_url ou global_token ausente).");
   }
 
   const authHeaders: Record<string, string> = {

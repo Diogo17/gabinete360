@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
-import type { PlatformTenant, CustomerType, TenantStatus } from "@gabinete360/types";
+import React, { useState, useEffect, useCallback } from "react";
+import type { PlatformTenant, CustomerType } from "@gabinete360/types";
 import {
   Card,
   CardHeader,
@@ -11,7 +11,6 @@ import {
   Input,
   Select,
   Badge,
-  DemoWatermark,
   Table,
   Thead,
   Tbody,
@@ -20,6 +19,8 @@ import {
   Td,
   Modal,
   NoticeBanner,
+  SkeletonLoader,
+  ErrorState,
 } from "@gabinete360/ui";
 import {
   Users,
@@ -29,183 +30,21 @@ import {
   Edit2,
   Mail,
   Phone,
-  Building2,
-  CheckCircle2,
-  AlertTriangle,
-  Info,
 } from "lucide-react";
 import { MasterShell } from "../../components/master-shell";
-
-const INITIAL_CLIENTS: PlatformTenant[] = [
-  {
-    id: "ten-001",
-    name: "Câmara Municipal de Santos",
-    slug: "camara-santos",
-    customer_type: "municipal_chamber",
-    status: "active",
-    lifecycle_state: "active",
-    legal_name: "Câmara Municipal de Santos - SP",
-    cnpj: "48.245.981/0001-30",
-    city: "Santos",
-    state: "SP",
-    plan_key: "chamber",
-    created_at: "2026-01-15T10:00:00Z",
-    updated_at: "2026-11-20T14:30:00Z",
-    contacts: [
-      {
-        id: "c-101",
-        tenant_id: "ten-001",
-        contact_type: "primary",
-        name: "Carlos Eduardo Silveira",
-        email: "carlos.silveira@camarasantos.sp.gov.br",
-        phone: "(13) 3211-5000",
-        created_at: "2026-01-15T10:00:00Z",
-      },
-      {
-        id: "c-102",
-        tenant_id: "ten-001",
-        contact_type: "technical",
-        name: "Tiago Rodrigues (DTI)",
-        email: "tiago.dti@camarasantos.sp.gov.br",
-        phone: "(13) 99871-4433",
-        created_at: "2026-01-15T10:00:00Z",
-      },
-    ],
-  },
-  {
-    id: "ten-002",
-    name: "Gabinete Ver. Mariana Costa",
-    slug: "mariana-costa",
-    customer_type: "individual_cabinet",
-    status: "active",
-    lifecycle_state: "active",
-    legal_name: "Mariana Ferreira Costa",
-    cnpj: "31.455.901/0001-12",
-    city: "Belo Horizonte",
-    state: "MG",
-    plan_key: "pro",
-    created_at: "2026-02-01T12:00:00Z",
-    updated_at: "2026-11-18T10:00:00Z",
-    contacts: [
-      {
-        id: "c-201",
-        tenant_id: "ten-002",
-        contact_type: "primary",
-        name: "Luciana Paiva (Chefe de Gabinete)",
-        email: "chefe@marianacosta.com.br",
-        phone: "(31) 98452-1122",
-        created_at: "2026-02-01T12:00:00Z",
-      },
-    ],
-  },
-  {
-    id: "ten-003",
-    name: "Câmara Municipal de Campinas",
-    slug: "camara-campinas",
-    customer_type: "municipal_chamber",
-    status: "pending",
-    lifecycle_state: "provisioning",
-    legal_name: "Câmara Municipal de Campinas - SP",
-    cnpj: "51.884.219/0001-44",
-    city: "Campinas",
-    state: "SP",
-    plan_key: "chamber",
-    created_at: "2026-11-20T08:00:00Z",
-    updated_at: "2026-11-22T21:00:00Z",
-    contacts: [
-      {
-        id: "c-301",
-        tenant_id: "ten-003",
-        contact_type: "primary",
-        name: "Fernando Dias (Diretoria Geral)",
-        email: "fernando.dias@campinas.sp.leg.br",
-        phone: "(19) 3788-0100",
-        created_at: "2026-11-20T08:00:00Z",
-      },
-    ],
-  },
-  {
-    id: "ten-004",
-    name: "Gabinete Dep. Roberto Silveira",
-    slug: "roberto-silveira",
-    customer_type: "individual_cabinet",
-    status: "active",
-    lifecycle_state: "active",
-    legal_name: "Roberto de Souza Silveira",
-    cnpj: "18.332.991/0001-88",
-    city: "Curitiba",
-    state: "PR",
-    plan_key: "basic",
-    created_at: "2026-03-10T11:00:00Z",
-    updated_at: "2026-11-15T09:00:00Z",
-    contacts: [
-      {
-        id: "c-401",
-        tenant_id: "ten-004",
-        contact_type: "primary",
-        name: "Amanda Lins (Assessora)",
-        email: "contato@robertosilveira.com.br",
-        phone: "(41) 99123-9988",
-        created_at: "2026-03-10T11:00:00Z",
-      },
-    ],
-  },
-  {
-    id: "ten-005",
-    name: "Gabinete Ver. Lucas Mendes",
-    slug: "lucas-mendes",
-    customer_type: "individual_cabinet",
-    status: "suspended",
-    lifecycle_state: "active",
-    legal_name: "Lucas Mendes da Rocha",
-    cnpj: "26.781.045/0001-55",
-    city: "Porto Alegre",
-    state: "RS",
-    plan_key: "basic",
-    created_at: "2026-04-05T15:00:00Z",
-    updated_at: "2026-11-10T16:00:00Z",
-    contacts: [
-      {
-        id: "c-501",
-        tenant_id: "ten-005",
-        contact_type: "billing",
-        name: "Financeiro Gabinete",
-        email: "financeiro@lucasmendes.com.br",
-        phone: "(51) 98765-4321",
-        created_at: "2026-04-05T15:00:00Z",
-      },
-    ],
-  },
-  {
-    id: "ten-006",
-    name: "Câmara Municipal de Niterói",
-    slug: "camara-niteroi",
-    customer_type: "municipal_chamber",
-    status: "active",
-    lifecycle_state: "active",
-    legal_name: "Câmara Municipal de Niterói - RJ",
-    cnpj: "29.987.112/0001-09",
-    city: "Niterói",
-    state: "RJ",
-    plan_key: "chamber",
-    created_at: "2026-05-12T09:30:00Z",
-    updated_at: "2026-11-21T18:00:00Z",
-    contacts: [
-      {
-        id: "c-601",
-        tenant_id: "ten-006",
-        contact_type: "primary",
-        name: "Beatriz Gusmão",
-        email: "beatriz@cmn.rj.gov.br",
-        phone: "(21) 2717-0099",
-        created_at: "2026-05-12T09:30:00Z",
-      },
-    ],
-  },
-];
+import {
+  listTenantsWithDetailsAction,
+  createTenantAction,
+  updateTenantAction,
+  toggleTenantStatusAction,
+} from "../../lib/actions/control-plane";
 
 export default function ClientsManagementPage() {
   const [clients, setClients] = useState<PlatformTenant[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [typeFilter, setTypeFilter] = useState<string>("all");
@@ -231,120 +70,42 @@ export default function ClientsManagementPage() {
     contact_phone: "",
   });
 
-  // Filter Logic
+  const loadClients = useCallback(async () => {
+    setLoading(true);
+    setLoadError(null);
+    try {
+      const res = await listTenantsWithDetailsAction();
+      if (!res.success) {
+        setLoadError(res.error);
+        setLoading(false);
+        return;
+      }
+      setClients(res.data as PlatformTenant[]);
+    } catch {
+      setLoadError("Erro ao carregar inquilinos do Control Plane.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadClients();
+  }, [loadClients]);
+
   const filteredClients = clients.filter((c) => {
+    const q = searchTerm.toLowerCase();
     const matchesSearch =
-      c.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      c.slug.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      (c.city && c.city.toLowerCase().includes(searchTerm.toLowerCase())) ||
-      (c.cnpj && c.cnpj.includes(searchTerm));
+      !q ||
+      c.name.toLowerCase().includes(q) ||
+      c.slug.toLowerCase().includes(q) ||
+      Boolean(c.city && c.city.toLowerCase().includes(q)) ||
+      Boolean(c.cnpj && c.cnpj.includes(searchTerm));
 
     const matchesStatus = statusFilter === "all" || c.status === statusFilter;
     const matchesType = typeFilter === "all" || c.customer_type === typeFilter;
 
     return matchesSearch && matchesStatus && matchesType;
   });
-
-  // Toggle Activation/Suspension
-  const handleToggleStatus = (tenant: PlatformTenant) => {
-    const newStatus: TenantStatus = tenant.status === "active" ? "suspended" : "active";
-    setClients((prev) =>
-      prev.map((c) =>
-        c.id === tenant.id
-          ? {
-              ...c,
-              status: newStatus,
-              updated_at: new Date().toISOString(),
-            }
-          : c
-      )
-    );
-  };
-
-  // Open Edit Modal
-  const handleOpenEdit = (tenant: PlatformTenant) => {
-    setSelectedClient(tenant);
-    setFormData({
-      name: tenant.name,
-      slug: tenant.slug,
-      customer_type: tenant.customer_type,
-      legal_name: tenant.legal_name || "",
-      cnpj: tenant.cnpj || "",
-      city: tenant.city || "",
-      state: tenant.state || "SP",
-      plan_key: tenant.plan_key || "pro",
-      contact_name: tenant.contacts?.[0]?.name || "",
-      contact_email: tenant.contacts?.[0]?.email || "",
-      contact_phone: tenant.contacts?.[0]?.phone || "",
-    });
-    setIsEditModalOpen(true);
-  };
-
-  // Submit Create
-  const handleCreateClient = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!formData.name || !formData.slug) return;
-
-    const newTenant: PlatformTenant = {
-      id: `ten-${Date.now().toString().slice(-4)}`,
-      name: formData.name,
-      slug: formData.slug.toLowerCase().replace(/\s+/g, "-"),
-      customer_type: formData.customer_type,
-      status: "active",
-      lifecycle_state: "draft",
-      legal_name: formData.legal_name || formData.name,
-      cnpj: formData.cnpj,
-      city: formData.city,
-      state: formData.state,
-      plan_key: formData.plan_key,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-      contacts: formData.contact_name
-        ? [
-            {
-              id: `c-${Date.now()}`,
-              tenant_id: `ten-${Date.now().toString().slice(-4)}`,
-              contact_type: "primary",
-              name: formData.contact_name,
-              email: formData.contact_email,
-              phone: formData.contact_phone,
-              created_at: new Date().toISOString(),
-            },
-          ]
-        : [],
-    };
-
-    setClients([newTenant, ...clients]);
-    setIsCreateModalOpen(false);
-    resetForm();
-  };
-
-  // Submit Edit
-  const handleUpdateClient = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedClient) return;
-
-    setClients((prev) =>
-      prev.map((c) =>
-        c.id === selectedClient.id
-          ? {
-              ...c,
-              name: formData.name,
-              slug: formData.slug,
-              customer_type: formData.customer_type,
-              legal_name: formData.legal_name,
-              cnpj: formData.cnpj,
-              city: formData.city,
-              state: formData.state,
-              plan_key: formData.plan_key,
-              updated_at: new Date().toISOString(),
-            }
-          : c
-      )
-    );
-    setIsEditModalOpen(false);
-    setSelectedClient(null);
-  };
 
   const resetForm = () => {
     setFormData({
@@ -362,6 +123,91 @@ export default function ClientsManagementPage() {
     });
   };
 
+  const handleToggleStatus = async (tenant: PlatformTenant) => {
+    setActionError(null);
+    const nextStatus = tenant.status === "active" ? "suspended" : "active";
+    const res = await toggleTenantStatusAction(tenant.id, nextStatus);
+    if (!res.success) {
+      setActionError(res.error);
+      return;
+    }
+    await loadClients();
+  };
+
+  const handleOpenEdit = (tenant: PlatformTenant) => {
+    setActionError(null);
+    setSelectedClient(tenant);
+    setFormData({
+      name: tenant.name,
+      slug: tenant.slug,
+      customer_type: tenant.customer_type,
+      legal_name: tenant.legal_name || "",
+      cnpj: tenant.cnpj || "",
+      city: tenant.city || "",
+      state: tenant.state || "SP",
+      plan_key: tenant.plan_key || "pro",
+      contact_name: tenant.contacts?.[0]?.name || "",
+      contact_email: tenant.contacts?.[0]?.email || "",
+      contact_phone: tenant.contacts?.[0]?.phone || "",
+    });
+    setIsEditModalOpen(true);
+  };
+
+  const handleCreateClient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActionError(null);
+    if (!formData.name || !formData.slug) return;
+    setSaving(true);
+    try {
+      const res = await createTenantAction({
+        name: formData.name,
+        slug: formData.slug,
+        customer_type: formData.customer_type,
+        legal_name: formData.legal_name || formData.name,
+        city: formData.city,
+        state: formData.state,
+        plan_key: formData.plan_key,
+        contact_name: formData.contact_name,
+        contact_email: formData.contact_email,
+        contact_phone: formData.contact_phone,
+      });
+      if (!res.success) {
+        setActionError(res.error);
+        return;
+      }
+      setIsCreateModalOpen(false);
+      resetForm();
+      await loadClients();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleUpdateClient = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setActionError(null);
+    if (!selectedClient) return;
+    setSaving(true);
+    try {
+      const res = await updateTenantAction(selectedClient.id, {
+        name: formData.name,
+        slug: formData.slug,
+        city: formData.city,
+        state: formData.state,
+        plan_key: formData.plan_key,
+      });
+      if (!res.success) {
+        setActionError(res.error);
+        return;
+      }
+      setIsEditModalOpen(false);
+      setSelectedClient(null);
+      await loadClients();
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <MasterShell
       title="Gestão de Clientes & Contratantes"
@@ -373,6 +219,7 @@ export default function ClientsManagementPage() {
           size="sm"
           onClick={() => {
             resetForm();
+            setActionError(null);
             setIsCreateModalOpen(true);
           }}
           className="text-xs"
@@ -383,9 +230,18 @@ export default function ClientsManagementPage() {
       }
     >
       <NoticeBanner variant="institutional">
-        <strong>Ambiente de Demonstração:</strong> Todas as alterações de clientes, cadastros e suspensões
-        ocorrem no estado em memória para fins de validação técnica do Control Plane.
+        <strong>Registro Oficial do Control Plane:</strong> Cadastros, planos e suspensões alteram diretamente
+        o estado em <code>platform_tenants</code>, criam a organização operacional vinculada e gravam trilha em <code>platform_audit_events</code>.
       </NoticeBanner>
+
+      {actionError && (
+        <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-red-700 flex items-center justify-between">
+          <span>{actionError}</span>
+          <button type="button" onClick={() => setActionError(null)} className="underline font-semibold cursor-pointer">
+            Fechar
+          </button>
+        </div>
+      )}
 
       {/* Filter and Search Bar */}
       <Card>
@@ -428,115 +284,138 @@ export default function ClientsManagementPage() {
       </Card>
 
       {/* Table of Tenants */}
-      <Card>
-        <CardHeader className="flex-row items-center justify-between pb-3">
-          <div>
-            <CardTitle>Inquilinos Registrados</CardTitle>
-            <p className="text-xs text-muted mt-0.5">
-              Exibindo {filteredClients.length} de {clients.length} clientes na plataforma
-            </p>
-          </div>
-          <Badge variant="blue">DEMONSTRAÇÃO</Badge>
-        </CardHeader>
-        <CardContent className="p-0">
-          <Table>
-            <Thead>
-              <Tr>
-                <Th>Inquilino / Razão Social</Th>
-                <Th>Tipo</Th>
-                <Th>Plano</Th>
-                <Th>Localidade</Th>
-                <Th>Contatos</Th>
-                <Th>Status</Th>
-                <Th className="text-right">Ações</Th>
-              </Tr>
-            </Thead>
-            <Tbody>
-              {filteredClients.map((client) => (
-                <Tr key={client.id} className="hover:bg-paper/40 transition-colors">
-                  <Td>
-                    <div className="font-semibold text-ink text-xs">{client.name}</div>
-                    <div className="text-[10px] text-muted font-mono">{client.slug} · CNPJ: {client.cnpj || "N/D"}</div>
-                  </Td>
-                  <Td>
-                    <Badge variant={client.customer_type === "municipal_chamber" ? "blue" : "neutral"}>
-                      {client.customer_type === "municipal_chamber" ? "Câmara Municipal" : "Gabinete Individual"}
-                    </Badge>
-                  </Td>
-                  <Td>
-                    <span className="font-semibold text-xs text-ink uppercase tracking-wide">
-                      {client.plan_key === "chamber" ? "Enterprise 360°" : client.plan_key === "pro" ? "Profissional" : "Essencial"}
-                    </span>
-                  </Td>
-                  <Td className="text-xs text-muted">
-                    {client.city} / {client.state}
-                  </Td>
-                  <Td>
-                    <button
-                      type="button"
-                      onClick={() => setViewContactsClient(client)}
-                      className="text-xs text-green hover:underline font-medium flex items-center gap-1"
-                    >
-                      <Users className="h-3.5 w-3.5" />
-                      {client.contacts?.length || 0} contato(s)
-                    </button>
-                  </Td>
-                  <Td>
-                    {client.status === "active" ? (
-                      <Badge variant="green" dot>
-                        Ativo
-                      </Badge>
-                    ) : client.status === "suspended" ? (
-                      <Badge variant="red" dot>
-                        Suspenso
-                      </Badge>
-                    ) : (
-                      <Badge variant="amber" dot>
-                        Pendente
-                      </Badge>
-                    )}
-                  </Td>
-                  <Td className="text-right">
-                    <div className="flex items-center justify-end gap-1.5">
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => handleOpenEdit(client)}
-                        title="Editar Dados Cadastrais"
-                        className="h-8 w-8 p-0"
-                      >
-                        <Edit2 className="h-3.5 w-3.5 text-muted hover:text-ink" />
-                      </Button>
-
-                      <Button
-                        variant={client.status === "active" ? "ghost" : "secondary"}
-                        size="sm"
-                        onClick={() => handleToggleStatus(client)}
-                        title={client.status === "active" ? "Suspender Acesso" : "Reativar Cliente"}
-                        className={`h-8 px-2 text-xs ${
-                          client.status === "active"
-                            ? "text-red hover:bg-red/10"
-                            : "text-green"
-                        }`}
-                      >
-                        <Power className="h-3.5 w-3.5 mr-1" />
-                        {client.status === "active" ? "Suspender" : "Ativar"}
-                      </Button>
-                    </div>
-                  </Td>
-                </Tr>
-              ))}
-              {filteredClients.length === 0 && (
+      {loading ? (
+        <Card>
+          <CardContent className="p-4">
+            <SkeletonLoader variant="table-row" count={5} />
+          </CardContent>
+        </Card>
+      ) : loadError ? (
+        <ErrorState
+          title="Erro ao carregar inquilinos"
+          message={loadError}
+          retryLabel="Tentar novamente"
+          onRetry={loadClients}
+        />
+      ) : (
+        <Card>
+          <CardHeader className="flex-row items-center justify-between pb-3">
+            <div>
+              <CardTitle>Inquilinos Registrados</CardTitle>
+              <p className="text-xs text-muted mt-0.5">
+                Exibindo {filteredClients.length} de {clients.length} clientes na plataforma
+              </p>
+            </div>
+            <Badge variant="green" dot>Control Plane Ativo</Badge>
+          </CardHeader>
+          <CardContent className="p-0">
+            <Table>
+              <Thead>
                 <Tr>
-                  <Td colSpan={7} className="text-center py-8 text-muted text-xs">
-                    Nenhum cliente localizado para os filtros informados.
-                  </Td>
+                  <Th>Inquilino / Razão Social</Th>
+                  <Th>Tipo</Th>
+                  <Th>Plano</Th>
+                  <Th>Localidade</Th>
+                  <Th>Contatos</Th>
+                  <Th>Status</Th>
+                  <Th className="text-right">Ações</Th>
                 </Tr>
-              )}
-            </Tbody>
-          </Table>
-        </CardContent>
-      </Card>
+              </Thead>
+              <Tbody>
+                {filteredClients.map((client) => (
+                  <Tr key={client.id} className="hover:bg-paper/40 transition-colors">
+                    <Td>
+                      <div className="font-semibold text-ink text-xs">{client.name}</div>
+                      <div className="text-[10px] text-muted font-mono">
+                        {client.slug} {client.cnpj ? `· CNPJ: ${client.cnpj}` : ""}
+                      </div>
+                    </Td>
+                    <Td>
+                      <Badge variant={client.customer_type === "municipal_chamber" ? "blue" : "neutral"}>
+                        {client.customer_type === "municipal_chamber" ? "Câmara Municipal" : "Gabinete Individual"}
+                      </Badge>
+                    </Td>
+                    <Td>
+                      <span className="font-semibold text-xs text-ink uppercase tracking-wide">
+                        {client.plan_key === "chamber"
+                          ? "Enterprise 360°"
+                          : client.plan_key === "premium"
+                            ? "Premium 360°"
+                            : client.plan_key === "pro"
+                              ? "Profissional"
+                              : "Essencial"}
+                      </span>
+                    </Td>
+                    <Td className="text-xs text-muted">
+                      {client.city ? `${client.city} / ${client.state || ""}` : "Não informada"}
+                    </Td>
+                    <Td>
+                      <button
+                        type="button"
+                        onClick={() => setViewContactsClient(client)}
+                        className="text-xs text-green hover:underline font-medium flex items-center gap-1"
+                      >
+                        <Users className="h-3.5 w-3.5" />
+                        {client.contacts?.length || 0} contato(s)
+                      </button>
+                    </Td>
+                    <Td>
+                      {client.status === "active" ? (
+                        <Badge variant="green" dot>
+                          Ativo
+                        </Badge>
+                      ) : client.status === "suspended" ? (
+                        <Badge variant="red" dot>
+                          Suspenso
+                        </Badge>
+                      ) : (
+                        <Badge variant="amber" dot>
+                          Pendente
+                        </Badge>
+                      )}
+                    </Td>
+                    <Td className="text-right">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleOpenEdit(client)}
+                          title="Editar Dados Cadastrais"
+                          className="h-8 w-8 p-0"
+                        >
+                          <Edit2 className="h-3.5 w-3.5 text-muted hover:text-ink" />
+                        </Button>
+
+                        <Button
+                          variant={client.status === "active" ? "ghost" : "secondary"}
+                          size="sm"
+                          onClick={() => handleToggleStatus(client)}
+                          title={client.status === "active" ? "Suspender Acesso" : "Reativar Cliente"}
+                          className={`h-8 px-2 text-xs ${
+                            client.status === "active"
+                              ? "text-red hover:bg-red/10"
+                              : "text-green"
+                          }`}
+                        >
+                          <Power className="h-3.5 w-3.5 mr-1" />
+                          {client.status === "active" ? "Suspender" : "Ativar"}
+                        </Button>
+                      </div>
+                    </Td>
+                  </Tr>
+                ))}
+                {filteredClients.length === 0 && (
+                  <Tr>
+                    <Td colSpan={7} className="text-center py-8 text-muted text-xs">
+                      Nenhum cliente localizado para os filtros informados.
+                    </Td>
+                  </Tr>
+                )}
+              </Tbody>
+            </Table>
+          </CardContent>
+        </Card>
+      )}
 
       {/* Modal: Create Client */}
       <Modal
@@ -634,11 +513,11 @@ export default function ClientsManagementPage() {
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-4 border-t border-line">
-            <Button variant="outline" size="sm" type="button" onClick={() => setIsCreateModalOpen(false)}>
+            <Button variant="outline" size="sm" type="button" onClick={() => setIsCreateModalOpen(false)} disabled={saving}>
               Cancelar
             </Button>
-            <Button variant="primary" size="sm" type="submit">
-              Cadastrar Inquilino
+            <Button variant="primary" size="sm" type="submit" disabled={saving}>
+              {saving ? "Cadastrando..." : "Cadastrar Inquilino"}
             </Button>
           </div>
         </form>
@@ -687,11 +566,11 @@ export default function ClientsManagementPage() {
             />
           </div>
           <div className="flex items-center justify-end gap-2 pt-4 border-t border-line">
-            <Button variant="outline" size="sm" type="button" onClick={() => setIsEditModalOpen(false)}>
+            <Button variant="outline" size="sm" type="button" onClick={() => setIsEditModalOpen(false)} disabled={saving}>
               Cancelar
             </Button>
-            <Button variant="primary" size="sm" type="submit">
-              Salvar Alterações
+            <Button variant="primary" size="sm" type="submit" disabled={saving}>
+              {saving ? "Salvando..." : "Salvar Alterações"}
             </Button>
           </div>
         </form>

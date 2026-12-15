@@ -127,4 +127,199 @@ assert.equal(
   "SEC-010 regression: tenant isolation or ADMIN_ROLES check missing in /api/lgpd/citizen-rights"
 );
 
-console.log("✔ Security regression checks passed (SEC-001..SEC-010)");
+// SEC-011: No hardcoded Supabase fallback credentials or WhatsApp tokens in app code
+for (const srcPath of [
+  "apps/client/src/lib/whatsapp/client.ts",
+  "apps/client/src/lib/supabase/middleware.ts",
+  "apps/master/src/lib/supabase/middleware.ts",
+]) {
+  const src = read(srcPath);
+  assert.equal(
+    src.includes("gab360_global_tok3n_2026_prod") ||
+      src.includes("sb_publishable_ftto26963Xzb") ||
+      src.includes("efughosfkbirbjaqwyya.supabase.co"),
+    false,
+    `SEC-011 regression: hardcoded fallback credential found in ${srcPath}`
+  );
+}
+
+// SEC-012: Master Control Plane must query active platform_admins via auth_user_id + status (not user_id/is_active)
+const masterAdminHelper = read("apps/master/src/lib/auth/master-admin.ts");
+assert.equal(
+  masterAdminHelper.includes('.eq("auth_user_id"') &&
+    masterAdminHelper.includes('.eq("status", "active")'),
+  true,
+  "SEC-012 regression: master-admin helper must query auth_user_id and status='active'"
+);
+for (const masterFile of [
+  "apps/master/src/middleware.ts",
+  "apps/master/src/lib/actions/connections.ts",
+  "apps/master/src/app/api/command-center/health/route.ts",
+  "apps/master/src/lib/actions/profile.ts",
+]) {
+  const src = read(masterFile);
+  assert.equal(
+    src.includes("findActiveMasterAdmin") || src.includes("getMasterCommandCenterMetrics"),
+    true,
+    `SEC-012 regression: ${masterFile} must enforce findActiveMasterAdmin check`
+  );
+  assert.equal(
+    src.includes('.eq("user_id"') || src.includes('.eq("is_active"'),
+    false,
+    `SEC-012 regression: broken platform_admins column filter found in ${masterFile}`
+  );
+}
+
+// SEC-013: HTML print export and public URLs must escape HTML and validate http(s) schemes
+const exportLib = read("apps/client/src/lib/legislative/export.ts");
+assert.equal(
+  exportLib.includes("escapeHtml") && exportLib.includes("safeHttpUrl"),
+  true,
+  "SEC-013 regression: escapeHtml/safeHttpUrl missing in legislative/export.ts"
+);
+for (const portalFile of [
+  "apps/client/src/components/public-portal-view.tsx",
+  "apps/client/src/components/public-legislative-catalog.tsx",
+  "apps/client/src/app/legislativo/page.tsx",
+]) {
+  assert.equal(
+    read(portalFile).includes("safeHttpUrl"),
+    true,
+    `SEC-013 regression: safeHttpUrl missing in ${portalFile}`
+  );
+}
+
+// SEC-014: Cabinet management server actions must validate org membership and role
+const cabinetMgmt = read("apps/client/src/lib/actions/cabinet-management.ts");
+assert.equal(
+  cabinetMgmt.includes("requireOrgMembership") && cabinetMgmt.includes("ADMIN_ROLES"),
+  true,
+  "SEC-014 regression: requireOrgMembership/ADMIN_ROLES missing in cabinet-management.ts"
+);
+
+// SEC-015: Demands server actions and RPC must use demand_events.note (never notes)
+const demandsAction = read("apps/client/src/lib/actions/demands.ts");
+assert.equal(
+  demandsAction.includes("notes:"),
+  false,
+  "SEC-015 regression: invalid demand_events.notes property in demands.ts"
+);
+const rpcFixSql = read("supabase/operational-plane/migrations/009_security_rls_and_rpc_fixes.sql");
+assert.equal(
+  rpcFixSql.includes("register_demand_transactional") &&
+    rpcFixSql.includes("signature_verification_codes_tenant_isolation"),
+  true,
+  "SEC-015 regression: 009_security_rls_and_rpc_fixes.sql missing expected RPC or RLS fix"
+);
+
+// SEC-016: Assinatura 360° request/sign/verify routes must enforce membership, version freezing, tamper guard and expiration checks
+assert.equal(
+  signatureRequest.includes("document_versions") &&
+    signatureRequest.includes("signing_mode") &&
+    signatureRequest.includes("signature_participants"),
+  true,
+  "SEC-016 regression: signature/request must freeze document_versions and persist participants"
+);
+const signatureSign = read("apps/client/src/app/api/signature/sign/route.ts");
+assert.equal(
+  signatureSign.includes('.from("memberships")') || signatureSign.includes(".from('memberships')"),
+  true,
+  "SEC-016 regression: membership check missing in /api/signature/sign"
+);
+assert.equal(
+  signatureSign.includes("checkRateLimitAsync") &&
+    signatureSign.includes("integrity_invalid") &&
+    signatureSign.includes("signature_verification_codes"),
+  true,
+  "SEC-016 regression: /api/signature/sign missing rate-limit, integrity guard or verification code issuance"
+);
+const signatureVerify = read("apps/client/src/app/api/signature/verify/route.ts");
+assert.equal(
+  signatureVerify.includes("revoked_at") &&
+    signatureVerify.includes("expires_at") &&
+    signatureVerify.includes("privacy_mode"),
+  true,
+  "SEC-016 regression: /api/signature/verify must enforce revoked_at, expires_at, and privacy_mode"
+);
+
+// SEC-017: Segregated whistleblower vault (/api/reports, /api/reports/[id]/access) & briefing enum fix
+const reportsRoute = read("apps/client/src/app/api/reports/route.ts");
+assert.equal(
+  reportsRoute.includes('.from("memberships")') &&
+    reportsRoute.includes("ADMIN_ROLES") &&
+    reportsRoute.includes('intakeMode === "identified"') &&
+    reportsRoute.includes("unlocked_payload"),
+  true,
+  "SEC-017 regression: /api/reports must enforce memberships, ADMIN_ROLES, and anonymous PII protection"
+);
+const reportsAccessRoute = read("apps/client/src/app/api/reports/[id]/access/route.ts");
+assert.equal(
+  reportsAccessRoute.includes("ADMIN_ROLES") &&
+    reportsAccessRoute.includes("report_access_grants") &&
+    reportsAccessRoute.includes("revoked_at") &&
+    reportsAccessRoute.includes('.from("reports")'),
+  true,
+  "SEC-017 regression: /api/reports/[id]/access must enforce ADMIN_ROLES, audit grants, RLS check, and revocation"
+);
+const iaBriefingRoute = read("apps/client/src/app/api/ia/briefing/route.ts");
+assert.equal(
+  iaBriefingRoute.includes('"pending"'),
+  false,
+  "SEC-017 regression: /api/ia/briefing must not query invalid demand status 'pending'"
+);
+assert.equal(
+  iaBriefingRoute.includes('"received"') && iaBriefingRoute.includes('"triage"'),
+  true,
+  "SEC-017 regression: /api/ia/briefing must query valid demand statuses"
+);
+
+// SEC-018: No mock fallback in /api/ia/caption, team/self-lockout guards & migration 010 RLS
+assert.equal(
+  iaCaption.includes("mock: true"),
+  false,
+  "SEC-018 regression: /api/ia/caption must fail explicitly instead of returning mock: true"
+);
+const iaMeeting = read("apps/client/src/app/api/ia/meeting/route.ts");
+assert.equal(
+  iaMeeting.includes("GEMINI_API_KEY") && iaMeeting.includes("status: 500"),
+  true,
+  "SEC-018 regression: /api/ia/meeting must require GEMINI_API_KEY explicitly"
+);
+const migration010 = read(
+  "supabase/operational-plane/migrations/010_memberships_team_and_legislative_grants.sql"
+);
+assert.equal(
+  migration010.includes("is_active_org_member") &&
+    migration010.includes("security definer") &&
+    migration010.includes("smart_recipients") &&
+    migration010.includes("document_protocols"),
+  true,
+  "SEC-018 regression: migration 010 must define SECURITY DEFINER is_active_org_member and legislative grants"
+);
+assert.equal(
+  cabinetMgmt.includes("inviteTeamMemberAction") &&
+    cabinetMgmt.includes("membershipId === auth.membershipId"),
+  true,
+  "SEC-018 regression: cabinet-management must enforce inviteTeamMemberAction & self-lockout guards"
+);
+
+// SEC-019: Master Control Plane must enforce AAL2 MFA, schema-aware queries, 2-person custody, self-lockout protection, and audit logging
+const masterCpHelper = read("apps/master/src/lib/supabase/control-plane.ts");
+assert.equal(
+  masterCpHelper.includes('aalData?.currentLevel !== "aal2"') &&
+    masterCpHelper.includes("cpQuery"),
+  true,
+  "SEC-019 regression: Master control-plane helper must enforce AAL2 MFA and schema-aware cpQuery"
+);
+
+const masterCpActions = read("apps/master/src/lib/actions/control-plane.ts");
+assert.equal(
+  masterCpActions.includes("requireVerifiedMasterContext") &&
+    masterCpActions.includes("reqRow.requested_by === admin.id") &&
+    masterCpActions.includes("adminId === admin.id") &&
+    masterCpActions.includes("logPlatformAuditEvent"),
+  true,
+  "SEC-019 regression: Master control-plane actions must enforce verified AAL2 context, 2-person custody, self-lockout protection, and audit logging"
+);
+
+console.log("✔ Security regression checks passed (SEC-001..SEC-019)");

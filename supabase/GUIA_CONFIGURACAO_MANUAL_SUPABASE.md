@@ -5,34 +5,33 @@
 
 ---
 
-### PASSO 1: Criar as Tabelas no Supabase (SQL Editor)
+### PASSO 1: Criar e Atualizar Tabelas no Supabase (SQL Editor)
 
-1. Acesse o console do seu projeto no Supabase:
-   👉 **`https://supabase.com/dashboard/project/efughosfkbirbjaqwyya/sql`**
-2. Clique no botão **"New query"** (Nova Consulta).
-3. Abra o arquivo local:
-   👉 `supabase/MIGRATION_UNIFICADA_OPERACIONAL.sql`
-   (ou copie todo o conteúdo dele).
-4. Cole o script completo no editor SQL do Supabase.
-5. Clique no botão verde **"Run"** (ou pressione `Ctrl + Enter`).
-6. **Resultado esperado:** O Supabase exibirá `Success. No rows returned`.
-   Isso criará automaticamente:
-   - Extensões `pgcrypto` e `citext`.
-   - Tabelas de fundação: `organizations`, `workspaces`, `departments`, `memberships`.
-   - Tabelas de negócio: `profiles`, `citizens`, `demands`, `demand_categories`, `demand_assignments`, `demand_events`, `demand_attachments`.
-   - Módulos complementares: `agenda_events`, `legislative_items`, `inspection_cases`, `popular_participation`, `tasks`, `task_assignments`, `reports`.
-   - Triggers de integridade e Políticas de Segurança Row Level Security (RLS) que blindam os dados entre gabinetes diferentes.
+1. Acesse o console do seu projeto no Supabase (`https://supabase.com/dashboard/project/efughosfkbirbjaqwyya/sql`).
+2. Clique em **"New query"** e execute sequencialmente todas as migrações oficiais de `supabase/operational-plane/migrations/` em ordem numérica:
+   - `001_operational_foundation.sql` (fundação multi-tenant, `organizations`, `workspaces`, `memberships`, `demands`, `reports`)
+   - `002_operational_modules.sql` (`profiles`, `citizens`, `agenda_events`, `legislative_items`, `inspection_cases`, `popular_participation`, `tasks`)
+   - `003_profiles_rls_hardening_and_demands_transaction.sql`
+   - `004_organization_profile_and_legislative_links.sql`
+   - `005_parliamentary_profiles.sql`
+   - `006_documents_workflow_and_versions.sql`
+   - `007_assinatura_360_and_innovations.sql` (`signature_*`, `smart_recipients`, `document_protocols`)
+   - `008_public_portal_and_profile_sync.sql`
+   - `009_security_rls_and_rpc_fixes.sql`
+   - `010_memberships_team_and_legislative_grants.sql`
+3. Caso utilize o módulo de WhatsApp, execute também na sequência:
+   - `supabase/migrations/20261125_whatsapp_integration.sql`
+   - `supabase/migrations/20261126_whatsapp_rls.sql`
+   - `supabase/migrations/20261126_whatsapp_rls_hardening.sql`
+4. **Resultado esperado:** O Supabase exibirá `Success. No rows returned` para cada script, com RLS e constraints alinhados às rotas de produção.
 
 ---
 
-### PASSO 2: Inserir a Carga Inicial de Teste (Seed Piloto)
+### PASSO 2: Carga Inicial Opcional de Desenvolvimento (Seeds)
 
-Para que o gabinete da Mariana Costa já inicie com estrutura pronta:
-1. No mesmo **SQL Editor** do Supabase, clique em **"New query"**.
-2. Abra o arquivo:
-   👉 `supabase/SEED_INICIAL_PILOTO.sql`
-3. Cole o conteúdo no editor e clique em **"Run"**.
-4. **Resultado esperado:** Inserção do Gabinete Mariana Costa, do Workspace principal, dos 4 departamentos (Chefia, Jurídico, Atendimento, Comunicação) e das 5 categorias padrão de demandas cidadãs com seus respectivos SLAs.
+Somente para ambientes de homologação/piloto:
+1. No **SQL Editor**, abra `supabase/seeds-dev-only/SEED_INICIAL_PILOTO.sql` (ou `supabase/SEED_VEREADOR_BILL_JANUARIA.sql` conforme o município).
+2. Execute o script desejado (consulte `supabase/seeds-dev-only/README.md`).
 
 ---
 
@@ -69,7 +68,7 @@ Para que o RLS reconheça o usuário autenticado como Parlamentar do Gabinete:
 1. Volte ao **SQL Editor** (`/sql`).
 2. Execute o seguinte comando, substituindo `'SEU_USER_UID_AQUI'` pelo UID copiado no Passo 4:
 
-\`\`\`sql
+```sql
 -- Vincula o usuário autenticado como Parlamentar Titular do Gabinete Mariana Costa
 insert into public.memberships (
   organization_id,
@@ -83,24 +82,24 @@ insert into public.memberships (
   'active'
 ) on conflict do nothing;
 
--- Cria o perfil público do usuário
+-- Cria o perfil do usuário (chave user_id + display_name conforme Migration 002/010)
 insert into public.profiles (
-  id,
-  full_name,
+  user_id,
+  display_name,
   institutional_role
 ) values (
   'SEU_USER_UID_AQUI', -- Cole o mesmo UID aqui
   'Mariana Costa',
   'Vereadora Titular'
-) on conflict (id) do nothing;
-\`\`\`
+) on conflict (user_id) do nothing;
+```
 3. Clique em **"Run"**.
 
 ---
 
 ### PASSO 6: (Opcional) Subir o Control Plane (Painel Master)
 
-Caso deseje que o Painel Master (`/master`) também persista clientes e planos na mesma instância:
-1. Abra `supabase/control-plane/migrations/001_control_plane_foundation.sql`.
-2. Cole no SQL Editor do Supabase e clique em **"Run"**.
+Caso deseje que o Painel Master (`/master`) também utilize o schema segregado na mesma instância:
+1. Execute `supabase/control-plane/migrations/001_control_plane_foundation.sql`.
+2. Execute `supabase/004_monoproject_hardened_schema_segregation.sql` para mover as tabelas de governança para o schema `control_plane`.
 3. Isso criará o catálogo de planos, módulos, monitoramento e provisionamento de novos gabinetes.

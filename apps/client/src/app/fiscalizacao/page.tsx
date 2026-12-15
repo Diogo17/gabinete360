@@ -1,12 +1,11 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { ClientShell } from "../../components/client-shell";
+import { useOrganization } from "../../lib/tenant/context";
+import { createClient } from "../../lib/supabase/client";
 import {
   Card,
-  CardHeader,
-  CardTitle,
-  CardContent,
   Badge,
   FilterChip,
   Button,
@@ -14,6 +13,9 @@ import {
   Input,
   Textarea,
   Select,
+  SkeletonLoader,
+  EmptyState,
+  ErrorState,
 } from "@gabinete360/ui";
 import {
   Search,
@@ -21,53 +23,213 @@ import {
   MapPin,
   Calendar,
   AlertTriangle,
-  FileCheck,
   Building,
 } from "lucide-react";
+import {
+  createInspectionCaseAction,
+  updateInspectionStatusAction,
+} from "../../lib/actions/cabinet-management";
 
-interface InspectionCase {
+type DbInspectionStatus =
+  | "draft"
+  | "planned"
+  | "in_progress"
+  | "report_pending"
+  | "referred"
+  | "concluded"
+  | "archived";
+
+type DbInspectionPriority = "low" | "normal" | "high" | "urgent";
+
+interface InspectionCaseRow {
   id: string;
-  code: string;
+  case_number: string;
   title: string;
-  entity: string;
-  neighborhood: string;
-  date: string;
-  status: "active" | "reporting" | "forwarded" | "resolved";
-  findings: string;
-  actions_taken: string;
+  target_entity: string;
+  location_text: string | null;
+  status: DbInspectionStatus;
+  priority: DbInspectionPriority;
+  findings: string | null;
+  action_taken: string | null;
+  opened_at: string;
+  created_at: string;
+}
+
+const STATUS_LABELS: Record<DbInspectionStatus, string> = {
+  draft: "Rascunho",
+  planned: "Planejada",
+  in_progress: "Em Averiguação",
+  report_pending: "Relatório Pendente",
+  referred: "Ofício Encaminhado",
+  concluded: "Concluída",
+  archived: "Arquivada",
+};
+
+const STATUS_BADGE: Record<DbInspectionStatus, "neutral" | "amber" | "blue" | "green"> = {
+  draft: "neutral",
+  planned: "neutral",
+  in_progress: "amber",
+  report_pending: "amber",
+  referred: "blue",
+  concluded: "green",
+  archived: "neutral",
+};
+
+function normalizeInspectionStatus(raw: unknown): DbInspectionStatus {
+  if (
+    raw === "draft" ||
+    raw === "planned" ||
+    raw === "in_progress" ||
+    raw === "report_pending" ||
+    raw === "referred" ||
+    raw === "concluded" ||
+    raw === "archived"
+  ) {
+    return raw;
+  }
+  return "in_progress";
+}
+
+function mapInspectionRow(row: Record<string, any>): InspectionCaseRow {
+  return {
+    id: String(row.id),
+    case_number: String(row.case_number || "FISC-S/N"),
+    title: String(row.title || ""),
+    target_entity: String(row.target_entity || "Órgão não informado"),
+    location_text: typeof row.location_text === "string" ? row.location_text : null,
+    status: normalizeInspectionStatus(row.status),
+    priority:
+      row.priority === "low" || row.priority === "high" || row.priority === "urgent"
+        ? row.priority
+        : "normal",
+    findings: typeof row.findings === "string" ? row.findings : null,
+    action_taken: typeof row.action_taken === "string" ? row.action_taken : null,
+    opened_at: String(row.opened_at || row.created_at || new Date().toISOString()),
+    created_at: String(row.created_at || new Date().toISOString()),
+  };
 }
 
 export default function FiscalizacaoPage() {
-  const [cases, setCases] = useState<InspectionCase[]>([]);
+  const { organization, isLoading: isOrgLoading } = useOrganization();
+  const [cases, setCases] = useState<InspectionCaseRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busyCaseId, setBusyCaseId] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<string>("all");
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
 
   // Form
   const [title, setTitle] = useState("");
   const [entity, setEntity] = useState("");
   const [neighborhood, setNeighborhood] = useState("");
+  const [priority, setPriority] = useState<DbInspectionPriority>("normal");
   const [findings, setFindings] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
 
-  const handleCreateCase = (e: React.FormEvent) => {
+  const loadCases = useCallback(async () => {
+    if (isOrgLoading) return;
+    if (!organization?.id) {
+      setCases([]);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setLoadError(null);
+    const supabase = createClient();
+    const { data, error } = await supabase
+      .from("inspection_cases")
+      .select("*")
+      .eq("organization_id", organization.id)
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      setLoadError(error.message || "Falha ao carregar ações fiscalizatórias.");
+      setLoading(false);
+      return;
+    }
+
+    setCases((data ?? []).map((row) => mapInspectionRow(row as Record<string, any>)));
+    setLoading(false);
+  }, [organization?.id, isOrgLoading]);
+
+  useEffect(() => {
+    void loadCases();
+  }, [loadCases]);
+
+  const filteredCases = cases.filter((c) => {
+    if (statusFilter === "all") return true;
+    return c.status === statusFilter;
+  });
+
+  const handleCreateCase = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title || !entity) return;
+    setFormError(null);
 
-    const newCase: InspectionCase = {
-      id: `fisc-${Date.now()}`,
-      code: `FISC-2026-00${cases.length + 1}`,
-      title,
-      entity,
-      neighborhood,
-      date: new Date().toLocaleDateString("pt-BR"),
-      status: "active",
-      findings,
-      actions_taken: "Vistoria inicial registrada pela assessoria técnica do gabinete.",
-    };
+    if (!organization?.id) {
+      setFormError("Mandato ativo não identificado.");
+      return;
+    }
 
-    setCases([newCase, ...cases]);
-    setIsNewModalOpen(false);
-    setTitle("");
-    setEntity("");
-    setFindings("");
+    setIsSaving(true);
+    try {
+      const res = await createInspectionCaseAction(organization.id, {
+        title,
+        target_entity: entity,
+        location_text: neighborhood,
+        priority,
+        findings,
+      });
+
+      if (!res.success || !res.data) {
+        setFormError(res.error || "Não foi possível registrar a fiscalização.");
+        return;
+      }
+
+      const persisted = mapInspectionRow(res.data as Record<string, any>);
+      setCases((prev) => [persisted, ...prev]);
+      setIsNewModalOpen(false);
+      setTitle("");
+      setEntity("");
+      setNeighborhood("");
+      setPriority("normal");
+      setFindings("");
+      setFormError(null);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleUpdateStatus = async (item: InspectionCaseRow, nextStatus: DbInspectionStatus) => {
+    if (!organization?.id) return;
+    setActionError(null);
+    setBusyCaseId(item.id);
+    try {
+      const actionNote =
+        nextStatus === "referred"
+          ? "Ofício ou requerimento formal encaminhado ao órgão competente."
+          : nextStatus === "concluded"
+            ? "Fiscalização concluída e encerrada com registro final."
+            : undefined;
+
+      const res = await updateInspectionStatusAction(
+        organization.id,
+        item.id,
+        nextStatus,
+        actionNote
+      );
+
+      if (!res.success || !res.data) {
+        setActionError(res.error || "Não foi possível atualizar a situação da vistoria.");
+        return;
+      }
+
+      const updated = mapInspectionRow(res.data as Record<string, any>);
+      setCases((prev) => prev.map((c) => (c.id === item.id ? updated : c)));
+    } finally {
+      setBusyCaseId(null);
+    }
   };
 
   return (
@@ -90,49 +252,119 @@ export default function FiscalizacaoPage() {
               <strong>Dever Constitucional de Fiscalização</strong> — Registro de visitas fiscalizatórias a obras, postos de saúde, escolas e contratos públicos.
             </span>
           </div>
-
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {cases.map((c) => (
-            <Card key={c.id} className="border-line p-4 space-y-3">
-              <div className="flex items-start justify-between">
-                <div>
-                  <div className="text-[11px] font-mono text-green font-bold">{c.code}</div>
-                  <div className="text-sm font-semibold text-ink">{c.title}</div>
-                </div>
-                <Badge variant={c.status === "forwarded" ? "blue" : "amber"}>
-                  {c.status === "forwarded" ? "Ofício Enviado" : "Em Averiguação"}
-                </Badge>
-              </div>
-
-              <div className="text-xs space-y-1.5 text-muted">
-                <div className="flex items-center gap-1.5">
-                  <Building className="h-3.5 w-3.5" /> <strong>Órgão/Alvo:</strong> {c.entity}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <MapPin className="h-3.5 w-3.5" /> <strong>Local:</strong> {c.neighborhood}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <Calendar className="h-3.5 w-3.5" /> <strong>Data da Vistoria:</strong> {c.date}
-                </div>
-              </div>
-
-              <div className="p-2.5 bg-paper rounded border border-line text-xs space-y-1">
-                <div className="font-semibold text-ink flex items-center gap-1">
-                  <AlertTriangle className="h-3.5 w-3.5 text-amber-600" /> Irregularidades Constatadas:
-                </div>
-                <p className="text-muted leading-relaxed">{c.findings}</p>
-              </div>
-
-              <div className="pt-2 border-t border-line text-xs flex items-center justify-between">
-                <span className="text-[11px] text-green font-medium">
-                  {c.actions_taken}
-                </span>
-              </div>
-            </Card>
-          ))}
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <FilterChip label={`Todos (${cases.length})`} active={statusFilter === "all"} onClick={() => setStatusFilter("all")} />
+          <FilterChip
+            label={`Em Averiguação (${cases.filter((c) => c.status === "in_progress").length})`}
+            active={statusFilter === "in_progress"}
+            onClick={() => setStatusFilter("in_progress")}
+          />
+          <FilterChip
+            label={`Ofício Encaminhado (${cases.filter((c) => c.status === "referred").length})`}
+            active={statusFilter === "referred"}
+            onClick={() => setStatusFilter("referred")}
+          />
+          <FilterChip
+            label={`Concluídas (${cases.filter((c) => c.status === "concluded").length})`}
+            active={statusFilter === "concluded"}
+            onClick={() => setStatusFilter("concluded")}
+          />
         </div>
+
+        {actionError && (
+          <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-red-700 flex items-center justify-between">
+            <span>{actionError}</span>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              className="font-semibold underline ml-2 cursor-pointer"
+            >
+              Fechar
+            </button>
+          </div>
+        )}
+
+        {loading ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <SkeletonLoader variant="card" />
+            <SkeletonLoader variant="card" />
+          </div>
+        ) : loadError ? (
+          <ErrorState
+            title="Erro ao carregar casos de fiscalização"
+            message={loadError}
+            retryLabel="Tentar novamente"
+            onRetry={loadCases}
+          />
+        ) : filteredCases.length === 0 ? (
+          <EmptyState
+            title="Nenhuma diligência registrada"
+            description="Registre vistorias em campo, acompanhamentos de contratos públicos ou encaminhamentos de ofícios."
+            actionLabel="Nova Fiscalização"
+            onAction={() => setIsNewModalOpen(true)}
+          />
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {filteredCases.map((c) => (
+              <Card key={c.id} className="border-line p-4 space-y-3">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-[11px] font-mono text-green font-bold">{c.case_number}</div>
+                    <div className="text-sm font-semibold text-ink">{c.title}</div>
+                  </div>
+                  <Badge variant={STATUS_BADGE[c.status]}>
+                    {STATUS_LABELS[c.status]}
+                  </Badge>
+                </div>
+
+                <div className="text-xs space-y-1.5 text-muted">
+                  <div className="flex items-center gap-1.5">
+                    <Building className="h-3.5 w-3.5" /> <strong>Órgão/Alvo:</strong> {c.target_entity}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <MapPin className="h-3.5 w-3.5" /> <strong>Local:</strong> {c.location_text || "Não informado"}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Calendar className="h-3.5 w-3.5" /> <strong>Data da Vistoria:</strong>{" "}
+                    {new Date(c.opened_at).toLocaleDateString("pt-BR")}
+                  </div>
+                </div>
+
+                {c.findings && (
+                  <div className="p-2.5 bg-paper rounded border border-line text-xs space-y-1">
+                    <div className="font-semibold text-ink flex items-center gap-1">
+                      <AlertTriangle className="h-3.5 w-3.5 text-amber-600" /> Constatações:
+                    </div>
+                    <p className="text-muted leading-relaxed">{c.findings}</p>
+                  </div>
+                )}
+
+                <div className="pt-2 border-t border-line text-xs flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] text-green font-medium">
+                    {c.action_taken || "Vistoria em acompanhamento"}
+                  </span>
+                  <select
+                    aria-label={`Atualizar status de ${c.case_number}`}
+                    value={c.status}
+                    disabled={busyCaseId === c.id}
+                    onChange={(e) => handleUpdateStatus(c, e.target.value as DbInspectionStatus)}
+                    className="text-[11px] border border-line rounded px-1.5 py-0.5 bg-paper text-ink"
+                  >
+                    <option value="draft">Rascunho</option>
+                    <option value="planned">Planejada</option>
+                    <option value="in_progress">Em Averiguação</option>
+                    <option value="report_pending">Relatório Pendente</option>
+                    <option value="referred">Ofício Encaminhado</option>
+                    <option value="concluded">Concluída</option>
+                    <option value="archived">Arquivada</option>
+                  </select>
+                </div>
+              </Card>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Modal Nova Fiscalização */}
@@ -151,7 +383,7 @@ export default function FiscalizacaoPage() {
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="font-semibold block mb-1">Órgão / Contratada Fiscalizada *</label>
               <Input
@@ -161,13 +393,27 @@ export default function FiscalizacaoPage() {
               />
             </div>
             <div>
-              <label className="font-semibold block mb-1">Bairro / Região *</label>
+              <label className="font-semibold block mb-1">Bairro / Região</label>
               <Input
                 value={neighborhood}
                 onChange={(e) => setNeighborhood(e.target.value)}
                 placeholder="Ex.: Centro ou Comunidade Rural"
               />
             </div>
+          </div>
+
+          <div>
+            <label className="font-semibold block mb-1">Prioridade</label>
+            <Select
+              value={priority}
+              onChange={(e) => setPriority(e.target.value as DbInspectionPriority)}
+              options={[
+                { value: "low", label: "Baixa" },
+                { value: "normal", label: "Normal" },
+                { value: "high", label: "Alta" },
+                { value: "urgent", label: "Urgente" },
+              ]}
+            />
           </div>
 
           <div>
@@ -180,12 +426,18 @@ export default function FiscalizacaoPage() {
             />
           </div>
 
+          {formError && (
+            <div className="p-2.5 rounded border border-red-200 bg-red-50 text-red-700 text-xs">
+              {formError}
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-3 border-t border-line">
-            <Button variant="ghost" type="button" onClick={() => setIsNewModalOpen(false)}>
+            <Button variant="ghost" type="button" onClick={() => setIsNewModalOpen(false)} disabled={isSaving}>
               Cancelar
             </Button>
-            <Button variant="primary" type="submit">
-              Registrar Ação
+            <Button variant="primary" type="submit" disabled={isSaving}>
+              {isSaving ? "Registrando..." : "Registrar Ação"}
             </Button>
           </div>
         </form>

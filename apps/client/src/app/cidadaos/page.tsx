@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { ClientShell } from "../../components/client-shell";
 import { useOrganization } from "../../lib/tenant/context";
 import { createClient } from "../../lib/supabase/client";
@@ -41,31 +41,53 @@ import {
   Building,
   Download,
   ShieldAlert,
+  Trash2,
 } from "lucide-react";
 import { type DemoCitizen } from "../../lib/types/domain";
 import { citizenSchema, validateForm } from "../../lib/validation/schemas";
+import { createCitizenAction, deleteCitizen } from "../../lib/actions/cabinet-management";
+
+function normalizeCitizenRow(
+  row: Record<string, any>,
+  demandsCount = 0
+): DemoCitizen {
+  const safeName = typeof row.name === "string" && row.name.trim() ? row.name : "Munícipe";
+  return {
+    id: String(row.id),
+    organization_id: String(row.organization_id || ""),
+    name: safeName,
+    display_name: safeName,
+    phone: typeof row.phone === "string" ? row.phone : "",
+    email: typeof row.email === "string" ? row.email : null,
+    preferred_channel: (row.preferred_channel || "whatsapp") as DemoCitizen["preferred_channel"],
+    neighborhood: typeof row.neighborhood === "string" ? row.neighborhood : "",
+    city: typeof row.city === "string" ? row.city : "",
+    state: typeof row.state === "string" ? row.state : "",
+    tags: Array.isArray(row.tags) ? row.tags : [],
+    notes: typeof row.notes === "string" ? row.notes : "",
+    status: (row.status || "active") as DemoCitizen["status"],
+    demands_count: demandsCount,
+    created_at: String(row.created_at || new Date().toISOString()),
+    updated_at: String(row.updated_at || new Date().toISOString()),
+  };
+}
 
 export default function CidadaosPage() {
-  const { organization } = useOrganization();
+  const { organization, role } = useOrganization();
+  const isLeader =
+    role === "parliamentarian" ||
+    role === "chief_of_staff" ||
+    role === "owner" ||
+    role === "admin";
   const [citizens, setCitizens] = useState<DemoCitizen[]>([]);
-
-  useEffect(() => {
-    if (!organization?.id) return;
-    const supabase = createClient();
-    supabase
-      .from("citizens")
-      .select("*")
-      .eq("organization_id", organization.id)
-      .order("created_at", { ascending: false })
-      .then(({ data }) => {
-        if (data) setCitizens(data as DemoCitizen[]);
-      });
-  }, [organization?.id]);
   const [search, setSearch] = useState("");
   const [tagFilter, setTagFilter] = useState("all");
-  const [uiState, setUiState] = useState<"normal" | "loading" | "empty" | "error">("normal");
+  const [uiState, setUiState] = useState<"normal" | "loading" | "empty" | "error">("loading");
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedCitizen, setSelectedCitizen] = useState<DemoCitizen | null>(null);
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [lgpdBusy, setLgpdBusy] = useState(false);
   const [lgpdFeedback, setLgpdFeedback] = useState<string | null>(null);
   const [anonymizeReason, setAnonymizeReason] = useState("");
@@ -81,29 +103,75 @@ export default function CidadaosPage() {
   const [notes, setNotes] = useState("");
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
 
+  const loadCitizens = useCallback(async () => {
+    if (!organization?.id) return;
+    setUiState("loading");
+    setLoadError(null);
+    const supabase = createClient();
+
+    const [citizensRes, demandsRes] = await Promise.all([
+      supabase
+        .from("citizens")
+        .select("*")
+        .eq("organization_id", organization.id)
+        .order("created_at", { ascending: false }),
+      supabase
+        .from("demands")
+        .select("citizen_id")
+        .eq("organization_id", organization.id)
+        .not("citizen_id", "is", null),
+    ]);
+
+    if (citizensRes.error) {
+      setLoadError(citizensRes.error.message || "Falha ao carregar munícipes.");
+      setUiState("error");
+      return;
+    }
+
+    const counts = new Map<string, number>();
+    for (const d of demandsRes.data ?? []) {
+      const cid = (d as { citizen_id?: string | null }).citizen_id;
+      if (cid) counts.set(cid, (counts.get(cid) ?? 0) + 1);
+    }
+
+    const normalized = (citizensRes.data ?? []).map((row) =>
+      normalizeCitizenRow(row as Record<string, any>, counts.get(String(row.id)) ?? 0)
+    );
+    setCitizens(normalized);
+    setUiState(normalized.length === 0 ? "empty" : "normal");
+  }, [organization?.id]);
+
+  useEffect(() => {
+    void loadCitizens();
+  }, [loadCitizens]);
+
   const filteredCitizens = citizens.filter((c) => {
+    const q = search.toLowerCase();
+    const tags = Array.isArray(c.tags) ? c.tags : [];
     const matchSearch =
-      c.name.toLowerCase().includes(search.toLowerCase()) ||
-      c.neighborhood.toLowerCase().includes(search.toLowerCase()) ||
-      c.phone.includes(search) ||
-      (c.email && c.email.toLowerCase().includes(search.toLowerCase()));
+      !q ||
+      (c.name || "").toLowerCase().includes(q) ||
+      (c.neighborhood || "").toLowerCase().includes(q) ||
+      (c.phone || "").includes(search) ||
+      Boolean(c.email && c.email.toLowerCase().includes(q));
 
     const matchTag =
       tagFilter === "all" ||
-      c.tags.some((t) => t.toLowerCase().includes(tagFilter.toLowerCase()));
+      tags.some((t) => String(t).toLowerCase().includes(tagFilter.toLowerCase()));
 
     return matchSearch && matchTag;
   });
 
-  const handleCreateCitizen = (e: React.FormEvent) => {
+  const handleCreateCitizen = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSubmitError(null);
     const result = validateForm(citizenSchema, {
       name,
       phone,
       email: email || null,
       neighborhood,
       preferred_channel: preferredChannel as any,
-      tags: [tagInput],
+      tags: tagInput ? [tagInput] : [],
       notes,
     });
 
@@ -112,32 +180,69 @@ export default function CidadaosPage() {
       return;
     }
 
-    const newCitizen: DemoCitizen = {
-      id: `cit-${Date.now()}`,
-      organization_id: organization?.id || "",
-      name,
-      display_name: name,
-      phone,
-      email: email || null,
-      preferred_channel: preferredChannel as any,
-      neighborhood,
-      city: organization?.municipality || "",
-      state: organization?.state || "",
-      tags: [tagInput],
-      notes,
-      status: "active",
-      demands_count: 0,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
+    if (!organization?.id) {
+      setSubmitError("Mandato ativo não identificado.");
+      return;
+    }
 
-    setCitizens([newCitizen, ...citizens]);
-    setIsNewModalOpen(false);
-    setName("");
-    setPhone("");
-    setEmail("");
-    setNotes("");
-    setFormErrors({});
+    setIsSaving(true);
+    try {
+      const res = await createCitizenAction(organization.id, {
+        name: result.data.name,
+        phone: result.data.phone,
+        email: result.data.email || null,
+        neighborhood: result.data.neighborhood,
+        preferred_channel: result.data.preferred_channel,
+        tags: result.data.tags,
+        notes: result.data.notes || null,
+        city: organization.municipality || null,
+        state: organization.state || null,
+      });
+
+      if (!res.success || !res.data) {
+        if ("errors" in res && res.errors) {
+          setFormErrors(res.errors as Record<string, string>);
+        }
+        setSubmitError(res.error || "Não foi possível salvar o munícipe.");
+        return;
+      }
+
+      const persisted = normalizeCitizenRow(res.data as Record<string, any>, 0);
+      setCitizens((prev) => [persisted, ...prev]);
+      setSelectedCitizen(persisted);
+      setUiState("normal");
+      setIsNewModalOpen(false);
+      setName("");
+      setPhone("");
+      setEmail("");
+      setNeighborhood("");
+      setNotes("");
+      setFormErrors({});
+      setSubmitError(null);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleDeleteCitizen = async (citizen: DemoCitizen) => {
+    if (!organization?.id || !isPersistedUuid(citizen.id)) return;
+    setLgpdBusy(true);
+    setLgpdFeedback(null);
+    try {
+      const res = await deleteCitizen(organization.id, citizen.id);
+      if (!res.success) {
+        setLgpdFeedback(res.error || "Não foi possível remover o registro.");
+        return;
+      }
+      setCitizens((prev) => {
+        const next = prev.filter((c) => c.id !== citizen.id);
+        if (next.length === 0) setUiState("empty");
+        return next;
+      });
+      setSelectedCitizen(null);
+    } finally {
+      setLgpdBusy(false);
+    }
   };
 
   const isPersistedUuid = (id: string) =>
@@ -280,14 +385,14 @@ export default function CidadaosPage() {
           <div className="p-3 bg-white rounded-lg border border-line">
             <div className="text-[11px] text-muted font-medium">Lideranças Mapeadas</div>
             <div className="text-xl font-bold font-heading text-ink">
-              {citizens.filter((c) => c.tags.some((t) => t.includes("Liderança"))).length}
+              {citizens.filter((c) => (c.tags ?? []).some((t) => String(t).includes("Liderança"))).length}
             </div>
             <div className="text-[10px] text-amber-600 font-medium">Contatos prioritários</div>
           </div>
           <div className="p-3 bg-white rounded-lg border border-line">
             <div className="text-[11px] text-muted font-medium">Bairros Alcançados</div>
             <div className="text-xl font-bold font-heading text-ink">
-              {new Set(citizens.map((c) => c.neighborhood)).size}
+              {new Set(citizens.map((c) => c.neighborhood).filter(Boolean)).size}
             </div>
             <div className="text-[10px] text-muted">Presença territorial</div>
           </div>
@@ -339,9 +444,9 @@ export default function CidadaosPage() {
         {uiState === "error" && (
           <ErrorState
             title="Erro ao carregar lista de cidadãos"
-            message="Não foi possível sincronizar o CRM no momento."
+            message={loadError || "Não foi possível sincronizar o CRM no momento."}
             retryLabel="Tentar Novamente"
-            onRetry={() => setUiState("normal")}
+            onRetry={loadCitizens}
           />
         )}
 
@@ -368,7 +473,14 @@ export default function CidadaosPage() {
                       </Tr>
                     </Thead>
                     <Tbody>
-                      {filteredCitizens.map((citizen) => (
+                      {filteredCitizens.length === 0 ? (
+                        <Tr>
+                          <Td colSpan={6} className="text-center py-8 text-xs text-muted">
+                            Nenhum munícipe encontrado para os filtros aplicados.
+                          </Td>
+                        </Tr>
+                      ) : (
+                        filteredCitizens.map((citizen) => (
                         <Tr
                           key={citizen.id}
                           className={`cursor-pointer hover:bg-paper/50 ${
@@ -387,7 +499,7 @@ export default function CidadaosPage() {
                           </Td>
                           <Td>
                             <div className="text-xs text-ink font-mono flex items-center gap-1">
-                              <Phone className="h-3 w-3 text-muted" /> {citizen.phone}
+                              <Phone className="h-3 w-3 text-muted" /> {citizen.phone || "Não informado"}
                             </div>
                             {citizen.email && (
                               <div className="text-[11px] text-muted flex items-center gap-1">
@@ -397,16 +509,18 @@ export default function CidadaosPage() {
                           </Td>
                           <Td>
                             <div className="text-xs text-ink flex items-center gap-1">
-                              <MapPin className="h-3 w-3 text-muted" /> {citizen.neighborhood}
+                              <MapPin className="h-3 w-3 text-muted" /> {citizen.neighborhood || "Não informado"}
                             </div>
-                            <div className="text-[10px] text-muted">
-                              {citizen.city} / {citizen.state}
-                            </div>
+                            {(citizen.city || citizen.state) && (
+                              <div className="text-[10px] text-muted">
+                                {[citizen.city, citizen.state].filter(Boolean).join(" / ")}
+                              </div>
+                            )}
                           </Td>
                           <Td>
                             <div className="flex flex-wrap gap-1">
-                              {citizen.tags.map((t) => (
-                                <Badge key={t} variant={t.includes("Liderança") ? "amber" : "neutral"}>
+                              {(citizen.tags ?? []).map((t) => (
+                                <Badge key={t} variant={String(t).includes("Liderança") ? "amber" : "neutral"}>
                                   {t}
                                 </Badge>
                               ))}
@@ -430,7 +544,8 @@ export default function CidadaosPage() {
                             </Button>
                           </Td>
                         </Tr>
-                      ))}
+                      ))
+                      )}
                     </Tbody>
                   </Table>
                 </div>
@@ -448,7 +563,7 @@ export default function CidadaosPage() {
                         <CardTitle className="text-sm font-semibold text-ink">
                           {selectedCitizen.name}
                         </CardTitle>
-                        <div className="text-[11px] text-muted">{selectedCitizen.neighborhood}</div>
+                        <div className="text-[11px] text-muted">{selectedCitizen.neighborhood || "Bairro não informado"}</div>
                       </div>
                     </div>
                     <Button variant="ghost" size="sm" onClick={() => setSelectedCitizen(null)}>
@@ -459,18 +574,22 @@ export default function CidadaosPage() {
                     <div>
                       <div className="text-muted font-medium mb-1">Tags e Categorização:</div>
                       <div className="flex flex-wrap gap-1">
-                        {selectedCitizen.tags.map((t) => (
-                          <Badge key={t} variant="green">
-                            {t}
-                          </Badge>
-                        ))}
+                        {(selectedCitizen.tags ?? []).length === 0 ? (
+                          <span className="text-[11px] text-muted">Sem tags atribuídas</span>
+                        ) : (
+                          selectedCitizen.tags.map((t) => (
+                            <Badge key={t} variant="green">
+                              {t}
+                            </Badge>
+                          ))
+                        )}
                       </div>
                     </div>
 
                     <div className="p-2.5 bg-paper rounded border border-line space-y-2">
                       <div className="flex items-center justify-between">
                         <span className="text-muted">Telefone:</span>
-                        <span className="font-mono font-medium text-ink">{selectedCitizen.phone}</span>
+                        <span className="font-mono font-medium text-ink">{selectedCitizen.phone || "Não informado"}</span>
                       </div>
                       <div className="flex items-center justify-between">
                         <span className="text-muted">E-mail:</span>
@@ -529,6 +648,18 @@ export default function CidadaosPage() {
                         >
                           <ShieldAlert className="h-3.5 w-3.5 mr-1" /> Anonimizar
                         </Button>
+                        {isLeader && isPersistedUuid(selectedCitizen.id) && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={lgpdBusy}
+                            className="text-red-700 hover:bg-red-50"
+                            onClick={() => handleDeleteCitizen(selectedCitizen)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5 mr-1" /> Excluir
+                          </Button>
+                        )}
                       </div>
 
                       {showAnonymizeConfirm && (
@@ -665,12 +796,18 @@ export default function CidadaosPage() {
             />
           </div>
 
+          {submitError && (
+            <div className="p-2.5 rounded border border-red-200 bg-red-50 text-red-700 text-xs">
+              {submitError}
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-3 border-t border-line">
-            <Button variant="ghost" type="button" onClick={() => setIsNewModalOpen(false)}>
+            <Button variant="ghost" type="button" onClick={() => setIsNewModalOpen(false)} disabled={isSaving}>
               Cancelar
             </Button>
-            <Button variant="primary" type="submit">
-              Salvar Munícipe
+            <Button variant="primary" type="submit" disabled={isSaving}>
+              {isSaving ? "Salvando..." : "Salvar Munícipe"}
             </Button>
           </div>
         </form>

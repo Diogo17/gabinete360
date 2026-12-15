@@ -12,13 +12,12 @@ export async function updateSession(request: NextRequest) {
     request,
   });
 
-  const supabaseUrl =
-    process.env.NEXT_PUBLIC_SUPABASE_URL ||
-    "https://efughosfkbirbjaqwyya.supabase.co";
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const supabaseKey = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
 
-  const supabaseKey =
-    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
-    "sb_publishable_ftto26963Xzb_0loxD0p2w_9PPeleUz";
+  if (!supabaseUrl || !supabaseKey) {
+    return { supabaseResponse, user: null, supabase: null };
+  }
 
   const supabase = createServerClient(supabaseUrl, supabaseKey, {
     cookies: {

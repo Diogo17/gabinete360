@@ -15,14 +15,14 @@ CREATE TABLE IF NOT EXISTS public.whatsapp_nodes (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Seed do primeiro nó Fly.io Sprite
+-- Seed do primeiro nó Fly.io Sprite (configure URL e token reais em produção)
 INSERT INTO public.whatsapp_nodes (name, base_url, global_token, max_instances, status)
 VALUES (
   'gabinete-360-whatsapp-01',
-  'https://gabinete-360-whatsapp-b6xo7.sprites.app',
-  'gab360_global_tok3n_2026_prod',
+  'https://whatsapp-node.example.invalid',
+  'CONFIGURE_WHATSAPP_API_GLOBAL_TOKEN',
   150,
-  'active'
+  'offline'
 )
 ON CONFLICT (name) DO NOTHING;
 

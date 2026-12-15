@@ -10,6 +10,9 @@ import {
   CardContent,
   Badge,
   Button,
+  FilterChip,
+  Input,
+  Select,
   Textarea,
 } from "@gabinete360/ui";
 import {
@@ -20,11 +23,10 @@ import {
   CheckCircle,
   AlertTriangle,
   Loader2,
+  Share2,
+  ClipboardList,
 } from "lucide-react";
 
-/* ------------------------------------------------------------------ */
-/*  Tipos                                                              */
-/* ------------------------------------------------------------------ */
 interface TriageResult {
   category: string;
   urgency: string;
@@ -33,25 +35,71 @@ interface TriageResult {
   suggestedAction: string;
 }
 
-type AnalysisStatus = "idle" | "loading" | "success" | "error";
+interface CaptionResult {
+  instagram?: string;
+  whatsapp?: string;
+  twitter?: string;
+  raw?: string;
+}
 
-/* ------------------------------------------------------------------ */
-/*  Componente                                                         */
-/* ------------------------------------------------------------------ */
+type AnalysisStatus = "idle" | "loading" | "success" | "error";
+type IaTab = "triage" | "draft_legislative" | "caption" | "meeting";
+
 export default function IAPage() {
-  const { organization } = useOrganization();
+  const { organization, parliamentaryProfile } = useOrganization();
+  const [activeTab, setActiveTab] = useState<IaTab>("triage");
+
+  // Triagem state
   const [demandText, setDemandText] = useState("");
   const [status, setStatus] = useState<AnalysisStatus>("idle");
   const [analysisResult, setAnalysisResult] = useState<TriageResult | null>(null);
   const [errorMessage, setErrorMessage] = useState("");
-  const [copied, setCopied] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  /* ---- Executar Triagem ---- */
+  // Minuta Legislativa state
+  const [draftPrompt, setDraftPrompt] = useState("");
+  const [draftContext, setDraftContext] = useState("");
+  const [draftStatus, setDraftStatus] = useState<AnalysisStatus>("idle");
+  const [draftText, setDraftText] = useState("");
+  const [draftError, setDraftError] = useState("");
+
+  // Legendas & Redes state
+  const [captionTitle, setCaptionTitle] = useState("");
+  const [captionDetails, setCaptionDetails] = useState("");
+  const [captionCategory, setCaptionCategory] = useState("projeto_lei");
+  const [captionTone, setCaptionTone] = useState("popular");
+  const [captionStatus, setCaptionStatus] = useState<AnalysisStatus>("idle");
+  const [captionResult, setCaptionResult] = useState<CaptionResult | null>(null);
+  const [captionError, setCaptionError] = useState("");
+
+  // Ata de Reunião state
+  const [meetingTitle, setMeetingTitle] = useState("");
+  const [meetingNotes, setMeetingNotes] = useState("");
+  const [meetingStatus, setMeetingStatus] = useState<AnalysisStatus>("idle");
+  const [meetingMinutes, setMeetingMinutes] = useState("");
+  const [meetingError, setMeetingError] = useState("");
+
+  const copyText = useCallback(async (text: string, key: string) => {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const textArea = document.createElement("textarea");
+      textArea.value = text;
+      document.body.appendChild(textArea);
+      textArea.select();
+      document.execCommand("copy");
+      document.body.removeChild(textArea);
+    }
+    setCopiedKey(key);
+    setTimeout(() => setCopiedKey(null), 2500);
+  }, []);
+
   const handleAnalyze = useCallback(async () => {
     if (!demandText.trim()) return;
     setStatus("loading");
     setErrorMessage("");
-    setCopied(false);
+    setCopiedKey(null);
 
     try {
       const res = await fetch("/api/ia/assist", {
@@ -75,7 +123,6 @@ export default function IAPage() {
             suggestedAction: data.result.suggestedAction || "",
           });
         } else {
-          // Fallback: texto bruto
           setAnalysisResult({
             category: "Classificação Assistiva (Gemini)",
             urgency: "Analisado em tempo real",
@@ -97,25 +144,106 @@ export default function IAPage() {
     }
   }, [demandText, organization?.id]);
 
-  /* ---- Copiar para WhatsApp ---- */
-  const handleCopy = useCallback(async () => {
-    if (!analysisResult?.suggestedResponse) return;
+  const handleGenerateDraft = useCallback(async () => {
+    if (!draftPrompt.trim()) return;
+    setDraftStatus("loading");
+    setDraftError("");
     try {
-      await navigator.clipboard.writeText(analysisResult.suggestedResponse);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2500);
+      const res = await fetch("/api/ia/assist", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(organization?.id ? { organizationId: organization.id } : {}),
+          action: "draft_legislative",
+          content: draftPrompt,
+          context: draftContext || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setDraftError(data.error || "Falha ao gerar minuta legislativa.");
+        setDraftStatus("error");
+        return;
+      }
+      setDraftText(typeof data.result === "string" ? data.result : JSON.stringify(data.result, null, 2));
+      setDraftStatus("success");
     } catch {
-      // Fallback para navegadores que bloqueiam clipboard
-      const textArea = document.createElement("textarea");
-      textArea.value = analysisResult.suggestedResponse;
-      document.body.appendChild(textArea);
-      textArea.select();
-      document.execCommand("copy");
-      document.body.removeChild(textArea);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2500);
+      setDraftError("Erro de conexão ao gerar minuta legislativa.");
+      setDraftStatus("error");
     }
-  }, [analysisResult?.suggestedResponse]);
+  }, [draftPrompt, draftContext, organization?.id]);
+
+  const handleGenerateCaption = useCallback(async () => {
+    if (!captionTitle.trim() || !captionDetails.trim()) return;
+    setCaptionStatus("loading");
+    setCaptionError("");
+    try {
+      const res = await fetch("/api/ia/caption", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(organization?.id ? { organizationId: organization.id } : {}),
+          title: captionTitle,
+          details: captionDetails,
+          category: captionCategory,
+          tone: captionTone,
+          parliamentaryName:
+            parliamentaryProfile?.legislator_name || organization?.name || undefined,
+          municipality:
+            parliamentaryProfile?.municipality || organization?.municipality || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.data) {
+        setCaptionError(data.error || "Falha ao gerar legendas.");
+        setCaptionStatus("error");
+        return;
+      }
+      setCaptionResult(data.data as CaptionResult);
+      setCaptionStatus("success");
+    } catch {
+      setCaptionError("Erro de conexão com o gerador de legendas.");
+      setCaptionStatus("error");
+    }
+  }, [
+    captionTitle,
+    captionDetails,
+    captionCategory,
+    captionTone,
+    organization?.id,
+    organization?.name,
+    organization?.municipality,
+    parliamentaryProfile?.legislator_name,
+    parliamentaryProfile?.municipality,
+  ]);
+
+  const handleGenerateMeeting = useCallback(async () => {
+    if (!meetingTitle.trim() || meetingNotes.trim().length < 10) return;
+    setMeetingStatus("loading");
+    setMeetingError("");
+    try {
+      const res = await fetch("/api/ia/meeting", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(organization?.id ? { organizationId: organization.id } : {}),
+          title: meetingTitle,
+          notes: meetingNotes,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setMeetingError(data.error || "Falha ao gerar ata preliminar.");
+        setMeetingStatus("error");
+        return;
+      }
+      setMeetingMinutes(String(data.draftMinutes || ""));
+      setMeetingStatus("success");
+    } catch {
+      setMeetingError("Erro de conexão ao gerar ata de reunião.");
+      setMeetingStatus("error");
+    }
+  }, [meetingTitle, meetingNotes, organization?.id]);
 
   const getUrgencyClass = (urgency: string) => {
     const normalized = urgency.toLowerCase();
@@ -131,7 +259,6 @@ export default function IAPage() {
     return "text-ink";
   };
 
-  /* ---- Badge dinâmico ---- */
   const statusBadge = () => {
     switch (status) {
       case "idle":
@@ -163,7 +290,7 @@ export default function IAPage() {
             <Sparkles className="h-4 w-4 mt-0.5 shrink-0" />
             <div>
               <strong>IA Assistiva Parlamentar (by DM IA Studio)</strong> — Auxílio na triagem de mensagens,
-              resumos de demandas comunitárias e sugestão de minutas oficiais.
+              minutas oficiais, comunicação multicanal e atas de reunião.
               <span className="block text-[11px] text-green-900 mt-0.5 font-medium">
                 * Diretriz de Segurança: A IA não toma decisões finais, não arquiva demandas nem envia mensagens sem supervisão da equipe.
               </span>
@@ -172,148 +299,403 @@ export default function IAPage() {
           <Badge variant="green">Assistente Ativo</Badge>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Caixa de Entrada de Texto para Análise */}
-          <Card>
-            <CardHeader className="py-3 px-4 border-b border-line flex flex-row items-center justify-between">
-              <CardTitle className="text-sm font-semibold flex items-center gap-2">
-                <FileText className="h-4 w-4 text-green" /> Triagem de Mensagem ou Demanda
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="p-4 space-y-4 text-xs">
-              <div>
-                <label className="font-semibold block mb-1">
-                  Cole aqui o relato do munícipe ou mensagem recebida:
-                </label>
-                <Textarea
-                  value={demandText}
-                  onChange={(e) => setDemandText(e.target.value)}
-                  rows={5}
-                  placeholder="Cole mensagem de WhatsApp, e-mail ou atendimento de balcão..."
-                />
-              </div>
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <FilterChip
+            label="Triagem de Demanda"
+            active={activeTab === "triage"}
+            onClick={() => setActiveTab("triage")}
+          />
+          <FilterChip
+            label="Minuta Legislativa"
+            active={activeTab === "draft_legislative"}
+            onClick={() => setActiveTab("draft_legislative")}
+          />
+          <FilterChip
+            label="Legendas & Redes"
+            active={activeTab === "caption"}
+            onClick={() => setActiveTab("caption")}
+          />
+          <FilterChip
+            label="Ata de Reunião"
+            active={activeTab === "meeting"}
+            onClick={() => setActiveTab("meeting")}
+          />
+        </div>
 
-              <Button
-                variant="primary"
-                className="w-full"
-                onClick={handleAnalyze}
-                disabled={status === "loading" || !demandText.trim()}
-              >
-                {status === "loading" ? (
+        {activeTab === "triage" && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <Card>
+              <CardHeader className="py-3 px-4 border-b border-line flex flex-row items-center justify-between">
+                <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                  <FileText className="h-4 w-4 text-green" /> Triagem de Mensagem ou Demanda
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="p-4 space-y-4 text-xs">
+                <div>
+                  <label className="font-semibold block mb-1">
+                    Cole aqui o relato do munícipe ou mensagem recebida:
+                  </label>
+                  <Textarea
+                    value={demandText}
+                    onChange={(e) => setDemandText(e.target.value)}
+                    rows={5}
+                    placeholder="Cole mensagem de WhatsApp, e-mail ou atendimento de balcão..."
+                  />
+                </div>
+
+                <Button
+                  variant="primary"
+                  className="w-full"
+                  onClick={handleAnalyze}
+                  disabled={status === "loading" || !demandText.trim()}
+                >
+                  {status === "loading" ? (
+                    <>
+                      <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />
+                      Processando com IA...
+                    </>
+                  ) : (
+                    <>
+                      <Sparkles className="h-4 w-4 mr-1.5" />
+                      Executar Análise e Triagem Inteligente
+                    </>
+                  )}
+                </Button>
+              </CardContent>
+            </Card>
+
+            <Card className="border-green/30 bg-white">
+              <CardHeader className="py-3 px-4 border-b border-line bg-mint/20 flex flex-row items-center justify-between">
+                <CardTitle className="text-sm font-semibold flex items-center gap-2 text-green">
+                  <Bot className="h-4 w-4" /> Diagnóstico da IA
+                </CardTitle>
+                {statusBadge()}
+              </CardHeader>
+              <CardContent className="p-4 space-y-3.5 text-xs">
+                {status === "idle" && (
+                  <div className="flex flex-col items-center justify-center py-8 text-muted text-center space-y-2">
+                    <Bot className="h-8 w-8 opacity-40" />
+                    <p className="text-sm">Aguardando análise</p>
+                    <p className="text-[11px]">Cole uma mensagem à esquerda e clique em &quot;Executar Análise&quot;</p>
+                  </div>
+                )}
+
+                {status === "loading" && (
+                  <div className="flex flex-col items-center justify-center py-8 text-muted text-center space-y-2">
+                    <Loader2 className="h-8 w-8 animate-spin opacity-60" />
+                    <p className="text-sm">Analisando com Inteligência Artificial...</p>
+                    <p className="text-[11px]">Classificando categoria, criticidade e gerando minuta de resposta</p>
+                  </div>
+                )}
+
+                {status === "error" && (
+                  <div className="flex flex-col items-center justify-center py-6 text-center space-y-2">
+                    <AlertTriangle className="h-8 w-8 text-red-500 opacity-70" />
+                    <p className="text-sm font-semibold text-red-700">Erro na análise</p>
+                    <p className="text-[11px] text-muted max-w-xs">{errorMessage}</p>
+                    <Button variant="secondary" size="sm" className="mt-2 text-[11px]" onClick={handleAnalyze}>
+                      Tentar novamente
+                    </Button>
+                  </div>
+                )}
+
+                {status === "success" && analysisResult && (
                   <>
-                    <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />
-                    Processando com IA...
-                  </>
-                ) : (
-                  <>
-                    <Sparkles className="h-4 w-4 mr-1.5" />
-                    Executar Análise e Triagem Inteligente
+                    <div className="p-2.5 bg-paper rounded border border-line space-y-1">
+                      <div className="text-[11px] text-muted font-medium">Categoria Sugerida:</div>
+                      <div className="font-semibold text-ink">{analysisResult.category}</div>
+                    </div>
+
+                    <div className="p-2.5 bg-paper rounded border border-line space-y-1">
+                      <div className="text-[11px] text-muted font-medium">Grau de Criticidade:</div>
+                      <div className={`font-semibold ${getUrgencyClass(analysisResult.urgency)}`}>
+                        {analysisResult.urgency}
+                      </div>
+                    </div>
+
+                    <div className="p-2.5 bg-paper rounded border border-line space-y-1">
+                      <div className="text-[11px] text-muted font-medium">Resumo Executivo para a Equipe:</div>
+                      <div className="text-ink leading-relaxed">{analysisResult.summary}</div>
+                    </div>
+
+                    {analysisResult.suggestedAction && (
+                      <div className="p-2.5 bg-amber-50 rounded border border-amber-200 space-y-1">
+                        <div className="text-[11px] text-amber-800 font-semibold">Ação Recomendada:</div>
+                        <div className="text-ink leading-relaxed">{analysisResult.suggestedAction}</div>
+                      </div>
+                    )}
+
+                    {analysisResult.suggestedResponse && (
+                      <div className="p-2.5 bg-mint/30 rounded border border-green/20 space-y-1">
+                        <div className="text-[11px] text-green font-semibold flex items-center justify-between">
+                          <span>Minuta de Resposta ao Munícipe:</span>
+                          <span className="text-[10px] text-muted font-normal">Supervisão humana necessária</span>
+                        </div>
+                        <p className="text-ink leading-relaxed italic text-[11px]">
+                          &quot;{analysisResult.suggestedResponse}&quot;
+                        </p>
+                        <div className="pt-2 flex justify-end">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            className="text-[11px]"
+                            onClick={() => copyText(analysisResult.suggestedResponse, "triage")}
+                          >
+                            {copiedKey === "triage" ? (
+                              <>
+                                <CheckCircle className="h-3 w-3 mr-1 text-green" /> Copiado!
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3 mr-1" /> Copiar para WhatsApp
+                              </>
+                            )}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
                   </>
                 )}
-              </Button>
-            </CardContent>
-          </Card>
+              </CardContent>
+            </Card>
+          </div>
+        )}
 
-          {/* Resultado da Análise da IA */}
-          <Card className="border-green/30 bg-white">
-            <CardHeader className="py-3 px-4 border-b border-line bg-mint/20 flex flex-row items-center justify-between">
-              <CardTitle className="text-sm font-semibold flex items-center gap-2 text-green">
-                <Bot className="h-4 w-4" /> Diagnóstico da IA
-              </CardTitle>
-              {statusBadge()}
-            </CardHeader>
-            <CardContent className="p-4 space-y-3.5 text-xs">
-              {/* Estado Idle */}
-              {status === "idle" && (
-                <div className="flex flex-col items-center justify-center py-8 text-muted text-center space-y-2">
-                  <Bot className="h-8 w-8 opacity-40" />
-                  <p className="text-sm">Aguardando análise</p>
-                  <p className="text-[11px]">Cole uma mensagem à esquerda e clique em &quot;Executar Análise&quot;</p>
+        {activeTab === "draft_legislative" && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <Card>
+              <CardHeader className="py-3 px-4 border-b border-line">
+                <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                  <FileText className="h-4 w-4 text-green" /> Gerador Assistivo de Indicação / Ofício
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="p-4 space-y-4 text-xs">
+                <div>
+                  <label className="font-semibold block mb-1">Objeto / Providência Solicitada *</label>
+                  <Textarea
+                    value={draftPrompt}
+                    onChange={(e) => setDraftPrompt(e.target.value)}
+                    rows={4}
+                    placeholder="Ex.: Solicitar ao Executivo a instalação de iluminação LED e redutores de velocidade na Rua..."
+                  />
                 </div>
-              )}
-
-              {/* Estado Loading */}
-              {status === "loading" && (
-                <div className="flex flex-col items-center justify-center py-8 text-muted text-center space-y-2">
-                  <Loader2 className="h-8 w-8 animate-spin opacity-60" />
-                  <p className="text-sm">Analisando com Inteligência Artificial...</p>
-                  <p className="text-[11px]">Classificando categoria, criticidade e gerando minuta de resposta</p>
+                <div>
+                  <label className="font-semibold block mb-1">Contexto Local / Justificativa Adicional</label>
+                  <Textarea
+                    value={draftContext}
+                    onChange={(e) => setDraftContext(e.target.value)}
+                    rows={3}
+                    placeholder="Bairro, demandas vinculadas, histórico de solicitações ou órgão destinatário..."
+                  />
                 </div>
-              )}
+                <Button
+                  variant="primary"
+                  className="w-full"
+                  onClick={handleGenerateDraft}
+                  disabled={draftStatus === "loading" || !draftPrompt.trim()}
+                >
+                  {draftStatus === "loading" ? "Redigindo Minuta..." : "Gerar Minuta Formal"}
+                </Button>
+              </CardContent>
+            </Card>
 
-              {/* Estado Erro */}
-              {status === "error" && (
-                <div className="flex flex-col items-center justify-center py-6 text-center space-y-2">
-                  <AlertTriangle className="h-8 w-8 text-red-500 opacity-70" />
-                  <p className="text-sm font-semibold text-red-700">Erro na análise</p>
-                  <p className="text-[11px] text-muted max-w-xs">{errorMessage}</p>
-                  <Button variant="secondary" size="sm" className="mt-2 text-[11px]" onClick={handleAnalyze}>
-                    Tentar novamente
+            <Card>
+              <CardHeader className="py-3 px-4 border-b border-line flex-row items-center justify-between">
+                <CardTitle className="text-sm font-semibold text-green">Minuta Gerada para Revisão</CardTitle>
+                {draftStatus === "success" && draftText && (
+                  <Button variant="secondary" size="sm" onClick={() => copyText(draftText, "draft")}>
+                    {copiedKey === "draft" ? "Copiado!" : "Copiar Texto"}
                   </Button>
+                )}
+              </CardHeader>
+              <CardContent className="p-4 text-xs">
+                {draftStatus === "error" ? (
+                  <div className="p-3 rounded border border-red-200 bg-red-50 text-red-700">{draftError}</div>
+                ) : draftStatus === "loading" ? (
+                  <p className="text-muted py-6 text-center">Estruturando texto oficial com IA...</p>
+                ) : draftText ? (
+                  <pre className="whitespace-pre-wrap font-sans text-xs text-ink leading-relaxed">{draftText}</pre>
+                ) : (
+                  <p className="text-muted py-6 text-center">Preencha os parâmetros à esquerda para gerar a minuta preliminar.</p>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        )}
+
+        {activeTab === "caption" && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <Card>
+              <CardHeader className="py-3 px-4 border-b border-line">
+                <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                  <Share2 className="h-4 w-4 text-green" /> Legendas de Prestação de Contas
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="p-4 space-y-3 text-xs">
+                <div>
+                  <label className="font-semibold block mb-1">Título da Ação *</label>
+                  <Input
+                    value={captionTitle}
+                    onChange={(e) => setCaptionTitle(e.target.value)}
+                    placeholder="Ex.: Vistoria nas obras da UBS Central"
+                  />
                 </div>
-              )}
-
-              {/* Estado Sucesso */}
-              {status === "success" && analysisResult && (
-                <>
-                  <div className="p-2.5 bg-paper rounded border border-line space-y-1">
-                    <div className="text-[11px] text-muted font-medium">Categoria Sugerida:</div>
-                    <div className="font-semibold text-ink">{analysisResult.category}</div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-semibold block mb-1">Categoria</label>
+                    <Select
+                      value={captionCategory}
+                      onChange={(e) => setCaptionCategory(e.target.value)}
+                      options={[
+                        { value: "projeto_lei", label: "Projeto de Lei" },
+                        { value: "indicacao", label: "Indicação / Requerimento" },
+                        { value: "fiscalizacao", label: "Fiscalização" },
+                        { value: "agenda", label: "Agenda / Audiência" },
+                        { value: "comunidade", label: "Ação Comunitária" },
+                        { value: "conquista", label: "Conquista / Entrega" },
+                      ]}
+                    />
                   </div>
-
-                  <div className="p-2.5 bg-paper rounded border border-line space-y-1">
-                    <div className="text-[11px] text-muted font-medium">Grau de Criticidade:</div>
-                    <div className={`font-semibold ${getUrgencyClass(analysisResult.urgency)}`}>
-                      {analysisResult.urgency}
-                    </div>
+                  <div>
+                    <label className="font-semibold block mb-1">Tom de Comunicação</label>
+                    <Select
+                      value={captionTone}
+                      onChange={(e) => setCaptionTone(e.target.value)}
+                      options={[
+                        { value: "popular", label: "Popular / Acessível" },
+                        { value: "oficial", label: "Oficial / Institucional" },
+                        { value: "urgente", label: "Cobrança / Firme" },
+                        { value: "comemorativo", label: "Comemorativo" },
+                      ]}
+                    />
                   </div>
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">Detalhes da Entrega ou Ação *</label>
+                  <Textarea
+                    value={captionDetails}
+                    onChange={(e) => setCaptionDetails(e.target.value)}
+                    rows={4}
+                    placeholder="O que foi feito, bairro beneficiado e próximos encaminhamentos..."
+                  />
+                </div>
+                <Button
+                  variant="primary"
+                  className="w-full"
+                  onClick={handleGenerateCaption}
+                  disabled={captionStatus === "loading" || !captionTitle.trim() || !captionDetails.trim()}
+                >
+                  {captionStatus === "loading" ? "Gerando Legendas..." : "Gerar Versões Multicanal"}
+                </Button>
+              </CardContent>
+            </Card>
 
-                  <div className="p-2.5 bg-paper rounded border border-line space-y-1">
-                    <div className="text-[11px] text-muted font-medium">Resumo Executivo para a Equipe:</div>
-                    <div className="text-ink leading-relaxed">{analysisResult.summary}</div>
-                  </div>
+            <Card>
+              <CardHeader className="py-3 px-4 border-b border-line">
+                <CardTitle className="text-sm font-semibold text-green">Sugestões por Canal</CardTitle>
+              </CardHeader>
+              <CardContent className="p-4 space-y-3 text-xs">
+                {captionStatus === "error" ? (
+                  <div className="p-3 rounded border border-red-200 bg-red-50 text-red-700">{captionError}</div>
+                ) : captionStatus === "loading" ? (
+                  <p className="text-muted py-6 text-center">Redigindo versões para Instagram, WhatsApp e X...</p>
+                ) : captionResult ? (
+                  <>
+                    {(
+                      [
+                        { key: "instagram", label: "Instagram / Facebook", text: captionResult.instagram },
+                        { key: "whatsapp", label: "Lista de Transmissão (WhatsApp)", text: captionResult.whatsapp },
+                        { key: "twitter", label: "X / Chamada Curta", text: captionResult.twitter },
+                      ] as const
+                    )
+                      .filter((item) => Boolean(item.text))
+                      .map((item) => (
+                        <div key={item.key} className="p-3 rounded border border-line bg-paper space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="font-semibold text-ink">{item.label}</span>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => copyText(item.text || "", item.key)}
+                            >
+                              {copiedKey === item.key ? "Copiado!" : "Copiar"}
+                            </Button>
+                          </div>
+                          <p className="whitespace-pre-line text-muted leading-relaxed">{item.text}</p>
+                        </div>
+                      ))}
+                    {captionResult.raw && (
+                      <pre className="whitespace-pre-wrap text-ink">{captionResult.raw}</pre>
+                    )}
+                  </>
+                ) : (
+                  <p className="text-muted py-6 text-center">Informe título e detalhes da ação à esquerda para gerar legendas.</p>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        )}
 
-                  {analysisResult.suggestedAction && (
-                    <div className="p-2.5 bg-amber-50 rounded border border-amber-200 space-y-1">
-                      <div className="text-[11px] text-amber-800 font-semibold">Ação Recomendada:</div>
-                      <div className="text-ink leading-relaxed">{analysisResult.suggestedAction}</div>
-                    </div>
-                  )}
+        {activeTab === "meeting" && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <Card>
+              <CardHeader className="py-3 px-4 border-b border-line">
+                <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                  <ClipboardList className="h-4 w-4 text-green" /> Notas de Reunião / Audiência
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="p-4 space-y-3 text-xs">
+                <div>
+                  <label className="font-semibold block mb-1">Título da Reunião *</label>
+                  <Input
+                    value={meetingTitle}
+                    onChange={(e) => setMeetingTitle(e.target.value)}
+                    placeholder="Ex.: Reunião com lideranças do Bairro São Lucas"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold block mb-1">Anotações Brutas (mín. 10 caracteres) *</label>
+                  <Textarea
+                    value={meetingNotes}
+                    onChange={(e) => setMeetingNotes(e.target.value)}
+                    rows={6}
+                    placeholder="Tópicos discutidos, encaminhamentos combinados, responsáveis e prazos..."
+                  />
+                </div>
+                <Button
+                  variant="primary"
+                  className="w-full"
+                  onClick={handleGenerateMeeting}
+                  disabled={meetingStatus === "loading" || !meetingTitle.trim() || meetingNotes.trim().length < 10}
+                >
+                  {meetingStatus === "loading" ? "Gerando Ata..." : "Estruturar Ata Preliminar"}
+                </Button>
+              </CardContent>
+            </Card>
 
-                  {analysisResult.suggestedResponse && (
-                    <div className="p-2.5 bg-mint/30 rounded border border-green/20 space-y-1">
-                      <div className="text-[11px] text-green font-semibold flex items-center justify-between">
-                        <span>Minuta de Resposta ao Munícipe:</span>
-                        <span className="text-[10px] text-muted font-normal">Supervisão humana necessária</span>
-                      </div>
-                      <p className="text-ink leading-relaxed italic text-[11px]">
-                        &quot;{analysisResult.suggestedResponse}&quot;
-                      </p>
-                      <div className="pt-2 flex justify-end">
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          className="text-[11px]"
-                          onClick={handleCopy}
-                        >
-                          {copied ? (
-                            <>
-                              <CheckCircle className="h-3 w-3 mr-1 text-green" /> Copiado!
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3 w-3 mr-1" /> Copiar para WhatsApp
-                            </>
-                          )}
-                        </Button>
-                      </div>
-                    </div>
-                  )}
-                </>
-              )}
-            </CardContent>
-          </Card>
-        </div>
+            <Card>
+              <CardHeader className="py-3 px-4 border-b border-line flex-row items-center justify-between">
+                <CardTitle className="text-sm font-semibold text-green">Ata Estruturada (Revisão Humana)</CardTitle>
+                {meetingStatus === "success" && meetingMinutes && (
+                  <Button variant="secondary" size="sm" onClick={() => copyText(meetingMinutes, "meeting")}>
+                    {copiedKey === "meeting" ? "Copiado!" : "Copiar Ata"}
+                  </Button>
+                )}
+              </CardHeader>
+              <CardContent className="p-4 text-xs">
+                {meetingStatus === "error" ? (
+                  <div className="p-3 rounded border border-red-200 bg-red-50 text-red-700">{meetingError}</div>
+                ) : meetingStatus === "loading" ? (
+                  <p className="text-muted py-6 text-center">Organizando resumo, decisões e responsáveis...</p>
+                ) : meetingMinutes ? (
+                  <pre className="whitespace-pre-wrap font-sans text-xs text-ink leading-relaxed">{meetingMinutes}</pre>
+                ) : (
+                  <p className="text-muted py-6 text-center">Cole as anotações da reunião à esquerda para gerar a ata preliminar.</p>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        )}
       </div>
     </ClientShell>
   );

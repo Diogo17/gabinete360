@@ -1,14 +1,11 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { ClientShell } from "../../components/client-shell";
 import { useOrganization } from "../../lib/tenant/context";
 import { createClient } from "../../lib/supabase/client";
 import {
   Card,
-  CardHeader,
-  CardTitle,
-  CardContent,
   Badge,
   FilterChip,
   Button,
@@ -17,84 +14,319 @@ import {
   Input,
   Textarea,
   Select,
+  SkeletonLoader,
+  EmptyState,
+  ErrorState,
 } from "@gabinete360/ui";
 import {
   CheckSquare,
   Plus,
   Clock,
-  User,
-  CheckCircle,
-  AlertTriangle,
+  Trash2,
 } from "lucide-react";
-import { type DemoTask } from "../../lib/types/domain";
+import {
+  createTaskAction,
+  toggleTaskStatus,
+  deleteTask,
+} from "../../lib/actions/cabinet-management";
+
+type DbTaskStatus = "todo" | "in_progress" | "review" | "done";
+type DbTaskPriority = "low" | "medium" | "high" | "urgent";
+
+interface TaskRow {
+  id: string;
+  organization_id: string;
+  workspace_id: string;
+  title: string;
+  description: string | null;
+  status: DbTaskStatus;
+  priority: DbTaskPriority;
+  due_at: string | null;
+  assigned_to: string | null;
+  assigned_name: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface MemberOption {
+  membershipId: string;
+  name: string;
+  roleLabel: string;
+}
+
+function normalizeStatus(raw: unknown): DbTaskStatus {
+  if (raw === "in_progress" || raw === "review" || raw === "done") return raw;
+  if (raw === "completed") return "done";
+  return "todo";
+}
+
+function normalizePriority(raw: unknown): DbTaskPriority {
+  if (raw === "low" || raw === "high" || raw === "urgent") return raw;
+  return "medium";
+}
+
+const STATUS_LABELS: Record<DbTaskStatus, string> = {
+  todo: "A fazer",
+  in_progress: "Em andamento",
+  review: "Em revisão",
+  done: "Concluída",
+};
+
+const STATUS_BADGE_VARIANT: Record<DbTaskStatus, "neutral" | "amber" | "blue" | "green"> = {
+  todo: "neutral",
+  in_progress: "amber",
+  review: "blue",
+  done: "green",
+};
+
+const PRIORITY_LABELS: Record<DbTaskPriority, string> = {
+  low: "Baixa",
+  medium: "Média",
+  high: "Alta",
+  urgent: "Urgente",
+};
+
+function formatDueDate(dueAt: string | null): string {
+  if (!dueAt) return "Sem prazo definido";
+  const parsed = new Date(dueAt);
+  if (Number.isNaN(parsed.getTime())) return "Sem prazo definido";
+  return `Prazo: ${parsed.toLocaleDateString("pt-BR")}`;
+}
 
 export default function TarefasPage() {
-  const { organization } = useOrganization();
-  const [tasks, setTasks] = useState<DemoTask[]>([]);
+  const { organization, role, isLoading: isOrgLoading } = useOrganization();
+  const isLeader =
+    role === "parliamentarian" ||
+    role === "chief_of_staff" ||
+    role === "owner" ||
+    role === "admin";
 
-  useEffect(() => {
-    if (!organization?.id) return;
-    const supabase = createClient();
-    supabase
-      .from("tasks")
-      .select("*")
-      .eq("organization_id", organization.id)
-      .order("created_at", { ascending: false })
-      .then(({ data }) => {
-        if (data) setTasks(data as DemoTask[]);
-      });
-  }, [organization?.id]);
-  const [filter, setFilter] = useState("all");
+  const [tasks, setTasks] = useState<TaskRow[]>([]);
+  const [members, setMembers] = useState<MemberOption[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+
+  const [filter, setFilter] = useState<"all" | "open" | "review" | "done">("all");
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
+  const [isCreating, setIsCreating] = useState(false);
 
   // Form
   const [title, setTitle] = useState("");
-  const [assignedTo, setAssignedTo] = useState("Ana Souza");
-  const [priority, setPriority] = useState("normal");
-  const [deadline, setDeadline] = useState("Hoje");
+  const [description, setDescription] = useState("");
+  const [assignedTo, setAssignedTo] = useState("");
+  const [priority, setPriority] = useState<DbTaskPriority>("medium");
+  const [dueDate, setDueDate] = useState("");
+
+  const loadTasks = useCallback(async () => {
+    if (isOrgLoading) return;
+    if (!organization?.id) {
+      setTasks([]);
+      setMembers([]);
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
+    setLoadError(null);
+    const supabase = createClient();
+
+    const [tasksRes, assignmentsRes, membershipsRes] = await Promise.all([
+      supabase
+        .from("tasks")
+        .select("*")
+        .eq("organization_id", organization.id)
+        .order("created_at", { ascending: false }),
+      supabase
+        .from("task_assignments")
+        .select("task_id, membership_id")
+        .eq("organization_id", organization.id),
+      supabase
+        .from("memberships")
+        .select("id, user_id, role")
+        .eq("organization_id", organization.id)
+        .eq("status", "active"),
+    ]);
+
+    if (tasksRes.error) {
+      setLoadError(tasksRes.error.message || "Falha ao carregar tarefas da equipe.");
+      setLoading(false);
+      return;
+    }
+
+    const userIds = (membershipsRes.data ?? [])
+      .map((m: { user_id?: string }) => m.user_id)
+      .filter((id): id is string => Boolean(id));
+
+    const profilesRes = userIds.length
+      ? await supabase
+          .from("profiles")
+          .select("user_id, display_name, institutional_role")
+          .in("user_id", userIds)
+      : { data: [] };
+
+    const profileMap = new Map(
+      (profilesRes.data ?? []).map((p: { user_id: string; display_name?: string; institutional_role?: string }) => [
+        p.user_id,
+        p,
+      ])
+    );
+
+    const memberMap = new Map<string, MemberOption>();
+    const memberList: MemberOption[] = (membershipsRes.data ?? []).map(
+      (m: { id: string; user_id: string; role: string }) => {
+        const profile = profileMap.get(m.user_id);
+        const option: MemberOption = {
+          membershipId: m.id,
+          name: profile?.display_name || "Membro da Equipe",
+          roleLabel: profile?.institutional_role || m.role,
+        };
+        memberMap.set(m.id, option);
+        return option;
+      }
+    );
+
+    const assignmentByTask = new Map<string, string>();
+    for (const a of assignmentsRes.data ?? []) {
+      const row = a as { task_id: string; membership_id: string };
+      if (!assignmentByTask.has(row.task_id)) {
+        assignmentByTask.set(row.task_id, row.membership_id);
+      }
+    }
+
+    const normalizedTasks: TaskRow[] = (tasksRes.data ?? []).map((t: Record<string, any>) => {
+      const membershipId = assignmentByTask.get(String(t.id)) ?? null;
+      const member = membershipId ? memberMap.get(membershipId) : undefined;
+      return {
+        id: String(t.id),
+        organization_id: String(t.organization_id),
+        workspace_id: String(t.workspace_id || ""),
+        title: String(t.title || ""),
+        description: typeof t.description === "string" ? t.description : null,
+        status: normalizeStatus(t.status),
+        priority: normalizePriority(t.priority),
+        due_at: typeof t.due_at === "string" ? t.due_at : null,
+        assigned_to: membershipId,
+        assigned_name: member?.name || "Equipe do Gabinete",
+        created_at: String(t.created_at || new Date().toISOString()),
+        updated_at: String(t.updated_at || new Date().toISOString()),
+      };
+    });
+
+    setMembers(memberList);
+    setTasks(normalizedTasks);
+    setLoading(false);
+  }, [organization?.id, isOrgLoading]);
+
+  useEffect(() => {
+    void loadTasks();
+  }, [loadTasks]);
 
   const filteredTasks = tasks.filter((t) => {
     if (filter === "all") return true;
-    if (filter === "completed") return t.status === "completed";
-    if (filter === "pending") return t.status === "pending" || t.status === "in_progress";
-    return t.status === filter;
+    if (filter === "done") return t.status === "done";
+    if (filter === "review") return t.status === "review";
+    return t.status === "todo" || t.status === "in_progress" || t.status === "review";
   });
 
-  const toggleTaskStatus = (id: string) => {
-    setTasks((prev) =>
-      prev.map((t) =>
-        t.id === id
-          ? {
-              ...t,
-              status: t.status === "completed" ? "in_progress" : "completed",
-            }
-          : t
-      )
-    );
+  const handleStatusChange = async (task: TaskRow, nextStatus: DbTaskStatus) => {
+    if (!organization?.id) return;
+    setActionError(null);
+    setBusyTaskId(task.id);
+    try {
+      const res = await toggleTaskStatus(organization.id, task.id, nextStatus);
+      if (!res.success || !res.data) {
+        setActionError(res.error || "Não foi possível atualizar o status da tarefa.");
+        return;
+      }
+      setTasks((prev) =>
+        prev.map((item) =>
+          item.id === task.id
+            ? {
+                ...item,
+                status: normalizeStatus((res.data as Record<string, any>).status),
+                updated_at: String((res.data as Record<string, any>).updated_at || new Date().toISOString()),
+              }
+            : item
+        )
+      );
+    } finally {
+      setBusyTaskId(null);
+    }
   };
 
-  const handleCreateTask = (e: React.FormEvent) => {
+  const handleDeleteTask = async (task: TaskRow) => {
+    if (!organization?.id) return;
+    setActionError(null);
+    setBusyTaskId(task.id);
+    try {
+      const res = await deleteTask(organization.id, task.id);
+      if (!res.success) {
+        setActionError(res.error || "Não foi possível remover a tarefa.");
+        return;
+      }
+      setTasks((prev) => prev.filter((item) => item.id !== task.id));
+    } finally {
+      setBusyTaskId(null);
+    }
+  };
+
+  const handleCreateTask = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title) return;
+    setActionError(null);
+    if (!title.trim() || title.trim().length < 3) {
+      setActionError("Informe um título com pelo menos 3 caracteres.");
+      return;
+    }
+    if (!organization?.id) {
+      setActionError("Mandato ativo não identificado.");
+      return;
+    }
 
-    const newTask: DemoTask = {
-      id: `task-${Date.now()}`,
-      organization_id: organization?.id || "",
-      workspace_id: "",
-      title,
-      description: "Tarefa interna do gabinete parlamentar.",
-      assigned_to: "",
-      assigned_name: assignedTo,
-      status: "in_progress",
-      priority: priority as any,
-      due_at: new Date().toISOString(),
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
-    };
+    setIsCreating(true);
+    try {
+      const dueIso = dueDate ? new Date(`${dueDate}T18:00:00`).toISOString() : null;
+      const res = await createTaskAction(organization.id, {
+        title: title.trim(),
+        description: description.trim() || "Tarefa interna do gabinete parlamentar.",
+        priority,
+        due_at: dueIso,
+        assigneeMembershipId: assignedTo || null,
+      });
 
-    setTasks([newTask, ...tasks]);
-    setIsNewModalOpen(false);
-    setTitle("");
+      if (!res.success || !res.data) {
+        setActionError(res.error || "Não foi possível criar a tarefa.");
+        return;
+      }
+
+      const created = res.data as Record<string, any>;
+      const assignedMember = members.find((m) => m.membershipId === assignedTo);
+      const newTask: TaskRow = {
+        id: String(created.id),
+        organization_id: String(created.organization_id),
+        workspace_id: String(created.workspace_id || ""),
+        title: String(created.title),
+        description: typeof created.description === "string" ? created.description : null,
+        status: normalizeStatus(created.status),
+        priority: normalizePriority(created.priority),
+        due_at: typeof created.due_at === "string" ? created.due_at : null,
+        assigned_to: assignedTo || null,
+        assigned_name: assignedMember?.name || "Equipe do Gabinete",
+        created_at: String(created.created_at || new Date().toISOString()),
+        updated_at: String(created.updated_at || new Date().toISOString()),
+      };
+
+      setTasks((prev) => [newTask, ...prev]);
+      setIsNewModalOpen(false);
+      setTitle("");
+      setDescription("");
+      setAssignedTo("");
+      setPriority("medium");
+      setDueDate("");
+    } finally {
+      setIsCreating(false);
+    }
   };
 
   return (
@@ -120,63 +352,135 @@ export default function TarefasPage() {
 
         </div>
 
+        {actionError && (
+          <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-red-700 flex items-center justify-between">
+            <span>{actionError}</span>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              className="font-semibold underline ml-2 cursor-pointer"
+            >
+              Fechar
+            </button>
+          </div>
+        )}
+
         {/* Filtros */}
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
           <FilterChip label={`Todas (${tasks.length})`} active={filter === "all"} onClick={() => setFilter("all")} />
           <FilterChip
-            label={`Pendentes (${tasks.filter((t) => t.status !== "completed").length})`}
-            active={filter === "pending"}
-            onClick={() => setFilter("pending")}
+            label={`Em aberto (${tasks.filter((t) => t.status !== "done").length})`}
+            active={filter === "open"}
+            onClick={() => setFilter("open")}
           />
           <FilterChip
-            label={`Concluídas (${tasks.filter((t) => t.status === "completed").length})`}
-            active={filter === "completed"}
-            onClick={() => setFilter("completed")}
+            label={`Em revisão (${tasks.filter((t) => t.status === "review").length})`}
+            active={filter === "review"}
+            onClick={() => setFilter("review")}
+          />
+          <FilterChip
+            label={`Concluídas (${tasks.filter((t) => t.status === "done").length})`}
+            active={filter === "done"}
+            onClick={() => setFilter("done")}
           />
         </div>
 
         {/* Lista de Tarefas */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {filteredTasks.map((t) => (
-            <Card key={t.id} className="border-line p-4 space-y-3">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex items-start gap-2.5">
-                  <input
-                    type="checkbox"
-                    checked={t.status === "completed"}
-                    onChange={() => toggleTaskStatus(t.id)}
-                    className="mt-1 h-4 w-4 text-green rounded border-line focus:ring-green cursor-pointer"
-                  />
-                  <div>
-                    <div
-                      className={`text-sm font-semibold text-ink leading-tight ${
-                        t.status === "completed" ? "line-through text-muted" : ""
-                      }`}
-                    >
-                      {t.title}
+        {loading ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <SkeletonLoader variant="card" />
+            <SkeletonLoader variant="card" />
+          </div>
+        ) : loadError ? (
+          <ErrorState
+            title="Erro ao carregar tarefas do gabinete"
+            message={loadError}
+            retryLabel="Tentar novamente"
+            onRetry={loadTasks}
+          />
+        ) : filteredTasks.length === 0 ? (
+          <EmptyState
+            title="Nenhuma tarefa nesta visão"
+            description="Crie uma tarefa ou ajuste o filtro para acompanhar a distribuição da equipe."
+            actionLabel="Nova Tarefa"
+            onAction={() => setIsNewModalOpen(true)}
+          />
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {filteredTasks.map((t) => (
+              <Card key={t.id} className="border-line p-4 space-y-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-2.5">
+                    <input
+                      type="checkbox"
+                      checked={t.status === "done"}
+                      disabled={busyTaskId === t.id}
+                      onChange={() =>
+                        handleStatusChange(t, t.status === "done" ? "todo" : "done")
+                      }
+                      className="mt-1 h-4 w-4 text-green rounded border-line focus:ring-green cursor-pointer"
+                    />
+                    <div>
+                      <div
+                        className={`text-sm font-semibold text-ink leading-tight ${
+                          t.status === "done" ? "line-through text-muted" : ""
+                        }`}
+                      >
+                        {t.title}
+                      </div>
+                      {t.description && (
+                        <div className="text-xs text-muted mt-1">{t.description}</div>
+                      )}
                     </div>
-                    {t.description && (
-                      <div className="text-xs text-muted mt-1">{t.description}</div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <Badge variant={STATUS_BADGE_VARIANT[t.status]}>
+                      {STATUS_LABELS[t.status]}
+                    </Badge>
+                    <Badge variant={t.priority === "urgent" ? "red" : t.priority === "high" ? "amber" : "neutral"}>
+                      {PRIORITY_LABELS[t.priority]}
+                    </Badge>
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-line flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-1.5">
+                    <Avatar name={t.assigned_name} size="xs" />
+                    <span className="text-[11px] text-ink font-medium">{t.assigned_name}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="text-[11px] text-muted flex items-center gap-1">
+                      <Clock className="h-3 w-3" /> {formatDueDate(t.due_at)}
+                    </div>
+                    <select
+                      aria-label={`Alterar status da tarefa ${t.title}`}
+                      value={t.status}
+                      disabled={busyTaskId === t.id}
+                      onChange={(e) => handleStatusChange(t, e.target.value as DbTaskStatus)}
+                      className="text-[11px] border border-line rounded px-1.5 py-0.5 bg-paper text-ink"
+                    >
+                      <option value="todo">A fazer</option>
+                      <option value="in_progress">Em andamento</option>
+                      <option value="review">Em revisão</option>
+                      <option value="done">Concluída</option>
+                    </select>
+                    {isLeader && (
+                      <button
+                        type="button"
+                        disabled={busyTaskId === t.id}
+                        onClick={() => handleDeleteTask(t)}
+                        title="Excluir tarefa"
+                        className="text-muted hover:text-red-700 p-1 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
                     )}
                   </div>
                 </div>
-                <Badge variant={t.priority === "urgent" ? "red" : t.priority === "high" ? "amber" : "neutral"}>
-                  {t.priority}
-                </Badge>
-              </div>
-
-              <div className="pt-2 border-t border-line flex items-center justify-between text-xs">
-                <div className="flex items-center gap-1.5">
-                  <Avatar name={t.assigned_name} size="xs" />
-                  <span className="text-[11px] text-ink font-medium">{t.assigned_name}</span>
-                </div>
-                <div className="text-[11px] text-muted flex items-center gap-1">
-                  <Clock className="h-3 w-3" /> Prazo: Hoje
-                </div>
-              </div>
-            </Card>
-          ))}
-        </div>
+              </Card>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Modal Nova Tarefa */}
@@ -195,17 +499,28 @@ export default function TarefasPage() {
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="font-semibold block mb-1">Descrição / Orientações</label>
+            <Textarea
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="Detalhes operacionais, órgãos envolvidos ou referências..."
+              rows={2}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="font-semibold block mb-1">Responsável *</label>
+              <label className="font-semibold block mb-1">Responsável</label>
               <Select
                 value={assignedTo}
                 onChange={(e) => setAssignedTo(e.target.value)}
                 options={[
-                  { value: "Titular do Mandato", label: "Titular do Mandato" },
-                  { value: "Chefia de Gabinete", label: "Chefia de Gabinete" },
-                  { value: "Assessoria Legislativa", label: "Assessoria Legislativa" },
-                  { value: "Atendimento", label: "Equipe de Atendimento" },
+                  { value: "", label: "Equipe do Gabinete" },
+                  ...members.map((m) => ({
+                    value: m.membershipId,
+                    label: `${m.name} (${m.roleLabel})`,
+                  })),
                 ]}
               />
             </div>
@@ -213,22 +528,31 @@ export default function TarefasPage() {
               <label className="font-semibold block mb-1">Prioridade</label>
               <Select
                 value={priority}
-                onChange={(e) => setPriority(e.target.value)}
+                onChange={(e) => setPriority(e.target.value as DbTaskPriority)}
                 options={[
-                  { value: "normal", label: "Normal" },
+                  { value: "low", label: "Baixa" },
+                  { value: "medium", label: "Média" },
                   { value: "high", label: "Alta" },
                   { value: "urgent", label: "Urgente" },
                 ]}
               />
             </div>
+            <div>
+              <label className="font-semibold block mb-1">Prazo</label>
+              <Input
+                type="date"
+                value={dueDate}
+                onChange={(e) => setDueDate(e.target.value)}
+              />
+            </div>
           </div>
 
           <div className="flex justify-end gap-2 pt-3 border-t border-line">
-            <Button variant="ghost" type="button" onClick={() => setIsNewModalOpen(false)}>
+            <Button variant="ghost" type="button" onClick={() => setIsNewModalOpen(false)} disabled={isCreating}>
               Cancelar
             </Button>
-            <Button variant="primary" type="submit">
-              Criar Tarefa
+            <Button variant="primary" type="submit" disabled={isCreating}>
+              {isCreating ? "Salvando..." : "Criar Tarefa"}
             </Button>
           </div>
         </form>

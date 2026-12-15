@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { checkRateLimitAsync } from "@/lib/rate-limit";
 
 const CaptionSchema = z.object({
+  organizationId: z.string().uuid("organizationId inválido.").optional(),
   title: z.string().trim().min(1, "Título é obrigatório.").max(200),
   details: z.string().trim().min(1, "Detalhes são obrigatórios.").max(5000),
   category: z.enum(["projeto_lei", "indicacao", "fiscalizacao", "agenda", "comunidade", "conquista"]).default("projeto_lei"),
@@ -37,13 +38,28 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const { data: membership } = await supabase
+    const body = await req.json();
+    const parsed = CaptionSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Parâmetros inválidos.", details: parsed.error.flatten() },
+        { status: 400 }
+      );
+    }
+
+    const { organizationId, title, details, category, tone, parliamentaryName, municipality } = parsed.data;
+
+    let membershipQuery = supabase
       .from("memberships")
       .select("organization_id")
       .eq("user_id", user.id)
-      .eq("status", "active")
-      .limit(1)
-      .maybeSingle();
+      .eq("status", "active");
+
+    if (organizationId) {
+      membershipQuery = membershipQuery.eq("organization_id", organizationId);
+    }
+
+    const { data: membership } = await membershipQuery.limit(1).maybeSingle();
 
     if (!membership) {
       return NextResponse.json(
@@ -63,30 +79,11 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const body = await req.json();
-    const parsed = CaptionSchema.safeParse(body);
-    if (!parsed.success) {
-      return NextResponse.json(
-        { error: "Parâmetros inválidos.", details: parsed.error.flatten() },
-        { status: 400 }
-      );
-    }
-
-    const { title, details, category, tone, parliamentaryName, municipality } = parsed.data;
-
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       return NextResponse.json(
-        {
-          success: true,
-          mock: true,
-          data: {
-            instagram: `🏛️ TRABALHO POR ${municipality?.toUpperCase() || "NOSSA CIDADE"}!\n\n${title}\n\n${details}\n\n💬 O que você achou dessa iniciativa? Deixe sua opinião nos comentários!\n\n#MandatoAtivo #Gabinete360 #${municipality?.replace(/\s+/g, "") || "Trabalho"}`,
-            whatsapp: `*Informativo Parlamentar - ${parliamentaryName || "Gabinete"}*\n\n📌 *${title}*\n\n${details}\n\n_Acompanhe nossas ações pelo portal oficial!_`,
-            twitter: `Mais uma ação pelo município de ${municipality || "nossa cidade"}: ${title}. O mandato segue prestando contas com transparência e compromisso! #Gabinete360`,
-          },
-        },
-        { status: 200 }
+        { error: "GEMINI_API_KEY não configurada no ambiente." },
+        { status: 500 }
       );
     }
 
@@ -127,16 +124,8 @@ Retorne OBRIGATORIAMENTE um JSON válido (sem crases de markdown) com exatamente
 
     if (!response || !response.ok) {
       return NextResponse.json(
-        {
-          success: true,
-          mock: true,
-          data: {
-            instagram: `🏛️ TRABALHO POR ${municipality?.toUpperCase() || "NOSSA CIDADE"}!\n\n${title}\n\n${details}\n\n💬 O que você achou dessa iniciativa? Deixe sua opinião nos comentários!\n\n#MandatoAtivo #Gabinete360 #${municipality?.replace(/\s+/g, "") || "Trabalho"}`,
-            whatsapp: `*Informativo Parlamentar - ${parliamentaryName || "Gabinete"}*\n\n📌 *${title}*\n\n${details}\n\n_Acompanhe nossas ações pelo portal oficial!_`,
-            twitter: `Mais uma ação pelo município de ${municipality || "nossa cidade"}: ${title}. O mandato segue prestando contas com transparência e compromisso! #Gabinete360`,
-          },
-        },
-        { status: 200 }
+        { error: "Falha ao gerar legendas no provedor de IA. Tente novamente em instantes." },
+        { status: 502 }
       );
     }
 
@@ -156,7 +145,7 @@ Retorne OBRIGATORIAMENTE um JSON válido (sem crases de markdown) com exatamente
   } catch (error) {
     console.error("Erro na rota de legendas com IA:", error);
     return NextResponse.json(
-      { error: "Erro interno ao processar legendas.", details: String(error) },
+      { error: "Erro interno ao processar legendas." },
       { status: 500 }
     );
   }

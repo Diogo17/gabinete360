@@ -1,74 +1,312 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useCallback } from "react";
+import Link from "next/link";
 import { ClientShell } from "../../components/client-shell";
+import { useOrganization } from "../../lib/tenant/context";
+import { createClient } from "../../lib/supabase/client";
 import {
   Card,
-  CardHeader,
-  CardTitle,
-  CardContent,
   Badge,
   FilterChip,
   Button,
   Modal,
   Input,
   Textarea,
+  Select,
+  SkeletonLoader,
+  EmptyState,
+  ErrorState,
 } from "@gabinete360/ui";
 import {
-  HelpCircle,
   Plus,
   ThumbsUp,
-  MessageCircle,
-  Users,
   Lightbulb,
-  ArrowRight,
+  FilePlus2,
 } from "lucide-react";
+import {
+  createParticipationProposalAction,
+  supportParticipationProposalAction,
+  convertParticipationToLegislativeAction,
+  updateParticipationStatusAction,
+} from "../../lib/actions/cabinet-management";
 
-interface CommunityProposal {
+type DbParticipationStatus =
+  | "submitted"
+  | "in_analysis"
+  | "accepted"
+  | "converted_to_proposal"
+  | "rejected"
+  | "archived";
+
+type DbParticipationCategory =
+  | "health"
+  | "education"
+  | "infrastructure"
+  | "security"
+  | "transport"
+  | "culture"
+  | "environment"
+  | "social"
+  | "other";
+
+interface ParticipationRow {
   id: string;
   title: string;
-  author: string;
-  neighborhood: string;
-  votes: number;
-  status: "open" | "under_review" | "converted_to_pl";
   description: string;
+  bodyText: string;
+  authorLabel: string;
+  regionLabel: string;
+  category: DbParticipationCategory;
+  status: DbParticipationStatus;
+  votes_count: number;
+  converted_legislative_id: string | null;
+  created_at: string;
+}
+
+const STATUS_LABELS: Record<DbParticipationStatus, string> = {
+  submitted: "Enviada / Aberta",
+  in_analysis: "Em Análise Técnica",
+  accepted: "Aprovada para Pauta",
+  converted_to_proposal: "Convertida em Minuta",
+  rejected: "Arquivada / Inviável",
+  archived: "Arquivada",
+};
+
+const STATUS_BADGE: Record<DbParticipationStatus, "neutral" | "amber" | "blue" | "green"> = {
+  submitted: "neutral",
+  in_analysis: "amber",
+  accepted: "blue",
+  converted_to_proposal: "green",
+  rejected: "neutral",
+  archived: "neutral",
+};
+
+const CATEGORY_LABELS: Record<DbParticipationCategory, string> = {
+  health: "Saúde",
+  education: "Educação",
+  infrastructure: "Infraestrutura",
+  security: "Segurança",
+  transport: "Transporte",
+  culture: "Cultura",
+  environment: "Meio Ambiente",
+  social: "Assistência Social",
+  other: "Outros Temas",
+};
+
+function parseProposalDescription(raw: string): {
+  authorLabel: string;
+  regionLabel: string;
+  bodyText: string;
+} {
+  const match = raw.match(/^\[([^\]]+)\]\n([\s\S]*)$/);
+  if (!match) {
+    return {
+      authorLabel: "Participação Cidadã",
+      regionLabel: "Município",
+      bodyText: raw,
+    };
+  }
+  const meta = match[1] ?? "";
+  const body = match[2] ?? raw;
+  const authorMatch = meta.match(/Autor:\s*([^·]+)/);
+  const regionMatch = meta.match(/Região:\s*([^·]+)/);
+  return {
+    authorLabel: authorMatch?.[1]?.trim() || "Participação Cidadã",
+    regionLabel: regionMatch?.[1]?.trim() || "Município",
+    bodyText: body,
+  };
+}
+
+function mapProposalRow(row: Record<string, any>): ParticipationRow {
+  const rawDesc = typeof row.description === "string" ? row.description : "";
+  const parsed = parseProposalDescription(rawDesc);
+  const status: DbParticipationStatus =
+    row.status === "in_analysis" ||
+    row.status === "accepted" ||
+    row.status === "converted_to_proposal" ||
+    row.status === "rejected" ||
+    row.status === "archived"
+      ? row.status
+      : "submitted";
+  const category: DbParticipationCategory =
+    row.category in CATEGORY_LABELS
+      ? (row.category as DbParticipationCategory)
+      : "other";
+
+  return {
+    id: String(row.id),
+    title: String(row.title || ""),
+    description: rawDesc,
+    bodyText: parsed.bodyText,
+    authorLabel: parsed.authorLabel,
+    regionLabel: parsed.regionLabel,
+    category,
+    status,
+    votes_count: typeof row.votes_count === "number" ? row.votes_count : 0,
+    converted_legislative_id:
+      typeof row.converted_legislative_id === "string" ? row.converted_legislative_id : null,
+    created_at: String(row.created_at || new Date().toISOString()),
+  };
 }
 
 export default function ParticipacaoPage() {
-  const [proposals, setProposals] = useState<CommunityProposal[]>([]);
+  const { organization, role, isLoading: isOrgLoading } = useOrganization();
+  const isLeader =
+    role === "parliamentarian" ||
+    role === "chief_of_staff" ||
+    role === "owner" ||
+    role === "admin";
+
+  const [proposals, setProposals] = useState<ParticipationRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<string>("all");
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
 
   // Form
   const [title, setTitle] = useState("");
   const [author, setAuthor] = useState("");
   const [neighborhood, setNeighborhood] = useState("");
+  const [category, setCategory] = useState<DbParticipationCategory>("infrastructure");
   const [description, setDescription] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
 
-  const handleVote = (id: string) => {
-    setProposals((prev) =>
-      prev.map((p) => (p.id === id ? { ...p, votes: p.votes + 1 } : p))
-    );
+  const loadProposals = useCallback(async () => {
+    if (isOrgLoading) return;
+    if (!organization?.id) {
+      setProposals([]);
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setLoadError(null);
+    const supabase = createClient();
+    const { data, error } = await supabase
+      .from("popular_participation")
+      .select("*")
+      .eq("organization_id", organization.id)
+      .order("votes_count", { ascending: false })
+      .order("created_at", { ascending: false });
+
+    if (error) {
+      setLoadError(error.message || "Falha ao carregar propostas comunitárias.");
+      setLoading(false);
+      return;
+    }
+
+    setProposals((data ?? []).map((row) => mapProposalRow(row as Record<string, any>)));
+    setLoading(false);
+  }, [organization?.id, isOrgLoading]);
+
+  useEffect(() => {
+    void loadProposals();
+  }, [loadProposals]);
+
+  const filteredProposals = proposals.filter((p) => {
+    if (statusFilter === "all") return true;
+    return p.status === statusFilter;
+  });
+
+  const handleVote = async (id: string) => {
+    if (!organization?.id) return;
+    setActionError(null);
+    setBusyId(id);
+    try {
+      const res = await supportParticipationProposalAction(organization.id, id);
+      if (!res.success || !res.data) {
+        setActionError(res.error || "Não foi possível registrar o apoio.");
+        return;
+      }
+      const updated = mapProposalRow(res.data as Record<string, any>);
+      setProposals((prev) => prev.map((p) => (p.id === id ? updated : p)));
+    } finally {
+      setBusyId(null);
+    }
   };
 
-  const handleCreateProposal = (e: React.FormEvent) => {
+  const handleStatusChange = async (id: string, nextStatus: DbParticipationStatus) => {
+    if (!organization?.id) return;
+    setActionError(null);
+    setBusyId(id);
+    try {
+      const res = await updateParticipationStatusAction(organization.id, id, nextStatus);
+      if (!res.success || !res.data) {
+        setActionError(res.error || "Não foi possível atualizar o status.");
+        return;
+      }
+      const updated = mapProposalRow(res.data as Record<string, any>);
+      setProposals((prev) => prev.map((p) => (p.id === id ? updated : p)));
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleConvertToLegislative = async (p: ParticipationRow) => {
+    if (!organization?.id) return;
+    setActionError(null);
+    setActionSuccess(null);
+    setBusyId(p.id);
+    try {
+      const res = await convertParticipationToLegislativeAction(organization.id, p.id);
+      if (!res.success || !res.data) {
+        setActionError(res.error || "Não foi possível converter em minuta legislativa.");
+        return;
+      }
+      const updated = mapProposalRow(res.data as Record<string, any>);
+      setProposals((prev) => prev.map((item) => (item.id === p.id ? updated : item)));
+      const legCode =
+        "legislativeItem" in res && res.legislativeItem?.number
+          ? res.legislativeItem.number
+          : "Minuta";
+      setActionSuccess(
+        `Sugestão convertida na propositura ${legCode}. Ela já está disponível em Produção Legislativa.`
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleCreateProposal = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title || !author) return;
+    setFormError(null);
 
-    const newProp: CommunityProposal = {
-      id: `prop-${Date.now()}`,
-      title,
-      author,
-      neighborhood,
-      votes: 1,
-      status: "open",
-      description,
-    };
+    if (!organization?.id) {
+      setFormError("Mandato ativo não identificado.");
+      return;
+    }
 
-    setProposals([newProp, ...proposals]);
-    setIsNewModalOpen(false);
-    setTitle("");
-    setAuthor("");
-    setDescription("");
+    setIsSaving(true);
+    try {
+      const res = await createParticipationProposalAction(organization.id, {
+        title,
+        description,
+        category,
+        authorName: author,
+        neighborhood,
+      });
+
+      if (!res.success || !res.data) {
+        setFormError(res.error || "Não foi possível registrar a sugestão comunitária.");
+        return;
+      }
+
+      const persisted = mapProposalRow(res.data as Record<string, any>);
+      setProposals((prev) => [persisted, ...prev]);
+      setIsNewModalOpen(false);
+      setTitle("");
+      setAuthor("");
+      setNeighborhood("");
+      setCategory("infrastructure");
+      setDescription("");
+      setFormError(null);
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -88,46 +326,148 @@ export default function ParticipacaoPage() {
           <div className="flex items-center gap-2">
             <Lightbulb className="h-4 w-4" />
             <span>
-              <strong>Voz Cidadã e Consultas Públicas</strong> — Espaço para a comunidade sugerir, apoiar ideias e colaborar na construção de projetos de lei para o município.
+              <strong>Voz Cidadã e Consultas Públicas</strong> — Espaço para a comunidade sugerir, apoiar ideias e colaborar na construção de proposituras legislativas.
             </span>
           </div>
-
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          {proposals.map((p) => (
-            <Card key={p.id} className="border-line flex flex-col justify-between p-4">
-              <div className="space-y-2.5">
-                <div className="flex items-start justify-between gap-2">
-                  <Badge variant={p.status === "converted_to_pl" ? "green" : p.status === "under_review" ? "amber" : "neutral"}>
-                    {p.status === "converted_to_pl" ? "Convertida em PL" : p.status === "under_review" ? "Em Análise pela Equipe" : "Aberta para Votos"}
-                  </Badge>
-                  <span className="text-xs font-bold text-green flex items-center gap-1 font-mono">
-                    <ThumbsUp className="h-3 w-3" /> {p.votes}
-                  </span>
-                </div>
-
-                <div className="font-semibold text-ink text-sm leading-tight">{p.title}</div>
-                <p className="text-xs text-muted leading-relaxed line-clamp-3">{p.description}</p>
-              </div>
-
-              <div className="pt-3 mt-3 border-t border-line space-y-2 text-xs">
-                <div className="flex items-center justify-between text-muted text-[11px]">
-                  <span>Por: <strong>{p.author}</strong></span>
-                  <span>{p.neighborhood}</span>
-                </div>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="w-full text-xs"
-                  onClick={() => handleVote(p.id)}
-                >
-                  <ThumbsUp className="h-3.5 w-3.5 mr-1" /> Apoiar Proposta (+1)
-                </Button>
-              </div>
-            </Card>
-          ))}
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <FilterChip label={`Todas (${proposals.length})`} active={statusFilter === "all"} onClick={() => setStatusFilter("all")} />
+          <FilterChip
+            label={`Abertas (${proposals.filter((p) => p.status === "submitted").length})`}
+            active={statusFilter === "submitted"}
+            onClick={() => setStatusFilter("submitted")}
+          />
+          <FilterChip
+            label={`Em Análise (${proposals.filter((p) => p.status === "in_analysis" || p.status === "accepted").length})`}
+            active={statusFilter === "in_analysis"}
+            onClick={() => setStatusFilter("in_analysis")}
+          />
+          <FilterChip
+            label={`Convertidas em Minuta (${proposals.filter((p) => p.status === "converted_to_proposal").length})`}
+            active={statusFilter === "converted_to_proposal"}
+            onClick={() => setStatusFilter("converted_to_proposal")}
+          />
         </div>
+
+        {actionError && (
+          <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-red-700 flex items-center justify-between">
+            <span>{actionError}</span>
+            <button type="button" onClick={() => setActionError(null)} className="underline font-semibold cursor-pointer">
+              Fechar
+            </button>
+          </div>
+        )}
+
+        {actionSuccess && (
+          <div className="p-3 rounded-lg border border-green/30 bg-mint/30 text-xs text-green flex items-center justify-between gap-3">
+            <span>{actionSuccess}</span>
+            <Link href="/legislativo" className="font-bold underline shrink-0">
+              Abrir Legislativo →
+            </Link>
+          </div>
+        )}
+
+        {loading ? (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <SkeletonLoader variant="card" />
+            <SkeletonLoader variant="card" />
+            <SkeletonLoader variant="card" />
+          </div>
+        ) : loadError ? (
+          <ErrorState
+            title="Erro ao carregar sugestões populares"
+            message={loadError}
+            retryLabel="Tentar novamente"
+            onRetry={loadProposals}
+          />
+        ) : filteredProposals.length === 0 ? (
+          <EmptyState
+            title="Nenhuma sugestão comunitária registrada"
+            description="Cadastre propostas recebidas em reuniões de bairro, audiências ou consultas públicas."
+            actionLabel="Nova Ideia Comunitária"
+            onAction={() => setIsNewModalOpen(true)}
+          />
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {filteredProposals.map((p) => (
+              <Card key={p.id} className="border-line flex flex-col justify-between p-4">
+                <div className="space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <Badge variant={STATUS_BADGE[p.status]}>
+                        {STATUS_LABELS[p.status]}
+                      </Badge>
+                      <Badge variant="neutral">{CATEGORY_LABELS[p.category]}</Badge>
+                    </div>
+                    <span className="text-xs font-bold text-green flex items-center gap-1 font-mono shrink-0">
+                      <ThumbsUp className="h-3 w-3" /> {p.votes_count}
+                    </span>
+                  </div>
+
+                  <div className="font-semibold text-ink text-sm leading-tight">{p.title}</div>
+                  <p className="text-xs text-muted leading-relaxed line-clamp-4">{p.bodyText}</p>
+                </div>
+
+                <div className="pt-3 mt-3 border-t border-line space-y-2 text-xs">
+                  <div className="flex items-center justify-between text-muted text-[11px]">
+                    <span>Por: <strong>{p.authorLabel}</strong></span>
+                    <span>{p.regionLabel}</span>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <select
+                      aria-label={`Triagem da sugestão ${p.title}`}
+                      value={p.status}
+                      disabled={busyId === p.id || Boolean(p.converted_legislative_id)}
+                      onChange={(e) => handleStatusChange(p.id, e.target.value as DbParticipationStatus)}
+                      className="text-[11px] border border-line rounded px-1.5 py-1 bg-paper text-ink flex-1"
+                    >
+                      <option value="submitted">Enviada / Aberta</option>
+                      <option value="in_analysis">Em Análise Técnica</option>
+                      <option value="accepted">Aprovada para Pauta</option>
+                      <option value="converted_to_proposal" disabled>Convertida em Minuta</option>
+                      <option value="rejected">Arquivada / Inviável</option>
+                      <option value="archived">Arquivada</option>
+                    </select>
+
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={busyId === p.id}
+                      onClick={() => handleVote(p.id)}
+                    >
+                      <ThumbsUp className="h-3.5 w-3.5 mr-1" /> +1
+                    </Button>
+                  </div>
+
+                  {isLeader && !p.converted_legislative_id && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={busyId === p.id}
+                      className="w-full text-xs"
+                      onClick={() => handleConvertToLegislative(p)}
+                    >
+                      <FilePlus2 className="h-3.5 w-3.5 mr-1 text-green" />
+                      Converter em Minuta (Indicação/PL)
+                    </Button>
+                  )}
+
+                  {p.converted_legislative_id && (
+                    <Link
+                      href="/legislativo"
+                      className="block text-center text-[11px] font-semibold text-green hover:underline pt-1"
+                    >
+                      Ver minuta em Produção Legislativa →
+                    </Link>
+                  )}
+                </div>
+              </Card>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Modal Nova Ideia */}
@@ -146,17 +486,17 @@ export default function ParticipacaoPage() {
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="font-semibold block mb-1">Seu Nome / Liderança *</label>
+              <label className="font-semibold block mb-1">Autor / Liderança</label>
               <Input
                 value={author}
                 onChange={(e) => setAuthor(e.target.value)}
-                placeholder="Ex.: Liderança Comunitária"
+                placeholder="Ex.: Associação de Moradores"
               />
             </div>
             <div>
-              <label className="font-semibold block mb-1">Bairro / Comunidade *</label>
+              <label className="font-semibold block mb-1">Bairro / Comunidade</label>
               <Input
                 value={neighborhood}
                 onChange={(e) => setNeighborhood(e.target.value)}
@@ -166,7 +506,26 @@ export default function ParticipacaoPage() {
           </div>
 
           <div>
-            <label className="font-semibold block mb-1">Descrição e Justificativa</label>
+            <label className="font-semibold block mb-1">Área Temática</label>
+            <Select
+              value={category}
+              onChange={(e) => setCategory(e.target.value as DbParticipationCategory)}
+              options={[
+                { value: "infrastructure", label: "Infraestrutura e Obras" },
+                { value: "health", label: "Saúde" },
+                { value: "education", label: "Educação" },
+                { value: "security", label: "Segurança Pública" },
+                { value: "transport", label: "Transporte e Mobilidade" },
+                { value: "culture", label: "Cultura e Esporte" },
+                { value: "environment", label: "Meio Ambiente" },
+                { value: "social", label: "Assistência Social" },
+                { value: "other", label: "Outros Temas" },
+              ]}
+            />
+          </div>
+
+          <div>
+            <label className="font-semibold block mb-1">Descrição e Justificativa *</label>
             <Textarea
               value={description}
               onChange={(e) => setDescription(e.target.value)}
@@ -175,12 +534,18 @@ export default function ParticipacaoPage() {
             />
           </div>
 
+          {formError && (
+            <div className="p-2.5 rounded border border-red-200 bg-red-50 text-red-700 text-xs">
+              {formError}
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-3 border-t border-line">
-            <Button variant="ghost" type="button" onClick={() => setIsNewModalOpen(false)}>
+            <Button variant="ghost" type="button" onClick={() => setIsNewModalOpen(false)} disabled={isSaving}>
               Cancelar
             </Button>
-            <Button variant="primary" type="submit">
-              Publicar Ideia
+            <Button variant="primary" type="submit" disabled={isSaving}>
+              {isSaving ? "Publicando..." : "Publicar Ideia"}
             </Button>
           </div>
         </form>

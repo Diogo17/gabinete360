@@ -21,6 +21,7 @@ import type {
   PublicPortalPayload,
   PublicLegislativeItem,
 } from "@/lib/portal/public-portal";
+import { safeHttpUrl } from "@/lib/security/sanitize";
 
 export function formatLegislativeCode(item: Pick<PublicLegislativeItem, "type" | "number">): string {
   const num = item.number.trim();
@@ -246,9 +247,9 @@ export function PublicPortalView({ initialData }: { initialData: PublicPortalPay
       >
         <div className="max-w-6xl mx-auto grid grid-cols-1 md:grid-cols-3 gap-8 items-center">
           <div className="md:col-span-1 flex flex-col items-center md:items-start text-center md:text-left">
-            {profile.avatarUrl ? (
+            {profile.avatarUrl && safeHttpUrl(profile.avatarUrl, { allowRelative: true }) ? (
               <Image
-                src={profile.avatarUrl}
+                src={safeHttpUrl(profile.avatarUrl, { allowRelative: true })!}
                 alt={profile.legislatorName}
                 width={128}
                 height={128}
@@ -350,6 +351,7 @@ export function PublicPortalView({ initialData }: { initialData: PublicPortalPay
           ) : (
             legislativeItems.map((item) => {
               const badge = getLegislativeStatusBadge(item.status);
+              const safeOfficialUrl = safeHttpUrl(item.official_source_url);
               return (
                 <Card key={item.id} className="bg-white border-[#E8EEEA] p-4 flex flex-col justify-between space-y-3">
                   <div className="space-y-2">
@@ -366,16 +368,16 @@ export function PublicPortalView({ initialData }: { initialData: PublicPortalPay
                       </p>
                     )}
                   </div>
-                  {(item.protocol_date || item.official_source_url) && (
+                  {(item.protocol_date || safeOfficialUrl) && (
                     <div className="pt-2 border-t border-[#E8EEEA] flex items-center justify-between text-[11px] text-[#77847F]">
                       <span>
                         {item.protocol_date
                           ? `Data: ${new Date(item.protocol_date + "T12:00:00Z").toLocaleDateString("pt-BR")}`
                           : `Ano: ${item.year}`}
                       </span>
-                      {item.official_source_url && (
+                      {safeOfficialUrl && (
                         <a
-                          href={item.official_source_url}
+                          href={safeOfficialUrl}
                           target="_blank"
                           rel="noopener noreferrer"
                           className="inline-flex items-center gap-1 font-semibold text-[#176B52] hover:underline"
@@ -404,9 +406,9 @@ export function PublicPortalView({ initialData }: { initialData: PublicPortalPay
                 Agenda Pública Parlamentar
               </h2>
             </div>
-            {profile.agendaSyncUrl && (
+            {safeHttpUrl(profile.agendaSyncUrl) && (
               <a
-                href={profile.agendaSyncUrl}
+                href={safeHttpUrl(profile.agendaSyncUrl)!}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-xs font-bold text-[#176B52] hover:underline flex items-center gap-1"

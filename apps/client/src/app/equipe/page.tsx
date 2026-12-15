@@ -5,7 +5,11 @@ import { ClientShell } from "../../components/client-shell";
 import { useOrganization } from "../../lib/tenant/context";
 import { createClient } from "../../lib/supabase/client";
 import { updateClientUserProfile } from "../../lib/actions/profile";
-import { updateTeamMemberRole, removeTeamMember } from "../../lib/actions/cabinet-management";
+import {
+  inviteTeamMemberAction,
+  updateTeamMemberRole,
+  removeTeamMember,
+} from "../../lib/actions/cabinet-management";
 import {
   Card,
   CardHeader,
@@ -31,7 +35,17 @@ interface TeamRow extends DemoTeamMember {
 }
 
 export default function EquipePage() {
-  const { organization, membership: currentMembership, refreshMembership } = useOrganization();
+  const {
+    organization,
+    membership: currentMembership,
+    role: currentUserRole,
+    refreshMembership,
+  } = useOrganization();
+  const isLeader =
+    currentUserRole === "parliamentarian" ||
+    currentUserRole === "chief_of_staff" ||
+    currentUserRole === "owner" ||
+    currentUserRole === "admin";
   const [members, setMembers] = useState<TeamRow[]>([]);
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<TeamRow | null>(null);
@@ -40,6 +54,10 @@ export default function EquipePage() {
   const [editPhone, setEditPhone] = useState("");
   const [editRole, setEditRole] = useState("advisor");
   const [savingEdit, setSavingEdit] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [inviting, setInviting] = useState(false);
+  const [inviteError, setInviteError] = useState<string | null>(null);
 
   // Invite Form State
   const [name, setName] = useState("");
@@ -50,12 +68,24 @@ export default function EquipePage() {
   const loadMembers = useCallback(async () => {
     if (!organization?.id) return;
     const supabase = createClient();
-    const { data: memberships } = await supabase
-      .from("memberships")
-      .select("*")
-      .eq("organization_id", organization.id)
-      .eq("status", "active");
+    const [membershipsRes, demandAssignRes, taskAssignRes] = await Promise.all([
+      supabase
+        .from("memberships")
+        .select("*")
+        .eq("organization_id", organization.id)
+        .in("status", ["active", "invited"]),
+      supabase
+        .from("demand_assignments")
+        .select("assigned_to_membership_id")
+        .eq("organization_id", organization.id)
+        .eq("is_current", true),
+      supabase
+        .from("task_assignments")
+        .select("membership_id")
+        .eq("organization_id", organization.id),
+    ]);
 
+    const memberships = membershipsRes.data;
     if (!memberships) return;
 
     const userIds = memberships.map((m: any) => m.user_id).filter(Boolean);
@@ -64,6 +94,16 @@ export default function EquipePage() {
       : { data: [] };
 
     const profileMap = new Map((profiles || []).map((p: any) => [p.user_id, p]));
+    const demandsByMember = new Map<string, number>();
+    for (const da of demandAssignRes.data ?? []) {
+      const mid = (da as { assigned_to_membership_id?: string }).assigned_to_membership_id;
+      if (mid) demandsByMember.set(mid, (demandsByMember.get(mid) ?? 0) + 1);
+    }
+    const tasksByMember = new Map<string, number>();
+    for (const ta of taskAssignRes.data ?? []) {
+      const mid = (ta as { membership_id?: string }).membership_id;
+      if (mid) tasksByMember.set(mid, (tasksByMember.get(mid) ?? 0) + 1);
+    }
 
     const mapped: TeamRow[] = memberships.map((m: any) => {
       const p: any = profileMap.get(m.user_id);
@@ -79,8 +119,8 @@ export default function EquipePage() {
         phone: p?.phone || "",
         avatar_initials: displayName.substring(0, 2).toUpperCase(),
         status: m.status,
-        active_demands: 0,
-        active_tasks: 0,
+        active_demands: demandsByMember.get(m.id) ?? 0,
+        active_tasks: tasksByMember.get(m.id) ?? 0,
         joined_at: m.joined_at || m.created_at,
       };
     });
@@ -92,6 +132,7 @@ export default function EquipePage() {
   }, [loadMembers]);
 
   const handleEditOpen = (m: TeamRow) => {
+    setActionError(null);
     setEditingMember(m);
     setEditName(m.name);
     setEditRoleTitle(m.role_title);
@@ -103,24 +144,40 @@ export default function EquipePage() {
     e.preventDefault();
     if (!editingMember || !organization?.id) return;
     setSavingEdit(true);
+    setActionError(null);
 
     try {
       if (editingMember.user_id && editingMember.user_id === currentMembership?.user_id) {
-        await updateClientUserProfile({
+        const profRes = await updateClientUserProfile({
           displayName: editName,
           roleTitle: editRoleTitle,
           phone: editPhone,
         });
+        if (!profRes.success) {
+          setActionError(profRes.error || "Não foi possível atualizar seu perfil.");
+          return;
+        }
       }
 
       if (
+        isLeader &&
+        editRole !== editingMember.role &&
         ["parliamentarian", "chief_of_staff", "staff", "advisor", "intern"].includes(editRole)
       ) {
-        await updateTeamMemberRole(organization.id, editingMember.id, editRole as any);
+        const roleRes = await updateTeamMemberRole(
+          organization.id,
+          editingMember.id,
+          editRole as any
+        );
+        if (!roleRes.success) {
+          setActionError(roleRes.error || "Não foi possível atualizar o papel RBAC.");
+          return;
+        }
       }
 
       await Promise.all([loadMembers(), refreshMembership()]);
       setEditingMember(null);
+      setActionSuccess("Alterações salvas no cadastro da equipe.");
     } finally {
       setSavingEdit(false);
     }
@@ -128,40 +185,58 @@ export default function EquipePage() {
 
   const handleDeleteMember = async (id: string, memberName: string) => {
     if (!organization?.id) return;
+    setActionError(null);
     if (confirm(`Tem certeza que deseja remover ${memberName} da equipe do gabinete?`)) {
-      await removeTeamMember(organization.id, id);
+      const res = await removeTeamMember(organization.id, id);
+      if (!res.success) {
+        setActionError(res.error || "Não foi possível remover o membro da equipe.");
+        return;
+      }
+      setActionSuccess(`${memberName} teve o acesso revogado neste gabinete.`);
       await loadMembers();
     }
   };
 
-  const handleInvite = (e: React.FormEvent) => {
+  const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name || !email) return;
+    setInviteError(null);
+    setActionSuccess(null);
+    if (!name.trim() || !email.trim()) {
+      setInviteError("Preencha o nome completo e o e-mail corporativo.");
+      return;
+    }
+    if (!organization?.id) {
+      setInviteError("Gabinete ativo não identificado.");
+      return;
+    }
 
-    const newMember: TeamRow = {
-      id: `mem-${Date.now()}`,
-      organization_id: organization?.id || "",
-      name,
-      email,
-      phone: "",
-      role: role as any,
-      role_title: roleTitle,
-      status: "invited",
-      active_demands: 0,
-      active_tasks: 0,
-      avatar_initials: name
-        .split(" ")
-        .map((n) => n[0])
-        .join("")
-        .slice(0, 2)
-        .toUpperCase(),
-      joined_at: new Date().toISOString(),
-    };
+    setInviting(true);
+    try {
+      const res = await inviteTeamMemberAction(organization.id, {
+        name: name.trim(),
+        email: email.trim(),
+        roleTitle: roleTitle.trim() || "Assessor Parlamentar",
+        role: role as any,
+      });
 
-    setMembers([...members, newMember]);
-    setIsInviteModalOpen(false);
-    setName("");
-    setEmail("");
+      if (!res.success) {
+        setInviteError(res.error || "Não foi possível enviar o convite.");
+        return;
+      }
+
+      setActionSuccess(
+        res.status === "invited"
+          ? `Convite enviado para ${email.trim()} e registrado no gabinete.`
+          : `${name.trim()} vinculado(a) diretamente à equipe ativa do gabinete.`
+      );
+      setIsInviteModalOpen(false);
+      setName("");
+      setEmail("");
+      setInviteError(null);
+      await loadMembers();
+    } finally {
+      setInviting(false);
+    }
   };
 
   const getRoleBadge = (memberRole: string) => {
@@ -187,9 +262,11 @@ export default function EquipePage() {
         { label: "Equipe do Mandato", current: true },
       ]}
       topbarActions={
-        <Button variant="primary" size="sm" onClick={() => setIsInviteModalOpen(true)}>
-          <Plus className="h-4 w-4 mr-1" /> Convidar Membro
-        </Button>
+        isLeader ? (
+          <Button variant="primary" size="sm" onClick={() => setIsInviteModalOpen(true)}>
+            <Plus className="h-4 w-4 mr-1" /> Convidar Membro
+          </Button>
+        ) : undefined
       }
     >
       <div className="space-y-6">
@@ -202,6 +279,24 @@ export default function EquipePage() {
             </span>
           </div>
         </div>
+
+        {actionError && (
+          <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-red-700 flex items-center justify-between">
+            <span>{actionError}</span>
+            <button type="button" onClick={() => setActionError(null)} className="underline font-semibold cursor-pointer">
+              Fechar
+            </button>
+          </div>
+        )}
+
+        {actionSuccess && (
+          <div className="p-3 rounded-lg border border-green/30 bg-mint/30 text-xs text-green flex items-center justify-between">
+            <span>{actionSuccess}</span>
+            <button type="button" onClick={() => setActionSuccess(null)} className="underline font-semibold cursor-pointer">
+              Fechar
+            </button>
+          </div>
+        )}
 
         <Card>
           <CardHeader className="py-3 px-4 border-b border-line flex flex-row items-center justify-between">
@@ -243,7 +338,7 @@ export default function EquipePage() {
                     <Td>{getRoleBadge(m.role)}</Td>
                     <Td>
                       <span className="text-xs font-semibold text-green">
-                        {m.active_demands} ativas
+                        {m.active_demands} demandas · {m.active_tasks} tarefas
                       </span>
                     </Td>
                     <Td>
@@ -253,26 +348,31 @@ export default function EquipePage() {
                     </Td>
                     <Td className="text-right">
                       <div className="flex items-center justify-end gap-1">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => handleEditOpen(m)}
-                          className="text-xs text-muted hover:text-ink h-7 px-2"
-                          title="Editar Perfil e Acesso"
-                        >
-                          <Edit2 className="h-3.5 w-3.5" />
-                        </Button>
-                        {m.role !== "owner" && m.role !== ("parliamentarian" as any) && (
+                        {(isLeader || m.user_id === currentMembership?.user_id) && (
                           <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => handleDeleteMember(m.id, m.name)}
-                            className="text-xs text-red hover:bg-red/10 h-7 px-2"
-                            title="Remover Acesso"
+                            onClick={() => handleEditOpen(m)}
+                            className="text-xs text-muted hover:text-ink h-7 px-2"
+                            title="Editar Perfil e Acesso"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Edit2 className="h-3.5 w-3.5" />
                           </Button>
                         )}
+                        {isLeader &&
+                          m.user_id !== currentMembership?.user_id &&
+                          m.role !== "owner" &&
+                          m.role !== ("parliamentarian" as any) && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => handleDeleteMember(m.id, m.name)}
+                              className="text-xs text-red hover:bg-red/10 h-7 px-2"
+                              title="Remover Acesso"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
                       </div>
                     </Td>
                   </Tr>
@@ -324,18 +424,25 @@ export default function EquipePage() {
                 onChange={(e) => setRole(e.target.value)}
                 options={[
                   { value: "advisor", label: "Assessor (Atendimentos e Agenda)" },
+                  { value: "staff", label: "Equipe / Atendimento" },
                   { value: "chief_of_staff", label: "Chefe de Gabinete (Acesso Total)" },
                 ]}
               />
             </div>
           </div>
 
+          {inviteError && (
+            <div className="p-2.5 rounded border border-red-200 bg-red-50 text-red-700 text-xs">
+              {inviteError}
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-3 border-t border-line">
-            <Button variant="ghost" type="button" onClick={() => setIsInviteModalOpen(false)}>
+            <Button variant="ghost" type="button" onClick={() => setIsInviteModalOpen(false)} disabled={inviting}>
               Cancelar
             </Button>
-            <Button variant="primary" type="submit">
-              Enviar Convite
+            <Button variant="primary" type="submit" disabled={inviting}>
+              {inviting ? "Enviando..." : "Enviar Convite"}
             </Button>
           </div>
         </form>
@@ -354,6 +461,7 @@ export default function EquipePage() {
               <Input
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
+                disabled={editingMember.user_id !== currentMembership?.user_id}
                 required
               />
             </div>
@@ -364,6 +472,7 @@ export default function EquipePage() {
                 <Input
                   value={editRoleTitle}
                   onChange={(e) => setEditRoleTitle(e.target.value)}
+                  disabled={editingMember.user_id !== currentMembership?.user_id}
                   required
                 />
               </div>
@@ -372,24 +481,27 @@ export default function EquipePage() {
                 <Input
                   value={editPhone}
                   onChange={(e) => setEditPhone(e.target.value)}
+                  disabled={editingMember.user_id !== currentMembership?.user_id}
                   placeholder="(38) 99999-0000"
                 />
               </div>
             </div>
 
-            <div>
-              <label className="font-semibold block mb-1">Papel RBAC *</label>
-              <Select
-                value={editRole}
-                onChange={(e) => setEditRole(e.target.value)}
-                options={[
-                  { value: "advisor", label: "Assessor (Atendimentos e Agenda)" },
-                  { value: "staff", label: "Equipe / Atendimento" },
-                  { value: "chief_of_staff", label: "Chefe de Gabinete" },
-                  { value: "parliamentarian", label: "Titular do Mandato (Parlamentar)" },
-                ]}
-              />
-            </div>
+            {isLeader && (
+              <div>
+                <label className="font-semibold block mb-1">Papel RBAC *</label>
+                <Select
+                  value={editRole}
+                  onChange={(e) => setEditRole(e.target.value)}
+                  options={[
+                    { value: "advisor", label: "Assessor (Atendimentos e Agenda)" },
+                    { value: "staff", label: "Equipe / Atendimento" },
+                    { value: "chief_of_staff", label: "Chefe de Gabinete" },
+                    { value: "parliamentarian", label: "Titular do Mandato (Parlamentar)" },
+                  ]}
+                />
+              </div>
+            )}
 
             <div className="flex justify-end gap-2 pt-3 border-t border-line">
               <Button variant="ghost" type="button" onClick={() => setEditingMember(null)}>

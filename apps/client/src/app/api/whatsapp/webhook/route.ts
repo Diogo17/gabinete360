@@ -1,7 +1,15 @@
+import { createHash, timingSafeEqual } from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { extractPhoneFromJid, extractTextFromApiContent } from "@/lib/whatsapp/client";
 import { withSpan } from "@/lib/telemetry";
+
+function verifyWebhookSecret(provided: string | null, expected: string): boolean {
+  if (!provided) return false;
+  const providedDigest = createHash("sha256").update(provided).digest();
+  const expectedDigest = createHash("sha256").update(expected).digest();
+  return timingSafeEqual(providedDigest, expectedDigest);
+}
 
 function getAdminSupabase() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -25,10 +33,10 @@ export async function POST(req: NextRequest) {
     }
 
     const providedSecret =
-      req.nextUrl.searchParams.get("secret") ||
       req.headers.get("x-webhook-secret") ||
-      req.headers.get("apikey");
-    if (providedSecret !== webhookSecret) {
+      req.headers.get("apikey") ||
+      req.nextUrl.searchParams.get("secret");
+    if (!verifyWebhookSecret(providedSecret, webhookSecret)) {
       return NextResponse.json({ error: "Unauthorized webhook" }, { status: 401 });
     }
 

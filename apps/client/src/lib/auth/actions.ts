@@ -1,8 +1,10 @@
 "use server";
 
 import { redirect } from "next/navigation";
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { createClient } from "../supabase/server";
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface AuthActionResult {
   success: boolean;
@@ -107,17 +109,42 @@ export async function getCurrentMembership(organizationId?: string) {
 
   if (!user) return null;
 
+  let targetOrgId = organizationId;
+  if (!targetOrgId) {
+    try {
+      const cookieStore = await cookies();
+      const cookieOrg = cookieStore.get("gabinete360_org_id")?.value;
+      if (cookieOrg && UUID_REGEX.test(cookieOrg)) {
+        targetOrgId = cookieOrg;
+      }
+    } catch {
+      // Ignora caso cookies não esteja acessível
+    }
+  }
+
   let query = supabase
     .from("memberships")
     .select("*, profile:profiles(*)")
     .eq("user_id", user.id)
     .eq("status", "active");
 
-  if (organizationId) {
-    query = query.eq("organization_id", organizationId);
+  if (targetOrgId) {
+    const { data: targeted } = await query
+      .eq("organization_id", targetOrgId)
+      .limit(1)
+      .maybeSingle();
+    if (targeted) return targeted;
+    if (organizationId) return null;
   }
 
-  const { data, error } = await query.maybeSingle();
+  const { data, error } = await supabase
+    .from("memberships")
+    .select("*, profile:profiles(*)")
+    .eq("user_id", user.id)
+    .eq("status", "active")
+    .order("created_at", { ascending: true })
+    .limit(1)
+    .maybeSingle();
 
   if (error || !data) {
     return null;

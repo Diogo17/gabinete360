@@ -28,6 +28,19 @@ const OrganizationContext = createContext<OrganizationContextValue | undefined>(
 
 const CONTEXT_TIMEOUT_MS = 8000;
 
+function persistActiveOrgCookie(organizationId: string | null) {
+  if (typeof document === "undefined") return;
+  const secureFlag =
+    typeof window !== "undefined" && window.location.protocol === "https:" ? "; Secure" : "";
+  if (organizationId) {
+    document.cookie = `gabinete360_org_id=${encodeURIComponent(
+      organizationId
+    )}; path=/; max-age=2592000; SameSite=Lax${secureFlag}`;
+  } else {
+    document.cookie = `gabinete360_org_id=; path=/; max-age=0; SameSite=Lax${secureFlag}`;
+  }
+}
+
 async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -174,6 +187,7 @@ export function OrganizationProvider({
           created_at: targetMembership.created_at,
           profile: profileData || null,
         });
+        persistActiveOrgCookie(orgObj?.id || null);
         await loadParliamentaryProfile(orgObj?.id);
       }
     } catch (err) {
@@ -205,6 +219,7 @@ export function OrganizationProvider({
           setMembership(null);
           setParliamentaryProfile(null);
           setAvailableOrganizations([]);
+          persistActiveOrgCookie(null);
           setIsLoading(false);
         }
       });
@@ -247,6 +262,7 @@ export function OrganizationProvider({
 
         setSlug(targetSlug);
         setOrganization(targetOrg);
+        persistActiveOrgCookie(targetOrg.id);
         if (mem) {
           setMembership({
             id: mem.id,

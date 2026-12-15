@@ -46,6 +46,7 @@ import {
   AlertCircle,
   RefreshCw,
   FolderOpen,
+  Sparkles,
 } from "lucide-react";
 import { demandSchema, validateForm } from "../lib/validation/schemas";
 
@@ -76,8 +77,27 @@ export default function ClientDashboardPage() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [demandsList, setDemandsList] = useState<DashboardDemand[]>([]);
   const [agendaEvents, setAgendaEvents] = useState<DashboardAgendaEvent[]>([]);
+  const [activeTasksCount, setActiveTasksCount] = useState(0);
   const [dailySummary, setDailySummary] = useState<string | null>(null);
   const [loadingSummary, setLoadingSummary] = useState(false);
+
+  const territorialStats = React.useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const d of demandsList) {
+      const bairro = (d.neighborhood || "").trim();
+      if (!bairro || bairro === "Não informado") continue;
+      counts.set(bairro, (counts.get(bairro) ?? 0) + 1);
+    }
+    const entries = Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5);
+    const total = entries.reduce((sum, [, count]) => sum + count, 0) || 1;
+    return entries.map(([neighborhood, count]) => ({
+      neighborhood,
+      count,
+      percentage: Math.round((count / total) * 100),
+    }));
+  }, [demandsList]);
 
   const handleGenerateSummary = async () => {
     setLoadingSummary(true);
@@ -144,6 +164,7 @@ export default function ClientDashboardPage() {
     if (!organization?.id) {
       setDemandsList([]);
       setAgendaEvents([]);
+      setActiveTasksCount(0);
       setUiState("normal");
       return;
     }
@@ -151,7 +172,7 @@ export default function ClientDashboardPage() {
     setUiState("loading");
     try {
       const supabase = createClient();
-      const [demandsRes, agendaRes] = await Promise.all([
+      const [demandsRes, agendaRes, tasksRes] = await Promise.all([
         supabase
           .from("demands")
           .select("id, protocol, title, status, priority, location_text")
@@ -165,6 +186,11 @@ export default function ClientDashboardPage() {
           .gte("starts_at", new Date().toISOString())
           .order("starts_at", { ascending: true })
           .limit(3),
+        supabase
+          .from("tasks")
+          .select("id, status")
+          .eq("organization_id", organization.id)
+          .neq("status", "done"),
       ]);
 
       // Se a tabela ainda estiver vazia ou com erro de permissão RLS inicial, exibe o painel com contadores zerados
@@ -172,6 +198,7 @@ export default function ClientDashboardPage() {
         console.warn("[Dashboard] Consulta de demandas retornou:", demandsRes.error.message);
         setDemandsList([]);
         setAgendaEvents((agendaRes.data || []) as DashboardAgendaEvent[]);
+        setActiveTasksCount(tasksRes.error ? 0 : (tasksRes.data || []).length);
         setUiState("normal");
         return;
       }
@@ -189,11 +216,13 @@ export default function ClientDashboardPage() {
 
       setDemandsList(mappedDemands);
       setAgendaEvents((agendaRes.data || []) as DashboardAgendaEvent[]);
+      setActiveTasksCount(tasksRes.error ? 0 : (tasksRes.data || []).length);
       setUiState("normal");
     } catch {
       // Fallback resiliente: nunca trava a página inteira em tela de erro
       setDemandsList([]);
       setAgendaEvents([]);
+      setActiveTasksCount(0);
       setUiState("normal");
     }
   }, [organization?.id, isOrgLoading]);
@@ -290,11 +319,41 @@ export default function ClientDashboardPage() {
             </p>
           </div>
           <div className="flex items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleGenerateSummary}
+              disabled={loadingSummary}
+            >
+              <Sparkles className="h-3.5 w-3.5 mr-1 text-green" />
+              {loadingSummary ? "Gerando resumo..." : "Resumo IA do Dia"}
+            </Button>
             <Badge variant="green" dot>
               Gabinete Conectado
             </Badge>
           </div>
         </div>
+
+        {dailySummary !== null && (
+          <Card className="border-green/30 bg-mint/20">
+            <CardHeader className="py-2.5 px-4 border-b border-green/15 flex-row items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-bold text-green">
+                <Sparkles className="h-3.5 w-3.5" /> Resumo Operacional do Gabinete (IA)
+              </div>
+              <button
+                type="button"
+                onClick={() => setDailySummary(null)}
+                className="text-xs text-muted hover:text-ink cursor-pointer"
+              >
+                Fechar
+              </button>
+            </CardHeader>
+            <CardContent className="p-4 text-xs text-ink whitespace-pre-line leading-relaxed">
+              {dailySummary || "Sintetizando prioridades do mandato..."}
+            </CardContent>
+          </Card>
+        )}
 
         {/* FEEDBACK STATES */}
         {uiState === "loading" && (
@@ -360,8 +419,8 @@ export default function ClientDashboardPage() {
               />
               <StatCard
                 label="Tarefas da equipe"
-                value="0"
-                caption="Nenhuma tarefa registrada"
+                value={String(activeTasksCount)}
+                caption={activeTasksCount > 0 ? "Tarefas em aberto na equipe" : "Nenhuma tarefa pendente"}
                 icon={<CheckSquare className="h-4 w-4" />}
               />
             </div>
@@ -640,9 +699,28 @@ export default function ClientDashboardPage() {
                     <p className="text-xs text-muted">Demandas por bairro do município</p>
                   </CardHeader>
                   <CardContent className="space-y-3">
-                    <p className="text-xs text-muted">
-                      Os indicadores territoriais serão exibidos conforme os atendimentos forem registrados por bairro.
-                    </p>
+                    {territorialStats.length === 0 ? (
+                      <p className="text-xs text-muted">
+                        Os indicadores territoriais serão exibidos conforme os atendimentos forem registrados por bairro.
+                      </p>
+                    ) : (
+                      territorialStats.map((item) => (
+                        <div key={item.neighborhood} className="space-y-1">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-medium text-ink truncate">{item.neighborhood}</span>
+                            <span className="text-muted font-mono">
+                              {item.count} ({item.percentage}%)
+                            </span>
+                          </div>
+                          <div className="h-1.5 rounded-full bg-paper overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-green transition-all"
+                              style={{ width: `${item.percentage}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))
+                    )}
                   </CardContent>
                 </Card>
               </div>

@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { updateMasterSession } from "./lib/supabase/middleware";
+import { findActiveMasterAdmin } from "./lib/auth/master-admin";
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -15,15 +16,23 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // 2. Supabase session update
+  // 2. Supabase session update + active Master Admin & AAL2 verification (no cookie-only bypass)
   const { supabaseResponse, user, supabase } = await updateMasterSession(request);
 
-  // Require real Supabase authenticated user (no cookie-only bypass)
-  const hasAdminAuth = user !== null;
+  const hasAuthSession = user !== null && supabase !== null;
+  let hasActiveMasterAdmin = false;
+  let adminCheckConfigured = false;
   let hasMfaVerified = false;
-  if (hasAdminAuth) {
-    const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
-    hasMfaVerified = aalData?.currentLevel === "aal2";
+
+  if (hasAuthSession && user && supabase) {
+    const adminCheck = await findActiveMasterAdmin(user.id);
+    adminCheckConfigured = adminCheck.configured;
+    hasActiveMasterAdmin = adminCheck.configured && adminCheck.admin !== null;
+
+    if (hasActiveMasterAdmin) {
+      const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+      hasMfaVerified = aalData?.currentLevel === "aal2";
+    }
   }
 
   const isAuthRoute = pathname === "/login" || pathname.startsWith("/auth");
@@ -31,10 +40,10 @@ export async function middleware(request: NextRequest) {
 
   // If on login page
   if (isAuthRoute) {
-    if (hasAdminAuth && hasMfaVerified) {
+    if (hasAuthSession && hasActiveMasterAdmin && hasMfaVerified) {
       return NextResponse.redirect(new URL("/master", request.url));
     }
-    if (hasAdminAuth && !hasMfaVerified) {
+    if (hasAuthSession && hasActiveMasterAdmin && !hasMfaVerified) {
       return NextResponse.redirect(new URL("/master/mfa", request.url));
     }
     return supabaseResponse;
@@ -42,8 +51,14 @@ export async function middleware(request: NextRequest) {
 
   // If on MFA challenge page
   if (isMfaRoute) {
-    if (!hasAdminAuth) {
+    if (!hasAuthSession) {
       return NextResponse.redirect(new URL("/master/login", request.url));
+    }
+    if (!adminCheckConfigured) {
+      return NextResponse.redirect(new URL("/master/login?error=admin_unconfigured", request.url));
+    }
+    if (!hasActiveMasterAdmin) {
+      return NextResponse.redirect(new URL("/master/login?error=forbidden", request.url));
     }
     if (hasMfaVerified) {
       return NextResponse.redirect(new URL("/master", request.url));
@@ -66,15 +81,22 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith("/suporte");
 
   if (isProtectedRoute) {
-    // If not authenticated, redirect to login with error parameter
-    if (!hasAdminAuth) {
+    if (!hasAuthSession) {
       const loginUrl = new URL("/master/login", request.url);
       loginUrl.searchParams.set("error", "unauthorized");
       loginUrl.searchParams.set("redirectedFrom", pathname);
       return NextResponse.redirect(loginUrl);
     }
 
-    // If authenticated but MFA has not been satisfied, force MFA step-up
+    if (!adminCheckConfigured) {
+      return NextResponse.redirect(new URL("/master/login?error=admin_unconfigured", request.url));
+    }
+
+    if (!hasActiveMasterAdmin) {
+      return NextResponse.redirect(new URL("/master/login?error=forbidden", request.url));
+    }
+
+    // If authenticated active Master Admin has not satisfied MFA AAL2, force MFA step-up
     if (!hasMfaVerified) {
       return NextResponse.redirect(new URL("/master/mfa", request.url));
     }

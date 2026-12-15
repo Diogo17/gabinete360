@@ -75,7 +75,10 @@ function buildWebhookUrl(origin: string): string {
   const appUrl = (process.env.NEXT_PUBLIC_APP_URL || origin).replace(/\/$/, "");
   const base = `${appUrl}/api/whatsapp/webhook`;
   const secret = process.env.WHATSAPP_WEBHOOK_SECRET;
-  return secret ? `${base}?secret=${encodeURIComponent(secret)}` : base;
+  if (!secret) {
+    throw new Error("WHATSAPP_WEBHOOK_SECRET não configurada no servidor.");
+  }
+  return `${base}?secret=${encodeURIComponent(secret)}`;
 }
 
 /**
@@ -235,10 +238,14 @@ export async function GET(req: NextRequest) {
       ...(apiHealth ? { ping: apiHealth, apiUrl: nodeConfig.baseUrl } : {}),
     });
   } catch (error) {
-    return NextResponse.json({
-      status: "disconnected",
-      error: error instanceof Error ? error.message : "Erro ao consultar instância",
-    });
+    return NextResponse.json(
+      {
+        status: "error",
+        transientError: true,
+        error: error instanceof Error ? error.message : "Erro ao consultar instância",
+      },
+      { status: 502 }
+    );
   }
 }
 

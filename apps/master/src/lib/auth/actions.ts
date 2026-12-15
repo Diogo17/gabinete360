@@ -3,6 +3,7 @@
 import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
 import { createClient } from "../supabase/server";
+import { findActiveMasterAdmin, type ActiveMasterAdmin } from "./master-admin";
 
 export interface MasterAuthResult {
   success: boolean;
@@ -62,24 +63,31 @@ export async function adminLogin(formData: FormData): Promise<MasterAuthResult> 
     password,
   });
 
-  if (error) {
+  if (error || !data?.user) {
     return {
       success: false,
-      error: error.message || "Acesso administrativo negado.",
+      error: error?.message || "Acesso administrativo negado.",
     };
   }
 
-  // All Master Admins require mandatory TOTP MFA step-up verification
-  const cookieStore = await cookies();
-  cookieStore.set("master_admin_auth", "true", {
-    path: "/",
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    maxAge: 3600 * 8,
-  });
+  const adminCheck = await findActiveMasterAdmin(data.user.id);
+  if (!adminCheck.configured) {
+    await supabase.auth.signOut();
+    return {
+      success: false,
+      error: "Control Plane sem SUPABASE_SERVICE_ROLE_KEY configurada no servidor.",
+    };
+  }
 
-  // Redirect to MFA step 2 challenge
+  if (!adminCheck.admin) {
+    await supabase.auth.signOut();
+    return {
+      success: false,
+      error: "Acesso negado: conta autenticada não possui perfil ativo em platform_admins.",
+    };
+  }
+
+  // Redirect to MFA step 2 challenge (verificação real via Supabase AAL2)
   redirect("/mfa");
 }
 
@@ -168,18 +176,34 @@ export async function adminSignOut(): Promise<void> {
 }
 
 /**
- * Retrieve master admin session and verification state.
+ * Retrieve master admin session and real Supabase AAL2 verification state.
  */
-export async function getMasterAdminSession() {
-  const cookieStore = await cookies();
-  const mfaVerified = cookieStore.get("master_mfa_verified")?.value === "true";
+export async function getMasterAdminSession(): Promise<{
+  user: any;
+  admin: ActiveMasterAdmin | null;
+  mfaVerified: boolean;
+}> {
   const supabase = await createClient();
   const {
     data: { user },
+    error: authError,
   } = await supabase.auth.getUser();
+
+  if (authError || !user) {
+    return { user: null, admin: null, mfaVerified: false };
+  }
+
+  const adminCheck = await findActiveMasterAdmin(user.id);
+  if (!adminCheck.configured || !adminCheck.admin) {
+    return { user, admin: null, mfaVerified: false };
+  }
+
+  const { data: aalData } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+  const mfaVerified = aalData?.currentLevel === "aal2";
 
   return {
     user,
+    admin: adminCheck.admin,
     mfaVerified,
   };
 }

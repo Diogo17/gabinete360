@@ -56,24 +56,47 @@ declare
   v_citizen_id uuid := null;
   v_demand_id uuid;
   v_is_member boolean;
+  v_valid_workspace boolean;
+  v_priority text;
   v_result jsonb;
 begin
   v_user_id := auth.uid();
 
-  -- Validação de autorização no tenant (Operational Isolation)
-  if v_user_id is not null then
-    select exists (
-      select 1 from public.memberships
-      where organization_id = p_org_id
-        and user_id = v_user_id
-        and status = 'active'
-    ) into v_is_member;
-
-    if not v_is_member then
-      raise exception 'Acesso negado: Usuário autenticado não pertence à organização especificada.'
-        using errcode = '42501';
-    end if;
+  -- Exige usuário autenticado e pertencente à organização (Operational Isolation)
+  if v_user_id is null then
+    raise exception 'Não autorizado: autenticação obrigatória.'
+      using errcode = '42501';
   end if;
+
+  select exists (
+    select 1 from public.memberships
+    where organization_id = p_org_id
+      and user_id = v_user_id
+      and status = 'active'
+  ) into v_is_member;
+
+  if not v_is_member then
+    raise exception 'Acesso negado: Usuário autenticado não pertence à organização especificada.'
+      using errcode = '42501';
+  end if;
+
+  select exists (
+    select 1 from public.workspaces
+    where id = p_workspace_id
+      and organization_id = p_org_id
+      and status = 'active'
+  ) into v_valid_workspace;
+
+  if not v_valid_workspace then
+    raise exception 'Workspace inválido para a organização especificada.'
+      using errcode = '23503';
+  end if;
+
+  v_priority := case
+    when lower(coalesce(p_priority, 'medium')) = 'normal' then 'medium'
+    when lower(p_priority) in ('low', 'medium', 'high', 'urgent') then lower(p_priority)
+    else 'medium'
+  end;
 
   -- 1. Criação ou busca de Cidadão (se dados de contato fornecidos)
   if p_citizen_name is not null and trim(p_citizen_name) <> '' then
@@ -92,12 +115,14 @@ begin
         organization_id,
         name,
         phone,
-        neighborhood
+        neighborhood,
+        created_by
       ) values (
         p_org_id,
         trim(p_citizen_name),
         nullif(trim(p_citizen_phone), ''),
-        nullif(trim(p_citizen_neighborhood), '')
+        nullif(trim(p_citizen_neighborhood), ''),
+        v_user_id
       ) returning id into v_citizen_id;
     end if;
   end if;
@@ -107,18 +132,26 @@ begin
     organization_id,
     workspace_id,
     created_by,
+    citizen_id,
+    category_id,
     title,
     description,
     status,
-    classification
+    classification,
+    priority,
+    location_text
   ) values (
     p_org_id,
     p_workspace_id,
-    coalesce(v_user_id, '00000000-0000-0000-0000-000000000000'::uuid),
+    v_user_id,
+    v_citizen_id,
+    p_category_id,
     trim(p_title),
     p_description,
     'received',
-    coalesce(p_classification, 'internal')
+    coalesce(p_classification, 'internal'),
+    v_priority,
+    nullif(trim(p_citizen_neighborhood), '')
   ) returning id into v_demand_id;
 
   -- 3. Inserção obrigatória na trilha imutável de eventos (Auditoria)
@@ -129,7 +162,7 @@ begin
     from_status,
     to_status,
     actor_user_id,
-    notes
+    note
   ) values (
     p_org_id,
     v_demand_id,
@@ -157,7 +190,8 @@ exception
 end;
 $$;
 
--- Permite execução para usuários autenticados
+-- Permite execução apenas para usuários autenticados
+revoke all on function public.register_demand_transactional from public, anon;
 grant execute on function public.register_demand_transactional to authenticated;
 
 commit;

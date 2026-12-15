@@ -1,6 +1,7 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import Link from "next/link";
 import {
   Card,
   CardHeader,
@@ -20,6 +21,17 @@ export default function MasterLoginPage() {
   const [password, setPassword] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    const errParam = new URLSearchParams(window.location.search).get("error");
+    if (errParam === "forbidden") {
+      setErrorMsg("Acesso negado: sua conta não é administradora ativa do Control Plane.");
+    } else if (errParam === "admin_unconfigured") {
+      setErrorMsg("Painel Master indisponível: SUPABASE_SERVICE_ROLE_KEY ausente no servidor.");
+    } else if (errParam === "unauthorized") {
+      setErrorMsg("Autenticação administrativa obrigatória para acessar esta rota.");
+    }
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -175,12 +187,12 @@ export default function MasterLoginPage() {
                     <span>suporte@dmiastudio.com</span>
                   </button>
 
-                  <a
+                  <Link
                     href="/dashboard"
                     className="col-span-2 p-1.5 rounded border border-ink/20 bg-ink/5 hover:bg-ink/10 text-center font-bold text-ink grid place-items-center transition-colors text-[11px]"
                   >
                     ⚡ Entrar Direto no Dashboard Master (Demo)
-                  </a>
+                  </Link>
                 </div>
               </div>
             )}

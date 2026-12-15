@@ -2,6 +2,22 @@
 
 import { revalidatePath } from "next/cache";
 import { createAdminClient, createClient } from "../supabase/server";
+import { findActiveMasterAdmin } from "../auth/master-admin";
+
+function safeHttpUrl(value: string | undefined, allowRelative = false): string | null {
+  if (!value) return null;
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  if (allowRelative && trimmed.startsWith("/") && !trimmed.startsWith("//")) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.toString() : null;
+  } catch {
+    return null;
+  }
+}
 
 async function requireMasterAdmin(): Promise<{ ok: true; userId: string } | { ok: false; error: string }> {
   const userClient = await createClient();
@@ -14,16 +30,17 @@ async function requireMasterAdmin(): Promise<{ ok: true; userId: string } | { ok
     return { ok: false, error: "Não autorizado. Faça login no Painel Master." };
   }
 
-  const adminClient = await createAdminClient();
-  const { data: adminRow } = await adminClient
-    .from("platform_admins")
-    .select("id")
-    .eq("user_id", user.id)
-    .eq("is_active", true)
-    .maybeSingle();
-
-  if (!adminRow) {
+  const adminCheck = await findActiveMasterAdmin(user.id);
+  if (!adminCheck.configured) {
+    return { ok: false, error: "Configuração administrativa ausente no servidor." };
+  }
+  if (!adminCheck.admin) {
     return { ok: false, error: "Acesso negado. Usuário não é administrador ativo da plataforma." };
+  }
+
+  const { data: aalData } = await userClient.auth.mfa.getAuthenticatorAssuranceLevel();
+  if (aalData?.currentLevel !== "aal2") {
+    return { ok: false, error: "AAL2_REQUIRED: Verificação MFA TOTP obrigatória para esta ação." };
   }
 
   return { ok: true, userId: user.id };
@@ -80,9 +97,9 @@ export async function upsertConnectionConfig(input: ConnectionConfigInput) {
       municipality: input.municipality,
       state: input.state,
       parliamentarian_name: input.parliamentarianName || null,
-      avatar_url: input.avatarUrl || null,
+      avatar_url: safeHttpUrl(input.avatarUrl, true),
       description: input.description || null,
-      agenda_sync_url: input.agendaSyncUrl || null,
+      agenda_sync_url: safeHttpUrl(input.agendaSyncUrl),
       status: "active",
     };
 
@@ -138,7 +155,7 @@ export async function addLegislativeItemFromMaster(input: LegislativeLinkInput) 
         year: yearMatch ? Number(yearMatch) : new Date().getFullYear(),
         title: input.title,
         summary: input.description || input.title,
-        official_source_url: input.externalUrl || null,
+        official_source_url: safeHttpUrl(input.externalUrl),
         authorship: input.authorName || null,
         status: "protocol_submitted",
         is_public: true,

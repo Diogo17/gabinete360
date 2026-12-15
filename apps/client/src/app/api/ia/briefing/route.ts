@@ -85,7 +85,7 @@ export async function POST(req: NextRequest) {
         .from("demands")
         .select("id, title, priority, status, created_at")
         .eq("organization_id", orgId)
-        .in("status", ["received", "in_progress", "pending"])
+        .in("status", ["received", "triage", "in_progress", "waiting"])
         .order("created_at", { ascending: false })
         .limit(10),
       supabase

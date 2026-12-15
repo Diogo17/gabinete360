@@ -1,3 +1,5 @@
+import { escapeHtml, safeHttpUrl } from "../security/sanitize";
+
 /**
  * Gera visualização oficial pronta para impressão / salvar como PDF
  * respeitando a identidade institucional do mandato.
@@ -16,16 +18,24 @@ export function openOfficialDocumentPrintView(params: {
   const win = window.open("", "_blank", "width=850,height=950");
   if (!win) return;
 
-  const logoHtml = params.logoUrl
-    ? `<img src="${params.logoUrl}" alt="Brasão" style="height:64px;object-fit:contain;margin-bottom:8px;" />`
+  const safeLogoUrl = safeHttpUrl(params.logoUrl, { allowRelative: true });
+  const logoHtml = safeLogoUrl
+    ? `<img src="${escapeHtml(safeLogoUrl)}" alt="Brasão" style="height:64px;object-fit:contain;margin-bottom:8px;" />`
     : "";
+
+  const safeKindLabel = escapeHtml(params.kindLabel);
+  const safeNumber = escapeHtml(params.number);
+  const safeInstitution = escapeHtml(params.institutionName);
+  const safeLegislator = escapeHtml(params.legislatorName);
+  const safeTitle = escapeHtml(params.title);
+  const safeContent = escapeHtml(params.content);
 
   win.document.write(`
     <!DOCTYPE html>
     <html lang="pt-BR">
       <head>
         <meta charset="utf-8" />
-        <title>${params.kindLabel} ${params.number}</title>
+        <title>${safeKindLabel} ${safeNumber}</title>
         <style>
           body { font-family: Georgia, serif; margin: 48px; color: #172B27; line-height: 1.6; }
           header { text-align: center; border-bottom: 2px solid #176B52; padding-bottom: 16px; margin-bottom: 32px; }
@@ -40,15 +50,15 @@ export function openOfficialDocumentPrintView(params: {
       <body>
         <header>
           ${logoHtml}
-          <h1>${params.institutionName}</h1>
-          <div class="meta">Gabinete Parlamentar · ${params.legislatorName}</div>
+          <h1>${safeInstitution}</h1>
+          <div class="meta">Gabinete Parlamentar · ${safeLegislator}</div>
         </header>
-        <h2>${params.kindLabel} nº ${params.number}</h2>
-        <p><strong>Assunto:</strong> ${params.title}</p>
-        <div class="content">${params.content}</div>
+        <h2>${safeKindLabel} nº ${safeNumber}</h2>
+        <p><strong>Assunto:</strong> ${safeTitle}</p>
+        <div class="content">${safeContent}</div>
         <footer>
           <div class="sig-line"></div>
-          <div><strong>${params.legislatorName}</strong></div>
+          <div><strong>${safeLegislator}</strong></div>
           <div class="meta">Documento gerado via Gabinete Digital 360°</div>
         </footer>
         <script>window.onload = () => window.print();</script>

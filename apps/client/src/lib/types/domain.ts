@@ -99,7 +99,7 @@ export interface DemoTask {
   workspace_id: string;
   title: string;
   description?: string;
-  status: "pending" | "in_progress" | "review" | "completed" | "cancelled";
+  status: "todo" | "pending" | "in_progress" | "review" | "done" | "completed" | "cancelled";
   priority: "low" | "normal" | "medium" | "high" | "urgent";
   assigned_to: string;
   assigned_name: string;

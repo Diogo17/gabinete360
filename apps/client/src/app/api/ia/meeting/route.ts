@@ -4,6 +4,7 @@ import { createClient } from "@/lib/supabase/server";
 import { checkRateLimitAsync } from "@/lib/rate-limit";
 
 const MeetingSchema = z.object({
+  organizationId: z.string().uuid("organizationId inválido.").optional(),
   title: z.string().trim().min(3).max(200),
   notes: z.string().trim().min(10).max(12000),
 });
@@ -23,13 +24,28 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
     }
 
-    const { data: membership } = await supabase
+    const body = await req.json();
+    const parsed = MeetingSchema.safeParse(body);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Parâmetros inválidos.", details: parsed.error.flatten() },
+        { status: 400 }
+      );
+    }
+
+    const { organizationId, title, notes } = parsed.data;
+
+    let membershipQuery = supabase
       .from("memberships")
       .select("organization_id")
       .eq("user_id", user.id)
-      .eq("status", "active")
-      .limit(1)
-      .maybeSingle();
+      .eq("status", "active");
+
+    if (organizationId) {
+      membershipQuery = membershipQuery.eq("organization_id", organizationId);
+    }
+
+    const { data: membership } = await membershipQuery.limit(1).maybeSingle();
 
     if (!membership) {
       return NextResponse.json({ error: "Acesso negado." }, { status: 403 });
@@ -46,45 +62,43 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const body = await req.json();
-    const parsed = MeetingSchema.safeParse(body);
-    if (!parsed.success) {
-      return NextResponse.json(
-        { error: "Parâmetros inválidos.", details: parsed.error.flatten() },
-        { status: 400 }
-      );
-    }
-
-    const { title, notes } = parsed.data;
     const apiKey = process.env.GEMINI_API_KEY;
-    const geminiModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
-    let draftMinutes = `Ata Preliminar — ${title}\n\nResumo:\n${notes.slice(0, 500)}`;
-
-    if (apiKey) {
-      const aiRes = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${apiKey}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            systemInstruction: {
-              parts: [
-                {
-                  text: "Você é o Meeting Assistant do Gabinete Digital 360°. Gere uma ata preliminar objetiva com: 1) Resumo, 2) Decisões, 3) Próximos passos e responsáveis.",
-                },
-              ],
-            },
-            contents: [{ role: "user", parts: [{ text: `Título: ${title}\n\nNotas:\n${notes}` }] }],
-            generationConfig: { temperature: 0.3, maxOutputTokens: 900 },
-          }),
-        }
+    if (!apiKey) {
+      return NextResponse.json(
+        { error: "GEMINI_API_KEY não configurada no ambiente." },
+        { status: 500 }
       );
-
-      if (aiRes.ok) {
-        const aiJson = await aiRes.json();
-        draftMinutes = aiJson?.candidates?.[0]?.content?.parts?.[0]?.text ?? draftMinutes;
-      }
     }
+
+    const geminiModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+    const aiRes = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${apiKey}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          systemInstruction: {
+            parts: [
+              {
+                text: "Você é o Meeting Assistant do Gabinete Digital 360°. Gere uma ata preliminar objetiva com: 1) Resumo, 2) Decisões, 3) Próximos passos e responsáveis.",
+              },
+            ],
+          },
+          contents: [{ role: "user", parts: [{ text: `Título: ${title}\n\nNotas:\n${notes}` }] }],
+          generationConfig: { temperature: 0.3, maxOutputTokens: 900 },
+        }),
+      }
+    );
+
+    if (!aiRes.ok) {
+      return NextResponse.json(
+        { error: "Falha ao gerar ata preliminar no provedor de IA." },
+        { status: 502 }
+      );
+    }
+
+    const aiJson = await aiRes.json();
+    const draftMinutes = aiJson?.candidates?.[0]?.content?.parts?.[0]?.text || "";
 
     return NextResponse.json({
       success: true,

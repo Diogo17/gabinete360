@@ -42,7 +42,7 @@ import {
 } from "lucide-react";
 import { type DemoDemand } from "../../lib/types/domain";
 import { demandSchema, validateForm } from "../../lib/validation/schemas";
-import { createDemandAction, getDemandsAction } from "../../lib/actions/demands";
+import { createDemandAction, getDemandsAction, updateDemandStatusAction } from "../../lib/actions/demands";
 
 export default function DemandasPage() {
   const [demands, setDemands] = useState<DemoDemand[]>([]);
@@ -152,12 +152,20 @@ export default function DemandasPage() {
         priority: priority === "normal" ? "medium" : (priority as any),
       });
 
-      const protocolCode = saveResult.data?.id
-        ? `DEM-${saveResult.data.id.slice(0, 8).toUpperCase()}`
-        : `DEM-${Date.now().toString().slice(-6)}`;
+      if (!saveResult.success) {
+        setFormErrors({
+          submit: saveResult.error || "Não foi possível gravar o atendimento no banco de dados.",
+        });
+        return;
+      }
+
+      const persistedId = saveResult.data?.id || saveResult.data?.demand_id;
+      const protocolCode =
+        saveResult.data?.protocol ||
+        (persistedId ? `DEM-${String(persistedId).slice(0, 8).toUpperCase()}` : `DEM-${Date.now().toString().slice(-6)}`);
 
       const newDemand: DemoDemand = {
-        id: saveResult.data?.id || `dem-${Date.now()}`,
+        id: persistedId,
         organization_id: saveResult.data?.organization_id || "",
         workspace_id: saveResult.data?.workspace_id || "",
         protocol: protocolCode,
@@ -166,9 +174,9 @@ export default function DemandasPage() {
         title,
         description,
         category: category as any,
-        priority: priority as any,
+        priority: (priority === "normal" ? "medium" : priority) as any,
         status: "received",
-        classification: "public",
+        classification: "internal",
         neighborhood,
         location_text: neighborhood,
         assigned_to: "",
@@ -180,24 +188,36 @@ export default function DemandasPage() {
       };
 
       setDemands([newDemand, ...demands]);
+      setUiState("normal");
       setIsNewModalOpen(false);
       setTitle("");
       setCitizenName("");
       setDescription("");
       setFormErrors({});
     } catch (err) {
-      console.error("Erro ao persistir demanda:", err);
+      setFormErrors({
+        submit: err instanceof Error ? err.message : "Erro ao persistir demanda.",
+      });
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const handleStatusChange = (id: string, newStatus: DemoDemand["status"]) => {
+  const handleStatusChange = async (id: string, newStatus: DemoDemand["status"]) => {
+    const previous = demands;
+    const previousSelected = selectedDemand;
+
     setDemands((prev) =>
       prev.map((d) => (d.id === id ? { ...d, status: newStatus, updated_at: new Date().toISOString() } : d))
     );
     if (selectedDemand && selectedDemand.id === id) {
       setSelectedDemand((prev) => (prev ? { ...prev, status: newStatus } : null));
+    }
+
+    const res = await updateDemandStatusAction(id, newStatus);
+    if (!res.success) {
+      setDemands(previous);
+      setSelectedDemand(previousSelected);
     }
   };
 
@@ -561,6 +581,11 @@ export default function DemandasPage() {
         title="Registrar Novo Atendimento"
       >
         <form onSubmit={handleCreateDemand} className="space-y-4 text-xs">
+          {formErrors.submit && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-red">
+              {formErrors.submit}
+            </div>
+          )}
           <div>
             <label className="font-semibold block mb-1">Assunto / Título *</label>
             <Input
