@@ -19,6 +19,7 @@
    - `008_public_portal_and_profile_sync.sql`
    - `009_security_rls_and_rpc_fixes.sql`
    - `010_memberships_team_and_legislative_grants.sql`
+   - `011_rls_initplan_hardening_and_control_plane_sync.sql`
 3. Caso utilize o módulo de WhatsApp, execute também na sequência:
    - `supabase/migrations/20261125_whatsapp_integration.sql`
    - `supabase/migrations/20261126_whatsapp_rls.sql`
@@ -102,4 +103,5 @@ insert into public.profiles (
 Caso deseje que o Painel Master (`/master`) também utilize o schema segregado na mesma instância:
 1. Execute `supabase/control-plane/migrations/001_control_plane_foundation.sql`.
 2. Execute `supabase/004_monoproject_hardened_schema_segregation.sql` para mover as tabelas de governança para o schema `control_plane`.
-3. Isso criará o catálogo de planos, módulos, monitoramento e provisionamento de novos gabinetes.
+3. Em **Project Settings → Data API → Exposed schemas**, adicione `control_plane` à lista (o schema permanece inacessível para `anon` e `authenticated` graças aos `REVOKE ALL` da Migration `004`, sendo acessível apenas via `SUPABASE_SERVICE_ROLE_KEY`).
+4. Isso habilitará o catálogo de planos, módulos, monitoramento, auditoria e provisionamento de novos gabinetes no Console Master.

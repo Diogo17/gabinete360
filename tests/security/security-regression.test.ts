@@ -323,3 +323,12 @@ assert.equal(
 );
 
 console.log("✔ Security regression checks passed (SEC-001..SEC-019)");
+
+// SEC-020: Master middleware with basePath /master must explicitly match root "/" so GET /master cannot bypass auth/MFA
+assert.equal(
+  masterMiddleware.includes('"/"') && masterMiddleware.includes("matcher:"),
+  true,
+  "SEC-020 regression: apps/master middleware matcher must explicitly include \"/\" for basePath /master protection"
+);
+
+console.log("✔ Security regression checks passed (SEC-001..SEC-020)");

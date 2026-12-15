@@ -4,7 +4,12 @@ import { createClient } from "./server";
 
 export function isMissingSchemaOrRelation(err: { code?: string; message?: string } | null): boolean {
   if (!err) return false;
-  if (err.code === "PGRST106" || err.code === "42P01" || err.code === "3F000") {
+  if (
+    err.code === "PGRST106" ||
+    err.code === "PGRST205" ||
+    err.code === "42P01" ||
+    err.code === "3F000"
+  ) {
     return true;
   }
   const msg = (err.message || "").toLowerCase();
@@ -24,6 +29,21 @@ export async function cpQuery<T = any>(
     return { ...cpRes, schema: "control_plane" };
   }
   const pubRes = await executor(adminClient.from(table));
+  if (
+    cpRes.error?.code === "PGRST106" &&
+    pubRes.error &&
+    isMissingSchemaOrRelation(pubRes.error)
+  ) {
+    return {
+      ...pubRes,
+      error: {
+        ...pubRes.error,
+        message:
+          "Schema 'control_plane' não está exposto na Data API do Supabase (PGRST106). Adicione 'control_plane' em Project Settings -> Data API -> Exposed schemas.",
+      },
+      schema: "public",
+    };
+  }
   return { ...pubRes, schema: "public" };
 }
 
