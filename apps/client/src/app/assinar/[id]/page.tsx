@@ -14,8 +14,32 @@ import {
   ShieldAlert,
   ShieldCheck,
   XCircle,
+  Printer,
+  Download,
 } from 'lucide-react';
 import { SIGNATURE_LEGAL_DISCLAIMERS, type SignatureLevel } from '@/lib/signature/types';
+
+const SIGNER_ROLE_LABELS: Record<string, string> = {
+  parliamentarian: 'Titular / Parlamentar',
+  chief_of_staff: 'Chefia de Gabinete',
+  advisor: 'Assessor(a) Parlamentar',
+  staff: 'Equipe Técnica',
+  intern: 'Estagiário(a)',
+};
+
+const PARTICIPANT_STATUS_LABELS: Record<string, string> = {
+  pending: 'Pendente',
+  ready: 'Disponível para Assinar',
+  signed: 'Assinado',
+  declined: 'Recusado',
+  expired: 'Expirado',
+};
+
+const SIGNING_MODE_LABELS: Record<string, string> = {
+  single: 'Assinatura Única',
+  sequential: 'Assinatura Sequencial',
+  parallel: 'Assinatura Paralela',
+};
 
 interface SignatureDetailResponse {
   request: {
@@ -284,7 +308,47 @@ export default function AssinarDocumentoPage() {
               Envelope: {data.request.id} · Hash SHA-256: {data.request.document_hash.slice(0, 20)}...
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={() => window.print()}
+            >
+              <Printer className="h-3.5 w-3.5 mr-1" /> Imprimir
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                const manifest = {
+                  envelopeId: data.request.id,
+                  status: data.request.status,
+                  signingMode: data.request.signing_mode,
+                  integrityValid: data.integrityValid,
+                  documentHash: data.request.document_hash,
+                  recomputedHash: data.recomputedHash,
+                  document: data.document,
+                  policy: data.policy,
+                  participants: data.participants,
+                  artifact: data.artifact,
+                  auditEvents: data.auditEvents,
+                  exportedAt: new Date().toISOString(),
+                };
+                const blob = new Blob([JSON.stringify(manifest, null, 2)], {
+                  type: 'application/json;charset=utf-8;',
+                });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `manifesto-assinatura-${data.request.id.slice(0, 8)}.json`;
+                a.click();
+                URL.revokeObjectURL(url);
+              }}
+            >
+              <Download className="h-3.5 w-3.5 mr-1" /> Manifesto JSON
+            </Button>
             <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
             <Badge variant={data.integrityValid ? 'green' : 'red'}>
               {data.integrityValid ? 'Integridade Verificada' : 'Integridade Comprometida'}
@@ -350,7 +414,8 @@ export default function AssinarDocumentoPage() {
                 <div className="rounded-lg border border-line bg-white p-3 text-[11px] text-[#77847F] space-y-1">
                   <div>
                     <strong className="text-[#172B27]">Modalidade / Nível:</strong> {levelLabel} ·{' '}
-                    <strong className="text-[#172B27]">Fluxo:</strong> {data.request.signing_mode}
+                    <strong className="text-[#172B27]">Fluxo:</strong>{' '}
+                    {SIGNING_MODE_LABELS[data.request.signing_mode] || data.request.signing_mode}
                   </div>
                   <div>
                     <strong className="text-[#172B27]">Hash SHA-256 (Conteúdo):</strong>{' '}
@@ -406,7 +471,7 @@ export default function AssinarDocumentoPage() {
                   >
                     <div>
                       <div className="font-semibold text-[#172B27]">
-                        #{p.sequence_order} · {p.signer_role}
+                        #{p.sequence_order} · {SIGNER_ROLE_LABELS[p.signer_role] || p.signer_role}
                       </div>
                       {p.signed_at && (
                         <div className="text-[10px] text-[#77847F]">
@@ -426,7 +491,7 @@ export default function AssinarDocumentoPage() {
                           : 'blue'
                       }
                     >
-                      {p.status}
+                      {PARTICIPANT_STATUS_LABELS[p.status] || p.status}
                     </Badge>
                   </div>
                 ))}

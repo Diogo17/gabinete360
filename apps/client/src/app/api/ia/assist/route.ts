@@ -3,6 +3,7 @@ import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { checkRateLimitAsync } from "@/lib/rate-limit";
 import { withSpan } from "@/lib/telemetry";
+import { isModuleEnabledForOrganization } from "@/lib/tenant/entitlements";
 
 const AssistSchema = z.object({
   organizationId: z.string().uuid("organizationId inválido.").optional(),
@@ -67,6 +68,19 @@ export async function POST(req: NextRequest) {
         { error: "Acesso negado. Usuário sem vínculo ativo com o gabinete." },
         { status: 403 }
       );
+    }
+
+    if (action !== "daily_summary") {
+      const aiEnabled = await isModuleEnabledForOrganization(
+        membership.organization_id,
+        "assistive_ai"
+      );
+      if (!aiEnabled) {
+        return NextResponse.json(
+          { error: "Módulo IA Assistiva desabilitado neste gabinete pelo Control Plane." },
+          { status: 403 }
+        );
+      }
     }
 
     const rateLimit = await checkRateLimitAsync(`ia:assist:${membership.organization_id}:${user.id}`, {

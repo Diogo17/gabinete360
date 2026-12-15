@@ -8,19 +8,24 @@ import { createClient } from "../../../lib/supabase/client";
 import {
   createDocumentProtocolAction,
   updateDocumentProtocolStatusAction,
+  updateDocumentProtocolAction,
+  deleteDocumentProtocolAction,
 } from "../../../lib/actions/cabinet-management";
 import {
   Card,
   CardContent,
   Badge,
   Button,
+  FilterChip,
   Input,
+  Modal,
+  Textarea,
   Select,
   SkeletonLoader,
   EmptyState,
   ErrorState,
 } from "@gabinete360/ui";
-import { FileCheck2, Plus, Clock } from "lucide-react";
+import { FileCheck2, Plus, Clock, Edit2, Trash2, Search } from "lucide-react";
 
 type ProtocolStatus = "pending" | "submitted" | "confirmed" | "returned" | "archived";
 type DeadlineType = "legal" | "regimental" | "administrative" | "internal" | "estimated";
@@ -34,6 +39,7 @@ interface ProtocolRow {
   status: ProtocolStatus;
   deadline_type: DeadlineType | null;
   deadline_at: string | null;
+  notes?: string | null;
   created_at: string;
 }
 
@@ -74,7 +80,9 @@ const DEADLINE_LABELS: Record<DeadlineType, string> = {
 };
 
 export default function ProtocolosPage() {
-  const { organization, isLoading: isOrgLoading } = useOrganization();
+  const { organization, role, isLoading: isOrgLoading } = useOrganization();
+  const isLeader =
+    role === "parliamentarian" || role === "chief_of_staff" || role === "owner" || role === "admin";
   const [protocols, setProtocols] = useState<ProtocolRow[]>([]);
   const [documents, setDocuments] = useState<DocumentOption[]>([]);
   const [recipients, setRecipients] = useState<RecipientOption[]>([]);
@@ -83,6 +91,19 @@ export default function ProtocolosPage() {
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | ProtocolStatus>("all");
+
+  // Edit Form
+  const [editingProtocol, setEditingProtocol] = useState<ProtocolRow | null>(null);
+  const [editProtoNum, setEditProtoNum] = useState("");
+  const [editChannel, setEditChannel] = useState("");
+  const [editStatus, setEditStatus] = useState<ProtocolStatus>("submitted");
+  const [editDeadlineType, setEditDeadlineType] = useState<DeadlineType>("regimental");
+  const [editDeadlineAt, setEditDeadlineAt] = useState("");
+  const [editNotes, setEditNotes] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const [documentId, setDocumentId] = useState("");
   const [recipientId, setRecipientId] = useState("");
@@ -206,6 +227,75 @@ export default function ProtocolosPage() {
       setBusyId(null);
     }
   }
+
+  function openEditProtocol(item: ProtocolRow) {
+    setEditError(null);
+    setEditingProtocol(item);
+    setEditProtoNum(item.protocol_number || "");
+    setEditChannel(item.channel || "Sistema Legislativo (SAPL)");
+    setEditStatus(item.status);
+    setEditDeadlineType(item.deadline_type || "regimental");
+    setEditDeadlineAt(item.deadline_at ? String(item.deadline_at).slice(0, 10) : "");
+    setEditNotes(item.notes || "");
+  }
+
+  async function handleSaveEditProtocol(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingProtocol || !organization?.id) return;
+    setSavingEdit(true);
+    setEditError(null);
+    try {
+      const res = await updateDocumentProtocolAction(organization.id, editingProtocol.id, {
+        protocolNumber: editProtoNum,
+        channel: editChannel,
+        status: editStatus,
+        deadlineType: editDeadlineType,
+        deadlineAt: editDeadlineAt || null,
+        notes: editNotes || undefined,
+      });
+      if (!res.success || !res.data) {
+        setEditError(res.error || "Não foi possível atualizar o protocolo.");
+        return;
+      }
+      setProtocols((prev) =>
+        prev.map((row) => (row.id === editingProtocol.id ? (res.data as ProtocolRow) : row))
+      );
+      setEditingProtocol(null);
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  async function handleDeleteProtocol(item: ProtocolRow) {
+    if (!organization?.id || !isLeader) return;
+    if (!confirm(`Confirmar remoção do protocolo #${item.protocol_number || "S/N"}?`)) return;
+    setBusyId(item.id);
+    try {
+      const res = await deleteDocumentProtocolAction(organization.id, item.id);
+      if (!res.success) {
+        setFormError(res.error || "Não foi possível remover o protocolo.");
+        return;
+      }
+      setProtocols((prev) => prev.filter((row) => row.id !== item.id));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  const filteredProtocols = protocols.filter((item) => {
+    const matchStatus = statusFilter === "all" || item.status === statusFilter;
+    const q = search.trim().toLowerCase();
+    if (!q) return matchStatus;
+    const doc = docMap.get(item.document_id);
+    const rec = item.recipient_id ? recMap.get(item.recipient_id) : undefined;
+    const matchText =
+      (item.protocol_number || "").toLowerCase().includes(q) ||
+      item.channel.toLowerCase().includes(q) ||
+      (doc?.title || "").toLowerCase().includes(q) ||
+      (doc?.number || "").toLowerCase().includes(q) ||
+      (rec?.name || "").toLowerCase().includes(q);
+    return matchStatus && matchText;
+  });
 
   return (
     <ClientShell
@@ -333,6 +423,31 @@ export default function ProtocolosPage() {
           </CardContent>
         </Card>
 
+        {!loading && !loadError && protocols.length > 0 && (
+          <Card>
+            <CardContent className="p-3 space-y-2.5">
+              <div className="relative">
+                <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted" />
+                <input
+                  type="text"
+                  placeholder="Filtrar por nº de protocolo, propositura, órgão ou canal..."
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  className="w-full pl-9 pr-4 py-2 border border-line rounded-lg text-sm bg-white focus:outline-none focus:ring-1 focus:ring-green"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <FilterChip label={`Todos (${protocols.length})`} active={statusFilter === "all"} onClick={() => setStatusFilter("all")} />
+                <FilterChip label="Aguardando" active={statusFilter === "pending"} onClick={() => setStatusFilter("pending")} />
+                <FilterChip label="Protocolado" active={statusFilter === "submitted"} onClick={() => setStatusFilter("submitted")} />
+                <FilterChip label="Confirmado" active={statusFilter === "confirmed"} onClick={() => setStatusFilter("confirmed")} />
+                <FilterChip label="Devolvido" active={statusFilter === "returned"} onClick={() => setStatusFilter("returned")} />
+                <FilterChip label="Arquivado" active={statusFilter === "archived"} onClick={() => setStatusFilter("archived")} />
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
         {loading ? (
           <div className="space-y-3">
             <SkeletonLoader variant="card" />
@@ -345,14 +460,14 @@ export default function ProtocolosPage() {
             retryLabel="Tentar novamente"
             onRetry={loadData}
           />
-        ) : protocols.length === 0 ? (
+        ) : filteredProtocols.length === 0 ? (
           <EmptyState
-            title="Nenhum protocolo registrado"
+            title="Nenhum protocolo encontrado"
             description="Registre envios e recibos das proposituras do mandato para acompanhar prazos regimentais e respostas."
           />
         ) : (
           <div className="space-y-3">
-            {protocols.map((item) => {
+            {filteredProtocols.map((item) => {
               const doc = docMap.get(item.document_id);
               const rec = item.recipient_id ? recMap.get(item.recipient_id) : undefined;
               return (
@@ -387,21 +502,42 @@ export default function ProtocolosPage() {
                       </div>
                     </div>
 
-                    <select
-                      aria-label={`Atualizar status do protocolo ${item.protocol_number}`}
-                      value={item.status}
-                      disabled={busyId === item.id}
-                      onChange={(e) =>
-                        handleStatusChange(item, e.target.value as ProtocolStatus)
-                      }
-                      className="appearance-none text-xs border border-line rounded px-2.5 py-1 bg-paper text-ink self-end sm:self-center cursor-pointer"
-                    >
-                      <option value="pending">Aguardando Envio</option>
-                      <option value="submitted">Protocolado</option>
-                      <option value="confirmed">Recebimento Confirmado</option>
-                      <option value="returned">Devolvido / Exigência</option>
-                      <option value="archived">Arquivado</option>
-                    </select>
+                    <div className="flex items-center gap-1.5 self-end sm:self-center">
+                      <select
+                        aria-label={`Atualizar status do protocolo ${item.protocol_number}`}
+                        value={item.status}
+                        disabled={busyId === item.id}
+                        onChange={(e) =>
+                          handleStatusChange(item, e.target.value as ProtocolStatus)
+                        }
+                        className="appearance-none text-xs border border-line rounded px-2.5 py-1 bg-paper text-ink cursor-pointer"
+                      >
+                        <option value="pending">Aguardando Envio</option>
+                        <option value="submitted">Protocolado</option>
+                        <option value="confirmed">Recebimento Confirmado</option>
+                        <option value="returned">Devolvido / Exigência</option>
+                        <option value="archived">Arquivado</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => openEditProtocol(item)}
+                        className="p-1.5 rounded border border-line bg-paper text-muted hover:text-green cursor-pointer"
+                        title="Editar protocolo e observações"
+                      >
+                        <Edit2 className="h-3.5 w-3.5" />
+                      </button>
+                      {isLeader && (
+                        <button
+                          type="button"
+                          disabled={busyId === item.id}
+                          onClick={() => handleDeleteProtocol(item)}
+                          className="p-1.5 rounded border border-line bg-paper text-muted hover:text-red-700 cursor-pointer"
+                          title="Excluir protocolo"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
                   </CardContent>
                 </Card>
               );
@@ -409,6 +545,73 @@ export default function ProtocolosPage() {
           </div>
         )}
       </div>
+
+      {/* Modal Editar Protocolo */}
+      <Modal
+        isOpen={!!editingProtocol}
+        onClose={() => setEditingProtocol(null)}
+        title={`Editar Protocolo #${editingProtocol?.protocol_number ?? "S/N"}`}
+      >
+        <form onSubmit={handleSaveEditProtocol} className="space-y-4 text-xs">
+          {editError && (
+            <div className="p-2.5 rounded border border-red-200 bg-red-50 text-red-700">{editError}</div>
+          )}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="font-semibold block mb-1">Número do Protocolo *</label>
+              <Input value={editProtoNum} onChange={(e) => setEditProtoNum(e.target.value)} required />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Canal de Envio *</label>
+              <Input value={editChannel} onChange={(e) => setEditChannel(e.target.value)} required />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Situação</label>
+              <Select
+                value={editStatus}
+                onChange={(e) => setEditStatus(e.target.value as ProtocolStatus)}
+                options={[
+                  { value: "pending", label: "Aguardando Envio" },
+                  { value: "submitted", label: "Protocolado" },
+                  { value: "confirmed", label: "Recebimento Confirmado" },
+                  { value: "returned", label: "Devolvido / Exigência" },
+                  { value: "archived", label: "Arquivado" },
+                ]}
+              />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Natureza do Prazo</label>
+              <Select
+                value={editDeadlineType}
+                onChange={(e) => setEditDeadlineType(e.target.value as DeadlineType)}
+                options={[
+                  { value: "legal", label: "Prazo Legal" },
+                  { value: "regimental", label: "Prazo Regimental" },
+                  { value: "administrative", label: "Prazo Administrativo" },
+                  { value: "internal", label: "Prazo Interno" },
+                  { value: "estimated", label: "Prazo Estimado" },
+                ]}
+              />
+            </div>
+          </div>
+          <div>
+            <label className="font-semibold block mb-1">Data de Vencimento</label>
+            <Input type="date" value={editDeadlineAt} onChange={(e) => setEditDeadlineAt(e.target.value)} />
+          </div>
+          <div>
+            <label className="font-semibold block mb-1">Anotações / Despacho de Recebimento</label>
+            <Textarea rows={3} value={editNotes} onChange={(e) => setEditNotes(e.target.value)} placeholder="Observações sobre o protocolo..." />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            <Button variant="ghost" type="button" onClick={() => setEditingProtocol(null)}>
+              Cancelar
+            </Button>
+            <Button variant="primary" type="submit" disabled={savingEdit}>
+              {savingEdit ? "Salvando..." : "Salvar Alterações"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </ClientShell>
   );
 }

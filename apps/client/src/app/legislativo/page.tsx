@@ -9,8 +9,10 @@ import { createClient } from "../../lib/supabase/client";
 import {
   upsertLegislativeItem,
   toggleLegislativePortalVisibility,
+  deleteLegislativeItem,
   type DbLegislativeType,
 } from "../../lib/actions/cabinet-management";
+import { openOfficialDocumentPrintView } from "../../lib/legislative/export";
 import { safeHttpUrl } from "../../lib/security/sanitize";
 import {
   Card,
@@ -38,6 +40,9 @@ import {
   Star,
   ExternalLink,
   PenTool,
+  Edit2,
+  Trash2,
+  Printer,
 } from "lucide-react";
 
 interface LegislativeRow {
@@ -59,7 +64,9 @@ interface LegislativeRow {
 
 export default function LegislativoPage() {
   const router = useRouter();
-  const { organization, parliamentaryProfile, profile } = useOrganization();
+  const { organization, parliamentaryProfile, profile, role } = useOrganization();
+  const isLeader =
+    role === "parliamentarian" || role === "chief_of_staff" || role === "owner" || role === "admin";
   const [items, setItems] = useState<LegislativeRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [filterKind, setFilterKind] = useState("all");
@@ -73,6 +80,21 @@ export default function LegislativoPage() {
   const [signContent, setSignContent] = useState("");
   const [signSubmitting, setSignSubmitting] = useState(false);
   const [signError, setSignError] = useState<string | null>(null);
+
+  // Edit Form
+  const [editingItem, setEditingItem] = useState<LegislativeRow | null>(null);
+  const [editNumber, setEditNumber] = useState("");
+  const [editType, setEditType] = useState<DbLegislativeType>("bill_project");
+  const [editTitle, setEditTitle] = useState("");
+  const [editSummary, setEditSummary] = useState("");
+  const [editContent, setEditContent] = useState("");
+  const [editStatus, setEditStatus] = useState("protocol_submitted");
+  const [editOfficialUrl, setEditOfficialUrl] = useState("");
+  const [editIsPublic, setEditIsPublic] = useState(true);
+  const [editIsFeatured, setEditIsFeatured] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   // Form
   const [numberCode, setNumberCode] = useState("");
@@ -209,6 +231,89 @@ export default function LegislativoPage() {
       setItems(prevItems);
       setActionError(res.error || "Não foi possível atualizar o destaque da propositura.");
     }
+  };
+
+  const openEditItem = (item: LegislativeRow) => {
+    setEditError(null);
+    setEditingItem(item);
+    setEditNumber(item.number);
+    setEditType(item.type);
+    setEditTitle(item.title);
+    setEditSummary(item.summary || "");
+    setEditContent(item.content || "");
+    setEditStatus(item.status || "protocol_submitted");
+    setEditOfficialUrl(item.official_source_url || "");
+    setEditIsPublic(Boolean(item.is_public));
+    setEditIsFeatured(Boolean(item.is_featured));
+  };
+
+  const handleSaveEditItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingItem || !organization?.id) return;
+    setSavingEdit(true);
+    setEditError(null);
+    try {
+      const res = await upsertLegislativeItem(organization.id, {
+        id: editingItem.id,
+        type: editType,
+        number: editNumber,
+        year: editingItem.year,
+        title: editTitle,
+        summary: editSummary || editTitle,
+        content: editContent,
+        status: editStatus,
+        official_source_url: editOfficialUrl || null,
+        authorship: editingItem.authorship || defaultAuthor,
+        is_public: editIsPublic,
+        is_featured: editIsFeatured,
+      });
+      if (!res.success) {
+        setEditError(res.error || "Não foi possível salvar a propositura.");
+        return;
+      }
+      setEditingItem(null);
+      await loadItems();
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleDeleteItem = async (item: LegislativeRow) => {
+    if (!organization?.id || !isLeader) return;
+    if (!confirm(`Excluir permanentemente a propositura ${item.number} (${item.title})?`)) return;
+    setDeletingId(item.id);
+    setActionError(null);
+    try {
+      const res = await deleteLegislativeItem(organization.id, item.id);
+      if (!res.success) {
+        setActionError(res.error || "Não foi possível remover a propositura.");
+        return;
+      }
+      setItems((prev) => prev.filter((row) => row.id !== item.id));
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handlePrintItem = (item: LegislativeRow) => {
+    const kindLabels: Record<string, string> = {
+      bill_project: "Projeto de Lei",
+      decree: "Decreto Legislativo",
+      resolution: "Projeto de Resolução",
+      requirement: "Requerimento",
+      indication: "Indicação",
+      motion: "Moção",
+      amendment: "Emenda",
+    };
+    openOfficialDocumentPrintView({
+      title: item.title,
+      number: item.number,
+      kindLabel: kindLabels[item.type] || "Propositura Legislativa",
+      content: item.content?.trim() || item.summary || item.title,
+      legislatorName: item.authorship || defaultAuthor,
+      institutionName: parliamentaryProfile?.chamber_name || organization?.name || "Câmara Municipal",
+      logoUrl: parliamentaryProfile?.avatar_url || null,
+    });
   };
 
   const getKindBadge = (itemType: DbLegislativeType) => {
@@ -452,6 +557,33 @@ export default function LegislativoPage() {
                               <PenTool className="h-3 w-3 shrink-0" />
                               Assinar 360°
                             </button>
+                            <button
+                              type="button"
+                              onClick={() => handlePrintItem(item)}
+                              className="p-1 rounded border border-line bg-paper text-muted hover:text-ink shrink-0 cursor-pointer"
+                              title="Imprimir / Salvar PDF oficial"
+                            >
+                              <Printer className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditItem(item)}
+                              className="p-1 rounded border border-line bg-paper text-muted hover:text-green shrink-0 cursor-pointer"
+                              title="Editar propositura"
+                            >
+                              <Edit2 className="h-3.5 w-3.5" />
+                            </button>
+                            {isLeader && (
+                              <button
+                                type="button"
+                                disabled={deletingId === item.id}
+                                onClick={() => handleDeleteItem(item)}
+                                className="p-1 rounded border border-line bg-paper text-muted hover:text-red-700 shrink-0 cursor-pointer"
+                                title="Excluir propositura"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                           </div>
                         </Td>
                       </Tr>
@@ -662,6 +794,104 @@ export default function LegislativoPage() {
             </Button>
             <Button variant="primary" type="submit" disabled={signSubmitting || signContent.trim().length < 10}>
               {signSubmitting ? "Congelando Versão..." : "Abrir Tela de Assinatura"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Editar Propositura */}
+      <Modal
+        isOpen={!!editingItem}
+        onClose={() => setEditingItem(null)}
+        title={`Editar Propositura ${editingItem?.number ?? ""}`}
+      >
+        <form onSubmit={handleSaveEditItem} className="space-y-4 text-xs">
+          {editError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-red">{editError}</div>
+          )}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="font-semibold block mb-1">Número / Código *</label>
+              <Input value={editNumber} onChange={(e) => setEditNumber(e.target.value)} required />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Tipo *</label>
+              <Select
+                value={editType}
+                onChange={(e) => setEditType(e.target.value as DbLegislativeType)}
+                options={[
+                  { value: "bill_project", label: "Projeto de Lei (PL)" },
+                  { value: "decree", label: "Decreto Legislativo (PDL)" },
+                  { value: "resolution", label: "Projeto de Resolução" },
+                  { value: "requirement", label: "Requerimento" },
+                  { value: "indication", label: "Indicação" },
+                  { value: "motion", label: "Moção" },
+                  { value: "amendment", label: "Emenda" },
+                ]}
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="font-semibold block mb-1">Situação na Casa *</label>
+              <Select
+                value={editStatus}
+                onChange={(e) => setEditStatus(e.target.value)}
+                options={[
+                  { value: "draft", label: "Rascunho Interno" },
+                  { value: "protocol_submitted", label: "Protocolado" },
+                  { value: "in_commission", label: "Nas Comissões" },
+                  { value: "floor_vote", label: "Em Plenário" },
+                  { value: "approved", label: "Aprovado" },
+                  { value: "sanctioned", label: "Sancionado / Lei" },
+                ]}
+              />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">URL Oficial (SAPL)</label>
+              <Input value={editOfficialUrl} onChange={(e) => setEditOfficialUrl(e.target.value)} placeholder="https://sapl..." />
+            </div>
+          </div>
+          <div>
+            <label className="font-semibold block mb-1">Título *</label>
+            <Input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} required />
+          </div>
+          <div>
+            <label className="font-semibold block mb-1">Ementa *</label>
+            <Textarea rows={2} value={editSummary} onChange={(e) => setEditSummary(e.target.value)} required />
+          </div>
+          <div>
+            <label className="font-semibold block mb-1">Texto Integral / Minuta</label>
+            <Textarea rows={4} value={editContent} onChange={(e) => setEditContent(e.target.value)} placeholder="Texto completo da propositura para impressão ou assinatura..." />
+          </div>
+          {isLeader && (
+            <div className="flex flex-wrap gap-4">
+              <label className="flex items-center gap-2 font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editIsPublic}
+                  onChange={(e) => setEditIsPublic(e.target.checked)}
+                  className="accent-[#176B52]"
+                />
+                <span>Publicar no Portal da Transparência</span>
+              </label>
+              <label className="flex items-center gap-2 font-semibold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editIsFeatured}
+                  onChange={(e) => setEditIsFeatured(e.target.checked)}
+                  className="accent-[#176B52]"
+                />
+                <span>Destacar no Portal</span>
+              </label>
+            </div>
+          )}
+          <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            <Button variant="ghost" type="button" onClick={() => setEditingItem(null)}>
+              Cancelar
+            </Button>
+            <Button variant="primary" type="submit" disabled={savingEdit}>
+              {savingEdit ? "Salvando..." : "Salvar Alterações"}
             </Button>
           </div>
         </form>

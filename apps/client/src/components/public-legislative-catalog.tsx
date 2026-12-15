@@ -80,9 +80,19 @@ export function PublicLegislativeCatalog({ initialData }: { initialData: PublicP
               onClick={() => setFilterType("all")}
             />
             <FilterChip
-              label="Projetos / PDL"
+              label="Projetos de Lei"
               active={filterType === "bill_project"}
               onClick={() => setFilterType("bill_project")}
+            />
+            <FilterChip
+              label="Decretos (PDL)"
+              active={filterType === "decree"}
+              onClick={() => setFilterType("decree")}
+            />
+            <FilterChip
+              label="Resoluções"
+              active={filterType === "resolution"}
+              onClick={() => setFilterType("resolution")}
             />
             <FilterChip
               label="Indicações"
@@ -98,6 +108,11 @@ export function PublicLegislativeCatalog({ initialData }: { initialData: PublicP
               label="Moções"
               active={filterType === "motion"}
               onClick={() => setFilterType("motion")}
+            />
+            <FilterChip
+              label="Emendas"
+              active={filterType === "amendment"}
+              onClick={() => setFilterType("amendment")}
             />
           </div>
         </Card>

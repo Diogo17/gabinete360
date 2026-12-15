@@ -14,10 +14,15 @@ import {
   Plus,
   UserPlus,
   ArrowLeft,
+  Search,
+  Paperclip,
+  FilePlus2,
 } from "lucide-react";
+import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import { useOrganization } from "@/lib/tenant/context";
 import { ClientShell } from "@/components/client-shell";
+import { createDemandAction } from "@/lib/actions/demands";
 
 interface Contact {
   id: string;
@@ -54,11 +59,17 @@ export default function WhatsAppPage() {
   const [error, setError] = useState<string | null>(null);
 
   const [contacts, setContacts] = useState<Contact[]>([]);
+  const [contactSearch, setContactSearch] = useState("");
   const [selectedContact, setSelectedContact] = useState<Contact | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
   const [messageText, setMessageText] = useState("");
+  const [showMediaBox, setShowMediaBox] = useState(false);
+  const [mediaUrl, setMediaUrl] = useState("");
+  const [mediaType, setMediaType] = useState<"image" | "audio" | "document">("document");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [convertingDemand, setConvertingDemand] = useState(false);
+  const [demandNotice, setDemandNotice] = useState<string | null>(null);
 
   const [showNewChat, setShowNewChat] = useState(false);
   const [newChatPhone, setNewChatPhone] = useState("");
@@ -364,7 +375,8 @@ export default function WhatsAppPage() {
 
   async function handleSend(e: React.FormEvent) {
     e.preventDefault();
-    if (!gabineteId || !selectedContact || !messageText.trim()) return;
+    if (!gabineteId || !selectedContact) return;
+    if (!mediaUrl.trim() && !messageText.trim()) return;
     setSending(true);
     setSendError(null);
     try {
@@ -375,7 +387,10 @@ export default function WhatsAppPage() {
           gabineteId,
           number: selectedContact.phone,
           contactName: selectedContact.name || undefined,
-          text: messageText,
+          text: messageText.trim() || undefined,
+          ...(mediaUrl.trim()
+            ? { mediaUrl: mediaUrl.trim(), mediaType }
+            : {}),
         }),
       });
       const data = await res.json();
@@ -383,6 +398,8 @@ export default function WhatsAppPage() {
         throw new Error(data.error || "Falha ao enviar mensagem.");
       }
       setMessageText("");
+      setMediaUrl("");
+      setShowMediaBox(false);
 
       if (data.contact?.id && selectedContact.id.startsWith("temp-")) {
         const realContact = data.contact as Contact;
@@ -403,6 +420,47 @@ export default function WhatsAppPage() {
       setSending(false);
     }
   }
+
+  async function handleConvertChatToDemand() {
+    if (!selectedContact) return;
+    setConvertingDemand(true);
+    setDemandNotice(null);
+    setSendError(null);
+    try {
+      const lastInbound = [...messages]
+        .reverse()
+        .find((m) => m.direction === "inbound" && m.content?.trim());
+      const transcript = messages
+        .slice(-6)
+        .map((m) => `${m.direction === "outbound" ? "Gabinete" : "Munícipe"}: ${m.content || "[mídia]"}`)
+        .join("\n");
+      const res = await createDemandAction({
+        title: lastInbound?.content
+          ? lastInbound.content.slice(0, 120)
+          : `Atendimento WhatsApp (${selectedContact.name || selectedContact.phone})`,
+        description: transcript || "Solicitação originada no Inbox WhatsApp do gabinete.",
+        citizen_name: selectedContact.name || `WhatsApp ${selectedContact.phone}`,
+        citizen_phone: selectedContact.phone,
+        category_key: "outros",
+        priority: "medium",
+      });
+      if (!res.success) {
+        setSendError(res.error || "Não foi possível registrar a demanda.");
+        return;
+      }
+      setDemandNotice(
+        `Atendimento ${res.data?.protocol || ""} registrado a partir desta conversa.`
+      );
+    } finally {
+      setConvertingDemand(false);
+    }
+  }
+
+  const filteredContacts = contacts.filter((c) => {
+    const q = contactSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (c.name || "").toLowerCase().includes(q) || c.phone.toLowerCase().includes(q);
+  });
 
   return (
     <ClientShell
@@ -622,16 +680,28 @@ export default function WhatsAppPage() {
               selectedContact ? "hidden md:block" : "block"
             }`}
           >
-            <div className="flex items-center justify-between border-b border-line p-3 text-xs font-semibold uppercase text-muted">
-              <span>Conversas ({contacts.length})</span>
-              {syncing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            <div className="border-b border-line p-2.5 space-y-2">
+              <div className="flex items-center justify-between text-xs font-semibold uppercase text-muted">
+                <span>Conversas ({filteredContacts.length})</span>
+                {syncing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              </div>
+              <div className="relative">
+                <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-muted" />
+                <input
+                  type="text"
+                  placeholder="Filtrar por nome ou telefone..."
+                  value={contactSearch}
+                  onChange={(e) => setContactSearch(e.target.value)}
+                  className="w-full pl-8 pr-2.5 py-1.5 rounded-md border border-line bg-paper/50 text-xs focus:outline-none focus:ring-1 focus:ring-green"
+                />
+              </div>
             </div>
-            {contacts.length === 0 ? (
+            {filteredContacts.length === 0 ? (
               <div className="p-4 text-xs text-muted">
-                Nenhuma conversa sincronizada ainda. Clique em &ldquo;Sincronizar&rdquo; ou inicie uma &ldquo;Nova conversa&rdquo;.
+                Nenhuma conversa sincronizada encontrada. Clique em &ldquo;Sincronizar&rdquo; ou inicie uma &ldquo;Nova conversa&rdquo;.
               </div>
             ) : (
-              contacts.map((c) => (
+              filteredContacts.map((c) => (
                 <button
                   key={c.id}
                   type="button"
@@ -656,24 +726,45 @@ export default function WhatsAppPage() {
               !selectedContact ? "hidden md:flex" : "flex"
             }`}
           >
-            <div className="border-b border-line p-3 text-sm font-semibold text-ink flex items-center gap-2">
-              {/* Botão Voltar para Lista no Mobile */}
+            <div className="border-b border-line p-3 text-sm font-semibold text-ink flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                {/* Botão Voltar para Lista no Mobile */}
+                {selectedContact && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedContact(null)}
+                    className="md:hidden flex h-8 w-8 items-center justify-center rounded-md text-muted hover:text-ink hover:bg-paper"
+                    aria-label="Voltar para conversas"
+                  >
+                    <ArrowLeft className="h-4 w-4" />
+                  </button>
+                )}
+                <span className="truncate">
+                  {selectedContact
+                    ? `${selectedContact.name || selectedContact.phone} (${selectedContact.phone})`
+                    : "Selecione ou inicie uma conversa"}
+                </span>
+              </div>
               {selectedContact && (
                 <button
                   type="button"
-                  onClick={() => setSelectedContact(null)}
-                  className="md:hidden flex h-8 w-8 items-center justify-center rounded-md text-muted hover:text-ink hover:bg-paper"
-                  aria-label="Voltar para conversas"
+                  disabled={convertingDemand}
+                  onClick={handleConvertChatToDemand}
+                  className="inline-flex items-center gap-1 rounded-md border border-green/30 bg-mint/30 px-2.5 py-1 text-xs font-semibold text-green hover:bg-mint/50 shrink-0 cursor-pointer disabled:opacity-50"
                 >
-                  <ArrowLeft className="h-4 w-4" />
+                  <FilePlus2 className="h-3.5 w-3.5" />
+                  {convertingDemand ? "Salvando..." : "Converter em Demanda"}
                 </button>
               )}
-              <span className="truncate">
-                {selectedContact
-                  ? `${selectedContact.name || selectedContact.phone} (${selectedContact.phone})`
-                  : "Selecione ou inicie uma conversa"}
-              </span>
             </div>
+            {demandNotice && (
+              <div className="border-b border-green/20 bg-mint/30 px-3 py-1.5 text-xs text-green flex items-center justify-between gap-2">
+                <span>{demandNotice}</span>
+                <Link href="/demandas" className="font-bold underline shrink-0">
+                  Ver Demandas →
+                </Link>
+              </div>
+            )}
             <div className="flex-1 space-y-2 overflow-y-auto bg-paper/40 p-4">
               {selectedContact && messages.length === 0 && (
                 <p className="text-center text-xs text-muted">
@@ -710,22 +801,55 @@ export default function WhatsAppPage() {
               </div>
             )}
             {selectedContact && (
-              <form onSubmit={handleSend} className="flex gap-2 border-t border-line bg-white p-3">
-                <input
-                  type="text"
-                  placeholder="Digite sua resposta..."
-                  value={messageText}
-                  onChange={(e) => setMessageText(e.target.value)}
-                  className="flex-1 rounded-md border border-line bg-transparent px-3 py-2 text-sm"
-                />
-                <button
-                  type="submit"
-                  disabled={sending || status !== "connected"}
-                  className="inline-flex items-center gap-2 rounded-md bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
-                >
-                  {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
-                  Enviar
-                </button>
+              <form onSubmit={handleSend} className="border-t border-line bg-white p-3 space-y-2">
+                {showMediaBox && (
+                  <div className="flex flex-col sm:flex-row gap-2 text-xs">
+                    <select
+                      aria-label="Tipo de mídia"
+                      value={mediaType}
+                      onChange={(e) => setMediaType(e.target.value as "image" | "audio" | "document")}
+                      className="rounded-md border border-line bg-paper px-2.5 py-1.5 text-ink"
+                    >
+                      <option value="document">Documento (PDF/Doc)</option>
+                      <option value="image">Imagem</option>
+                      <option value="audio">Áudio</option>
+                    </select>
+                    <input
+                      type="url"
+                      placeholder="URL pública da mídia (https://...)"
+                      value={mediaUrl}
+                      onChange={(e) => setMediaUrl(e.target.value)}
+                      className="flex-1 rounded-md border border-line px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
+                )}
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowMediaBox((v) => !v)}
+                    title="Enviar anexo por URL"
+                    className={`rounded-md border px-2.5 py-2 text-xs cursor-pointer ${
+                      showMediaBox ? "border-green bg-mint/30 text-green" : "border-line bg-paper text-muted hover:text-ink"
+                    }`}
+                  >
+                    <Paperclip className="h-4 w-4" />
+                  </button>
+                  <input
+                    type="text"
+                    placeholder="Digite sua resposta..."
+                    value={messageText}
+                    onChange={(e) => setMessageText(e.target.value)}
+                    className="flex-1 rounded-md border border-line bg-transparent px-3 py-2 text-sm"
+                  />
+                  <button
+                    type="submit"
+                    disabled={sending || status !== "connected"}
+                    className="inline-flex items-center gap-2 rounded-md bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                  >
+                    {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+                    Enviar
+                  </button>
+                </div>
               </form>
             )}
           </div>

@@ -1,20 +1,18 @@
 import { NextRequest, NextResponse } from "next/server";
-import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 
-const UuidSchema = z.string().uuid("ID de cidadão inválido.");
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Perfil unificado CRM 360° do cidadão, isolado por organization_id do usuário autenticado.
  */
 export async function GET(
-  _req: NextRequest,
+  req: NextRequest,
   context: { params: Promise<{ id: string }> }
 ) {
   try {
     const { id } = await context.params;
-    const parsedId = UuidSchema.safeParse(id);
-    if (!parsedId.success) {
+    if (!UUID_REGEX.test(id)) {
       return NextResponse.json({ error: "ID de cidadão inválido." }, { status: 400 });
     }
 
@@ -28,13 +26,27 @@ export async function GET(
       return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
     }
 
-    const { data: membership } = await supabase
+    const queryOrgId = req.nextUrl.searchParams.get("organizationId") || "";
+    const cookieOrgId = req.cookies.get("gabinete360_org_id")?.value || "";
+    const preferredOrgId = UUID_REGEX.test(queryOrgId)
+      ? queryOrgId
+      : UUID_REGEX.test(cookieOrgId)
+        ? cookieOrgId
+        : null;
+
+    let membershipQuery = supabase
       .from("memberships")
       .select("organization_id")
       .eq("user_id", user.id)
-      .eq("status", "active")
-      .limit(1)
-      .maybeSingle();
+      .eq("status", "active");
+
+    if (preferredOrgId) {
+      membershipQuery = membershipQuery.eq("organization_id", preferredOrgId);
+    } else {
+      membershipQuery = membershipQuery.order("created_at", { ascending: true });
+    }
+
+    const { data: membership } = await membershipQuery.limit(1).maybeSingle();
 
     if (!membership) {
       return NextResponse.json({ error: "Acesso negado." }, { status: 403 });
@@ -45,7 +57,7 @@ export async function GET(
     const { data: citizen, error: citizenError } = await supabase
       .from("citizens")
       .select("id, name, phone, email, neighborhood, created_at")
-      .eq("id", parsedId.data)
+      .eq("id", id)
       .eq("organization_id", orgId)
       .maybeSingle();
 

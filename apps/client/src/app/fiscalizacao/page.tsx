@@ -24,10 +24,14 @@ import {
   Calendar,
   AlertTriangle,
   Building,
+  Edit2,
+  Trash2,
 } from "lucide-react";
 import {
   createInspectionCaseAction,
   updateInspectionStatusAction,
+  updateInspectionCaseAction,
+  deleteInspectionCaseAction,
 } from "../../lib/actions/cabinet-management";
 
 type DbInspectionStatus =
@@ -110,15 +114,30 @@ function mapInspectionRow(row: Record<string, any>): InspectionCaseRow {
 }
 
 export default function FiscalizacaoPage() {
-  const { organization, isLoading: isOrgLoading } = useOrganization();
+  const { organization, role, isLoading: isOrgLoading } = useOrganization();
+  const isLeader =
+    role === "parliamentarian" || role === "chief_of_staff" || role === "owner" || role === "admin";
   const [cases, setCases] = useState<InspectionCaseRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [busyCaseId, setBusyCaseId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<string>("all");
+  const [search, setSearch] = useState("");
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+
+  // Edit Form
+  const [editingCase, setEditingCase] = useState<InspectionCaseRow | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editEntity, setEditEntity] = useState("");
+  const [editNeighborhood, setEditNeighborhood] = useState("");
+  const [editPriority, setEditPriority] = useState<DbInspectionPriority>("normal");
+  const [editStatus, setEditStatus] = useState<DbInspectionStatus>("in_progress");
+  const [editFindings, setEditFindings] = useState("");
+  const [editActionTaken, setEditActionTaken] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
 
   // Form
   const [title, setTitle] = useState("");
@@ -159,8 +178,15 @@ export default function FiscalizacaoPage() {
   }, [loadCases]);
 
   const filteredCases = cases.filter((c) => {
-    if (statusFilter === "all") return true;
-    return c.status === statusFilter;
+    const matchStatus = statusFilter === "all" || c.status === statusFilter;
+    const q = search.trim().toLowerCase();
+    if (!q) return matchStatus;
+    const matchSearch =
+      c.case_number.toLowerCase().includes(q) ||
+      c.title.toLowerCase().includes(q) ||
+      c.target_entity.toLowerCase().includes(q) ||
+      (c.location_text || "").toLowerCase().includes(q);
+    return matchStatus && matchSearch;
   });
 
   const handleCreateCase = async (e: React.FormEvent) => {
@@ -207,11 +233,13 @@ export default function FiscalizacaoPage() {
     setBusyCaseId(item.id);
     try {
       const actionNote =
-        nextStatus === "referred"
-          ? "Ofício ou requerimento formal encaminhado ao órgão competente."
-          : nextStatus === "concluded"
-            ? "Fiscalização concluída e encerrada com registro final."
-            : undefined;
+        item.action_taken?.trim()
+          ? undefined
+          : nextStatus === "referred"
+            ? "Ofício ou requerimento formal encaminhado ao órgão competente."
+            : nextStatus === "concluded"
+              ? "Fiscalização concluída e encerrada com registro final."
+              : undefined;
 
       const res = await updateInspectionStatusAction(
         organization.id,
@@ -227,6 +255,62 @@ export default function FiscalizacaoPage() {
 
       const updated = mapInspectionRow(res.data as Record<string, any>);
       setCases((prev) => prev.map((c) => (c.id === item.id ? updated : c)));
+    } finally {
+      setBusyCaseId(null);
+    }
+  };
+
+  const openEditCase = (c: InspectionCaseRow) => {
+    setEditError(null);
+    setEditingCase(c);
+    setEditTitle(c.title);
+    setEditEntity(c.target_entity);
+    setEditNeighborhood(c.location_text || "");
+    setEditPriority(c.priority);
+    setEditStatus(c.status);
+    setEditFindings(c.findings || "");
+    setEditActionTaken(c.action_taken || "");
+  };
+
+  const handleSaveEditCase = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCase || !organization?.id) return;
+    setSavingEdit(true);
+    setEditError(null);
+    try {
+      const res = await updateInspectionCaseAction(organization.id, editingCase.id, {
+        title: editTitle,
+        target_entity: editEntity,
+        location_text: editNeighborhood,
+        priority: editPriority,
+        status: editStatus,
+        findings: editFindings,
+        action_taken: editActionTaken,
+      });
+      if (!res.success || !res.data) {
+        setEditError(res.error || "Não foi possível atualizar o registro de fiscalização.");
+        return;
+      }
+      const updated = mapInspectionRow(res.data as Record<string, any>);
+      setCases((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      setEditingCase(null);
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const handleDeleteCase = async (c: InspectionCaseRow) => {
+    if (!organization?.id || !isLeader) return;
+    if (!confirm(`Confirmar exclusão definitiva do processo ${c.case_number} — ${c.title}?`)) return;
+    setBusyCaseId(c.id);
+    setActionError(null);
+    try {
+      const res = await deleteInspectionCaseAction(organization.id, c.id);
+      if (!res.success) {
+        setActionError(res.error || "Não foi possível excluir a fiscalização.");
+        return;
+      }
+      setCases((prev) => prev.filter((item) => item.id !== c.id));
     } finally {
       setBusyCaseId(null);
     }
@@ -254,23 +338,39 @@ export default function FiscalizacaoPage() {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <FilterChip label={`Todos (${cases.length})`} active={statusFilter === "all"} onClick={() => setStatusFilter("all")} />
-          <FilterChip
-            label={`Em Averiguação (${cases.filter((c) => c.status === "in_progress").length})`}
-            active={statusFilter === "in_progress"}
-            onClick={() => setStatusFilter("in_progress")}
-          />
-          <FilterChip
-            label={`Ofício Encaminhado (${cases.filter((c) => c.status === "referred").length})`}
-            active={statusFilter === "referred"}
-            onClick={() => setStatusFilter("referred")}
-          />
-          <FilterChip
-            label={`Concluídas (${cases.filter((c) => c.status === "concluded").length})`}
-            active={statusFilter === "concluded"}
-            onClick={() => setStatusFilter("concluded")}
-          />
+        <div className="space-y-3">
+          <div className="relative">
+            <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted" />
+            <input
+              type="text"
+              placeholder="Buscar por número, título, órgão fiscalizado ou bairro..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-full pl-9 pr-4 py-2 border border-line rounded-lg text-sm bg-white focus:outline-none focus:ring-1 focus:ring-green"
+            />
+          </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <FilterChip label={`Todos (${cases.length})`} active={statusFilter === "all"} onClick={() => setStatusFilter("all")} />
+            <FilterChip label="Rascunho" active={statusFilter === "draft"} onClick={() => setStatusFilter("draft")} />
+            <FilterChip label="Planejada" active={statusFilter === "planned"} onClick={() => setStatusFilter("planned")} />
+            <FilterChip
+              label={`Em Averiguação (${cases.filter((c) => c.status === "in_progress").length})`}
+              active={statusFilter === "in_progress"}
+              onClick={() => setStatusFilter("in_progress")}
+            />
+            <FilterChip label="Relatório Pendente" active={statusFilter === "report_pending"} onClick={() => setStatusFilter("report_pending")} />
+            <FilterChip
+              label={`Ofício Encaminhado (${cases.filter((c) => c.status === "referred").length})`}
+              active={statusFilter === "referred"}
+              onClick={() => setStatusFilter("referred")}
+            />
+            <FilterChip
+              label={`Concluídas (${cases.filter((c) => c.status === "concluded").length})`}
+              active={statusFilter === "concluded"}
+              onClick={() => setStatusFilter("concluded")}
+            />
+            <FilterChip label="Arquivada" active={statusFilter === "archived"} onClick={() => setStatusFilter("archived")} />
+          </div>
         </div>
 
         {actionError && (
@@ -345,21 +445,42 @@ export default function FiscalizacaoPage() {
                   <span className="text-[11px] text-green font-medium">
                     {c.action_taken || "Vistoria em acompanhamento"}
                   </span>
-                  <select
-                    aria-label={`Atualizar status de ${c.case_number}`}
-                    value={c.status}
-                    disabled={busyCaseId === c.id}
-                    onChange={(e) => handleUpdateStatus(c, e.target.value as DbInspectionStatus)}
-                    className="appearance-none text-[11px] border border-line rounded px-2.5 py-1 bg-paper text-ink cursor-pointer"
-                  >
-                    <option value="draft">Rascunho</option>
-                    <option value="planned">Planejada</option>
-                    <option value="in_progress">Em Averiguação</option>
-                    <option value="report_pending">Relatório Pendente</option>
-                    <option value="referred">Ofício Encaminhado</option>
-                    <option value="concluded">Concluída</option>
-                    <option value="archived">Arquivada</option>
-                  </select>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      aria-label={`Atualizar status de ${c.case_number}`}
+                      value={c.status}
+                      disabled={busyCaseId === c.id}
+                      onChange={(e) => handleUpdateStatus(c, e.target.value as DbInspectionStatus)}
+                      className="appearance-none text-[11px] border border-line rounded px-2.5 py-1 bg-paper text-ink cursor-pointer"
+                    >
+                      <option value="draft">Rascunho</option>
+                      <option value="planned">Planejada</option>
+                      <option value="in_progress">Em Averiguação</option>
+                      <option value="report_pending">Relatório Pendente</option>
+                      <option value="referred">Ofício Encaminhado</option>
+                      <option value="concluded">Concluída</option>
+                      <option value="archived">Arquivada</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => openEditCase(c)}
+                      title="Editar fiscalização"
+                      className="p-1.5 rounded border border-line bg-paper text-muted hover:text-green cursor-pointer"
+                    >
+                      <Edit2 className="h-3.5 w-3.5" />
+                    </button>
+                    {isLeader && (
+                      <button
+                        type="button"
+                        disabled={busyCaseId === c.id}
+                        onClick={() => handleDeleteCase(c)}
+                        title="Excluir fiscalização"
+                        className="p-1.5 rounded border border-line bg-paper text-muted hover:text-red-700 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               </Card>
             ))}
@@ -438,6 +559,77 @@ export default function FiscalizacaoPage() {
             </Button>
             <Button variant="primary" type="submit" disabled={isSaving}>
               {isSaving ? "Registrando..." : "Registrar Ação"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+      {/* Modal Editar Fiscalização */}
+      <Modal
+        isOpen={!!editingCase}
+        onClose={() => setEditingCase(null)}
+        title={`Editar Fiscalização ${editingCase?.case_number ?? ""}`}
+      >
+        <form onSubmit={handleSaveEditCase} className="space-y-4 text-xs">
+          {editError && (
+            <div className="p-2.5 rounded border border-red-200 bg-red-50 text-red-700">{editError}</div>
+          )}
+          <div>
+            <label className="font-semibold block mb-1">Título *</label>
+            <Input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} required />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="font-semibold block mb-1">Órgão / Alvo *</label>
+              <Input value={editEntity} onChange={(e) => setEditEntity(e.target.value)} required />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Bairro / Local</label>
+              <Input value={editNeighborhood} onChange={(e) => setEditNeighborhood(e.target.value)} />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Prioridade</label>
+              <Select
+                value={editPriority}
+                onChange={(e) => setEditPriority(e.target.value as DbInspectionPriority)}
+                options={[
+                  { value: "low", label: "Baixa" },
+                  { value: "normal", label: "Normal" },
+                  { value: "high", label: "Alta" },
+                  { value: "urgent", label: "Urgente" },
+                ]}
+              />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Situação</label>
+              <Select
+                value={editStatus}
+                onChange={(e) => setEditStatus(e.target.value as DbInspectionStatus)}
+                options={[
+                  { value: "draft", label: "Rascunho" },
+                  { value: "planned", label: "Planejada" },
+                  { value: "in_progress", label: "Em Averiguação" },
+                  { value: "report_pending", label: "Relatório Pendente" },
+                  { value: "referred", label: "Ofício Encaminhado" },
+                  { value: "concluded", label: "Concluída" },
+                  { value: "archived", label: "Arquivada" },
+                ]}
+              />
+            </div>
+          </div>
+          <div>
+            <label className="font-semibold block mb-1">Constatações da Visita</label>
+            <Textarea rows={3} value={editFindings} onChange={(e) => setEditFindings(e.target.value)} />
+          </div>
+          <div>
+            <label className="font-semibold block mb-1">Providência / Encaminhamento Realizado</label>
+            <Input value={editActionTaken} onChange={(e) => setEditActionTaken(e.target.value)} placeholder="Ex.: Ofício 042/2026 protocolado na Secretaria de Obras" />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            <Button variant="ghost" type="button" onClick={() => setEditingCase(null)}>
+              Cancelar
+            </Button>
+            <Button variant="primary" type="submit" disabled={savingEdit}>
+              {savingEdit ? "Salvando..." : "Salvar Alterações"}
             </Button>
           </div>
         </form>

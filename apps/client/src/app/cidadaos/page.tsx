@@ -43,10 +43,26 @@ import {
   ShieldAlert,
   Trash2,
   RefreshCw,
+  Edit2,
 } from "lucide-react";
 import { type DemoCitizen } from "../../lib/types/domain";
 import { citizenSchema, validateForm } from "../../lib/validation/schemas";
-import { createCitizenAction, deleteCitizen } from "../../lib/actions/cabinet-management";
+import {
+  createCitizenAction,
+  updateCitizenAction,
+  deleteCitizen,
+} from "../../lib/actions/cabinet-management";
+
+function parseTagList(raw: string): string[] {
+  return Array.from(
+    new Set(
+      raw
+        .split(",")
+        .map((t) => t.trim())
+        .filter((t) => t.length > 0)
+    )
+  );
+}
 
 function normalizeCitizenRow(
   row: Record<string, any>,
@@ -93,6 +109,20 @@ export default function CidadaosPage() {
   const [lgpdFeedback, setLgpdFeedback] = useState<string | null>(null);
   const [anonymizeReason, setAnonymizeReason] = useState("");
   const [showAnonymizeConfirm, setShowAnonymizeConfirm] = useState(false);
+  const [crmDemands, setCrmDemands] = useState<
+    Array<{ id: string; protocol: string; title: string; status: string; priority: string; created_at: string }>
+  >([]);
+  const [loadingCrm, setLoadingCrm] = useState(false);
+  const [editingCitizen, setEditingCitizen] = useState<DemoCitizen | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editPhone, setEditPhone] = useState("");
+  const [editEmail, setEditEmail] = useState("");
+  const [editNeighborhood, setEditNeighborhood] = useState("");
+  const [editChannel, setEditChannel] = useState("whatsapp");
+  const [editTagInput, setEditTagInput] = useState("");
+  const [editNotes, setEditNotes] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
+  const [isUpdating, setIsUpdating] = useState(false);
 
   // Form State
   const [name, setName] = useState("");
@@ -146,6 +176,30 @@ export default function CidadaosPage() {
     void loadCitizens();
   }, [loadCitizens]);
 
+  useEffect(() => {
+    let cancelled = false;
+    if (!selectedCitizen?.id || !isPersistedUuid(selectedCitizen.id)) {
+      setCrmDemands([]);
+      return;
+    }
+    setLoadingCrm(true);
+    const orgQuery = organization?.id ? `?organizationId=${encodeURIComponent(organization.id)}` : "";
+    fetch(`/api/crm/citizen/${selectedCitizen.id}${orgQuery}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((payload) => {
+        if (!cancelled && Array.isArray(payload?.demands)) {
+          setCrmDemands(payload.demands);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setLoadingCrm(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCitizen?.id, organization?.id]);
+
   const filteredCitizens = citizens.filter((c) => {
     const q = search.toLowerCase();
     const tags = Array.isArray(c.tags) ? c.tags : [];
@@ -172,7 +226,7 @@ export default function CidadaosPage() {
       email: email || null,
       neighborhood,
       preferred_channel: preferredChannel as any,
-      tags: tagInput ? [tagInput] : [],
+      tags: parseTagList(tagInput),
       notes,
     });
 
@@ -246,6 +300,61 @@ export default function CidadaosPage() {
       setSelectedCitizen(null);
     } finally {
       setLgpdBusy(false);
+    }
+  };
+
+  const openEditCitizen = (citizen: DemoCitizen) => {
+    setEditError(null);
+    setEditingCitizen(citizen);
+    setEditName(citizen.name || "");
+    setEditPhone(citizen.phone || "");
+    setEditEmail(citizen.email || "");
+    setEditNeighborhood(citizen.neighborhood || "");
+    setEditChannel(citizen.preferred_channel || "whatsapp");
+    setEditTagInput((citizen.tags || []).join(", "));
+    setEditNotes(citizen.notes || "");
+  };
+
+  const handleSaveEditCitizen = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCitizen || !organization?.id) return;
+    const parsed = validateForm(citizenSchema, {
+      name: editName,
+      phone: editPhone,
+      email: editEmail || null,
+      neighborhood: editNeighborhood,
+      preferred_channel: editChannel as any,
+      tags: parseTagList(editTagInput),
+      notes: editNotes,
+    });
+    if (!parsed.success) {
+      setEditError(Object.values(parsed.errors)[0] || "Dados inválidos.");
+      return;
+    }
+    setIsUpdating(true);
+    setEditError(null);
+    try {
+      const res = await updateCitizenAction(organization.id, editingCitizen.id, {
+        name: parsed.data.name,
+        phone: parsed.data.phone,
+        email: parsed.data.email || null,
+        neighborhood: parsed.data.neighborhood,
+        preferred_channel: parsed.data.preferred_channel,
+        tags: parsed.data.tags,
+        notes: parsed.data.notes || null,
+        city: organization.municipality || null,
+        state: organization.state || null,
+      });
+      if (!res.success || !res.data) {
+        setEditError(res.error || "Não foi possível salvar as alterações.");
+        return;
+      }
+      const updated = normalizeCitizenRow(res.data as Record<string, any>, editingCitizen.demands_count);
+      setCitizens((prev) => prev.map((c) => (c.id === updated.id ? updated : c)));
+      setSelectedCitizen(updated);
+      setEditingCitizen(null);
+    } finally {
+      setIsUpdating(false);
     }
   };
 
@@ -403,7 +512,7 @@ export default function CidadaosPage() {
                 className="w-full pl-9 pr-4 py-2 border border-line rounded-lg text-sm bg-white focus:outline-none focus:ring-1 focus:ring-green"
               />
             </div>
-            <div className="flex items-center gap-2 pt-2 border-t border-line text-xs">
+            <div className="flex items-center gap-2 pt-2 border-t border-line text-xs flex-wrap">
               <span className="text-muted font-medium mr-1 flex items-center gap-1">
                 <Tag className="h-3 w-3" /> Filtrar por Perfil:
               </span>
@@ -412,6 +521,7 @@ export default function CidadaosPage() {
               <FilterChip label="Comunitário" active={tagFilter === "comunitário"} onClick={() => setTagFilter("comunitário")} />
               <FilterChip label="Saúde" active={tagFilter === "saúde"} onClick={() => setTagFilter("saúde")} />
               <FilterChip label="Educação" active={tagFilter === "educação"} onClick={() => setTagFilter("educação")} />
+              <FilterChip label="Comerciante" active={tagFilter === "comerciante"} onClick={() => setTagFilter("comerciante")} />
             </div>
           </CardContent>
         </Card>
@@ -604,20 +714,47 @@ export default function CidadaosPage() {
                       </div>
                     )}
 
-                    <div className="p-2.5 bg-mint/30 rounded border border-green/20">
-                      <div className="text-green font-semibold flex items-center gap-1.5 mb-1">
-                        <MessageSquare className="h-3.5 w-3.5" /> Histórico no Mandato
+                    <div className="p-2.5 bg-mint/30 rounded border border-green/20 space-y-2">
+                      <div className="text-green font-semibold flex items-center gap-1.5">
+                        <MessageSquare className="h-3.5 w-3.5" /> Histórico 360° no Mandato
                       </div>
                       <div className="text-[11px] text-ink">
                         Este munícipe possui <strong>{selectedCitizen.demands_count} atendimentos</strong> vinculados ao seu cadastro.
                       </div>
+                      {loadingCrm ? (
+                        <p className="text-[11px] text-muted">Consultando demandas vinculadas...</p>
+                      ) : crmDemands.length > 0 ? (
+                        <div className="space-y-1 max-h-36 overflow-y-auto">
+                          {crmDemands.map((d) => (
+                            <div key={d.id} className="p-1.5 rounded bg-white border border-green/15 text-[11px] flex items-center justify-between gap-2">
+                              <span className="truncate font-medium text-ink">
+                                <span className="font-mono text-green mr-1">{d.protocol}</span>
+                                {d.title}
+                              </span>
+                              <Badge variant="neutral" className="shrink-0 capitalize">
+                                {d.status}
+                              </Badge>
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
                     </div>
 
                     <div className="pt-3 border-t border-line space-y-2">
                       <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">
-                        Governança &amp; LGPD (Art. 18)
+                        Ações &amp; Governança LGPD (Art. 18)
                       </div>
                       <div className="flex flex-wrap gap-2">
+                        {isPersistedUuid(selectedCitizen.id) && (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => openEditCitizen(selectedCitizen)}
+                          >
+                            <Edit2 className="h-3.5 w-3.5 mr-1" /> Editar
+                          </Button>
+                        )}
                         <Button
                           type="button"
                           variant="outline"
@@ -764,18 +901,29 @@ export default function CidadaosPage() {
           </div>
 
           <div>
-            <label className="font-semibold block mb-1">Perfil / Classificação</label>
-            <Select
+            <label className="font-semibold block mb-1">Perfis / Tags (separadas por vírgula)</label>
+            <Input
               value={tagInput}
               onChange={(e) => setTagInput(e.target.value)}
-              options={[
-                { value: "Liderança Comunitária", label: "Liderança Comunitária" },
-                { value: "Comunitário", label: "Comunitário / Morador" },
-                { value: "Saúde", label: "Setor de Saúde" },
-                { value: "Educação", label: "Educação / Professor" },
-                { value: "Comerciante", label: "Comerciante Local" },
-              ]}
+              placeholder="Ex.: Liderança Comunitária, Saúde"
             />
+            <div className="flex flex-wrap gap-1 mt-1.5">
+              {["Liderança Comunitária", "Comunitário", "Saúde", "Educação", "Comerciante"].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => {
+                    const current = parseTagList(tagInput);
+                    if (!current.includes(preset)) {
+                      setTagInput([...current, preset].join(", "));
+                    }
+                  }}
+                  className="text-[10px] px-2 py-0.5 rounded border border-line bg-paper hover:bg-mint/40 text-ink cursor-pointer"
+                >
+                  + {preset}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div>
@@ -800,6 +948,74 @@ export default function CidadaosPage() {
             </Button>
             <Button variant="primary" type="submit" disabled={isSaving}>
               {isSaving ? "Salvando..." : "Salvar Munícipe"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal de Edição de Munícipe */}
+      <Modal
+        isOpen={!!editingCitizen}
+        onClose={() => setEditingCitizen(null)}
+        title={`Editar Munícipe — ${editingCitizen?.name ?? ""}`}
+      >
+        <form onSubmit={handleSaveEditCitizen} className="space-y-4 text-xs">
+          {editError && (
+            <div className="p-2.5 rounded border border-red-200 bg-red-50 text-red-700 text-xs">
+              {editError}
+            </div>
+          )}
+          <div>
+            <label className="font-semibold block mb-1">Nome Completo *</label>
+            <Input value={editName} onChange={(e) => setEditName(e.target.value)} required />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="font-semibold block mb-1">Telefone / WhatsApp *</label>
+              <Input value={editPhone} onChange={(e) => setEditPhone(e.target.value)} required />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">E-mail (opcional)</label>
+              <Input value={editEmail} onChange={(e) => setEditEmail(e.target.value)} />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="font-semibold block mb-1">Bairro *</label>
+              <Input value={editNeighborhood} onChange={(e) => setEditNeighborhood(e.target.value)} required />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Canal Preferencial *</label>
+              <Select
+                value={editChannel}
+                onChange={(e) => setEditChannel(e.target.value)}
+                options={[
+                  { value: "whatsapp", label: "WhatsApp" },
+                  { value: "phone", label: "Ligação Telefônica" },
+                  { value: "email", label: "E-mail" },
+                  { value: "in_person", label: "Presencial no Gabinete" },
+                ]}
+              />
+            </div>
+          </div>
+          <div>
+            <label className="font-semibold block mb-1">Perfis / Tags (separadas por vírgula)</label>
+            <Input
+              value={editTagInput}
+              onChange={(e) => setEditTagInput(e.target.value)}
+              placeholder="Ex.: Liderança Comunitária, Comerciante"
+            />
+          </div>
+          <div>
+            <label className="font-semibold block mb-1">Observações do Gabinete</label>
+            <Textarea rows={3} value={editNotes} onChange={(e) => setEditNotes(e.target.value)} />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            <Button variant="ghost" type="button" onClick={() => setEditingCitizen(null)} disabled={isUpdating}>
+              Cancelar
+            </Button>
+            <Button variant="primary" type="submit" disabled={isUpdating}>
+              {isUpdating ? "Salvando..." : "Salvar Alterações"}
             </Button>
           </div>
         </form>

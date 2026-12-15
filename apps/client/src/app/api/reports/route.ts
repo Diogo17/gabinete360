@@ -76,12 +76,20 @@ export async function GET(req: NextRequest) {
     const adminDb = isLeadership ? getServiceClient() : null;
 
     if (adminDb) {
-      const { data: allHeaders } = await adminDb
-        .from("reports")
-        .select("id, protocol_code, intake_mode, status, restricted_payload, created_at")
-        .eq("organization_id", orgId)
-        .order("created_at", { ascending: false })
-        .limit(100);
+      const [{ data: allHeaders }, { data: grantRows }] = await Promise.all([
+        adminDb
+          .from("reports")
+          .select("id, protocol_code, intake_mode, status, restricted_payload, created_at")
+          .eq("organization_id", orgId)
+          .order("created_at", { ascending: false })
+          .limit(100),
+        adminDb
+          .from("report_access_grants")
+          .select("id, report_id, user_id, granted_by, purpose, granted_at, expires_at, revoked_at")
+          .eq("organization_id", orgId)
+          .order("granted_at", { ascending: false })
+          .limit(50),
+      ]);
 
       const items = (allHeaders ?? []).map((row: any) => {
         const unlocked = unlockedMap.get(row.id);
@@ -106,6 +114,7 @@ export async function GET(req: NextRequest) {
         success: true,
         canRegisterAndRequest: true,
         reports: items,
+        grantsAudit: grantRows ?? [],
       });
     }
 

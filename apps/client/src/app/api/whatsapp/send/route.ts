@@ -8,6 +8,7 @@ import {
   extractPhoneFromJid,
 } from "@/lib/whatsapp/client";
 import { withSpan } from "@/lib/telemetry";
+import { isModuleEnabledForOrganization } from "@/lib/tenant/entitlements";
 
 const SendMessageSchema = z.object({
   gabineteId: z.string().uuid(),
@@ -62,6 +63,14 @@ export async function POST(req: NextRequest) {
 
     if (!membership) {
       return NextResponse.json({ error: "Acesso negado a este gabinete." }, { status: 403 });
+    }
+
+    const moduleEnabled = await isModuleEnabledForOrganization(gabineteId, "whatsapp");
+    if (!moduleEnabled) {
+      return NextResponse.json(
+        { error: "Módulo WhatsApp desabilitado neste gabinete pelo Control Plane." },
+        { status: 403 }
+      );
     }
 
     const adminSupabase = getAdminSupabase();

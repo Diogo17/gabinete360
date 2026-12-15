@@ -1,8 +1,14 @@
 "use client";
 
 import React, { useState, useCallback } from "react";
+import Link from "next/link";
 import { ClientShell } from "../../components/client-shell";
 import { useOrganization } from "../../lib/tenant/context";
+import { createDemandAction } from "../../lib/actions/demands";
+import {
+  upsertLegislativeItem,
+  createTaskAction,
+} from "../../lib/actions/cabinet-management";
 import {
   Card,
   CardHeader,
@@ -78,6 +84,95 @@ export default function IAPage() {
   const [meetingStatus, setMeetingStatus] = useState<AnalysisStatus>("idle");
   const [meetingMinutes, setMeetingMinutes] = useState("");
   const [meetingError, setMeetingError] = useState("");
+  const [savingEntity, setSavingEntity] = useState<string | null>(null);
+  const [saveSuccess, setSaveSuccess] = useState<{ text: string; href: string } | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+
+  const handleSaveTriageAsDemand = async () => {
+    if (!analysisResult) return;
+    setSavingEntity("demand");
+    setSaveError(null);
+    setSaveSuccess(null);
+    try {
+      const urgLower = analysisResult.urgency.toLowerCase();
+      const priority = urgLower.includes("urg")
+        ? "urgent"
+        : urgLower.includes("alt")
+          ? "high"
+          : urgLower.includes("baix")
+            ? "low"
+            : "medium";
+      const res = await createDemandAction({
+        title: `${analysisResult.category} — ${analysisResult.summary.slice(0, 70)}`.slice(0, 180),
+        description: `${demandText}\n\n[Resumo IA]: ${analysisResult.summary}\n[Sugestão de Ação]: ${analysisResult.suggestedAction}`,
+        category_key: "outros",
+        priority,
+      });
+      if (!res.success) {
+        setSaveError(res.error || "Não foi possível salvar como atendimento.");
+        return;
+      }
+      setSaveSuccess({
+        text: `Atendimento ${res.data?.protocol || ""} salvo no módulo de Demandas.`,
+        href: "/demandas",
+      });
+    } finally {
+      setSavingEntity(null);
+    }
+  };
+
+  const handleSaveDraftAsLegislative = async () => {
+    if (!draftText.trim() || !organization?.id) return;
+    setSavingEntity("legislative");
+    setSaveError(null);
+    setSaveSuccess(null);
+    try {
+      const numCode = `IA-${String(Date.now()).slice(-4)}/${new Date().getFullYear()}`;
+      const res = await upsertLegislativeItem(organization.id, {
+        type: "indication",
+        number: numCode,
+        title: draftPrompt.trim().slice(0, 160),
+        summary: draftContext.trim() || draftPrompt.trim().slice(0, 200),
+        content: draftText,
+        status: "draft",
+        is_public: false,
+      });
+      if (!res.success) {
+        setSaveError(res.error || "Não foi possível salvar a minuta legislativa.");
+        return;
+      }
+      setSaveSuccess({
+        text: `Rascunho ${numCode} salvo em Gestão Legislativa.`,
+        href: "/legislativo",
+      });
+    } finally {
+      setSavingEntity(null);
+    }
+  };
+
+  const handleSaveMeetingAsTask = async () => {
+    if (!meetingMinutes.trim() || !organization?.id) return;
+    setSavingEntity("task");
+    setSaveError(null);
+    setSaveSuccess(null);
+    try {
+      const res = await createTaskAction(organization.id, {
+        title: `Encaminhamentos: ${meetingTitle.trim().slice(0, 120)}`,
+        description: meetingMinutes.slice(0, 1800),
+        priority: "medium",
+      });
+      if (!res.success) {
+        setSaveError(res.error || "Não foi possível criar tarefa da ata.");
+        return;
+      }
+      setSaveSuccess({
+        text: "Encaminhamentos da ata salvos como Tarefa da Equipe.",
+        href: "/tarefas",
+      });
+    } finally {
+      setSavingEntity(null);
+    }
+  };
 
   const copyText = useCallback(async (text: string, key: string) => {
     if (!text) return;
@@ -434,7 +529,16 @@ export default function IAPage() {
                         <p className="text-ink leading-relaxed italic text-[11px]">
                           &quot;{analysisResult.suggestedResponse}&quot;
                         </p>
-                        <div className="pt-2 flex justify-end">
+                        <div className="pt-2 flex flex-wrap justify-end gap-2">
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            className="text-[11px]"
+                            disabled={savingEntity === "demand"}
+                            onClick={handleSaveTriageAsDemand}
+                          >
+                            {savingEntity === "demand" ? "Salvando..." : "Salvar como Demanda"}
+                          </Button>
                           <Button
                             variant="secondary"
                             size="sm"
@@ -452,6 +556,32 @@ export default function IAPage() {
                             )}
                           </Button>
                         </div>
+                      </div>
+                    )}
+                    {!analysisResult.suggestedResponse && (
+                      <div className="pt-2 flex justify-end">
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          className="text-[11px]"
+                          disabled={savingEntity === "demand"}
+                          onClick={handleSaveTriageAsDemand}
+                        >
+                          {savingEntity === "demand" ? "Salvando..." : "Salvar como Demanda"}
+                        </Button>
+                      </div>
+                    )}
+                    {saveSuccess && (
+                      <div className="p-2.5 rounded border border-green/30 bg-mint/30 text-[11px] text-green flex items-center justify-between gap-2">
+                        <span>{saveSuccess.text}</span>
+                        <Link href={saveSuccess.href} className="font-bold underline shrink-0">
+                          Abrir →
+                        </Link>
+                      </div>
+                    )}
+                    {saveError && (
+                      <div className="p-2.5 rounded border border-red/30 bg-red/5 text-[11px] text-red">
+                        {saveError}
                       </div>
                     )}
                   </>
@@ -503,12 +633,35 @@ export default function IAPage() {
               <CardHeader className="py-3 px-4 border-b border-line flex-row items-center justify-between">
                 <CardTitle className="text-sm font-semibold text-green">Minuta Gerada para Revisão</CardTitle>
                 {draftStatus === "success" && draftText && (
-                  <Button variant="secondary" size="sm" onClick={() => copyText(draftText, "draft")}>
-                    {copiedKey === "draft" ? "Copiado!" : "Copiar Texto"}
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={savingEntity === "legislative" || !organization?.id}
+                      onClick={handleSaveDraftAsLegislative}
+                    >
+                      {savingEntity === "legislative" ? "Salvando..." : "Salvar em Legislativo"}
+                    </Button>
+                    <Button variant="secondary" size="sm" onClick={() => copyText(draftText, "draft")}>
+                      {copiedKey === "draft" ? "Copiado!" : "Copiar Texto"}
+                    </Button>
+                  </div>
                 )}
               </CardHeader>
-              <CardContent className="p-4 text-xs">
+              <CardContent className="p-4 text-xs space-y-3">
+                {saveSuccess && (
+                  <div className="p-2.5 rounded border border-green/30 bg-mint/30 text-[11px] text-green flex items-center justify-between gap-2">
+                    <span>{saveSuccess.text}</span>
+                    <Link href={saveSuccess.href} className="font-bold underline shrink-0">
+                      Abrir →
+                    </Link>
+                  </div>
+                )}
+                {saveError && (
+                  <div className="p-2.5 rounded border border-red/30 bg-red/5 text-[11px] text-red">
+                    {saveError}
+                  </div>
+                )}
                 {draftStatus === "error" ? (
                   <div className="p-3 rounded border border-red-200 bg-red-50 text-red-700">{draftError}</div>
                 ) : draftStatus === "loading" ? (
@@ -677,12 +830,35 @@ export default function IAPage() {
               <CardHeader className="py-3 px-4 border-b border-line flex-row items-center justify-between">
                 <CardTitle className="text-sm font-semibold text-green">Ata Estruturada (Revisão Humana)</CardTitle>
                 {meetingStatus === "success" && meetingMinutes && (
-                  <Button variant="secondary" size="sm" onClick={() => copyText(meetingMinutes, "meeting")}>
-                    {copiedKey === "meeting" ? "Copiado!" : "Copiar Ata"}
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={savingEntity === "task" || !organization?.id}
+                      onClick={handleSaveMeetingAsTask}
+                    >
+                      {savingEntity === "task" ? "Salvando..." : "Criar Tarefa"}
+                    </Button>
+                    <Button variant="secondary" size="sm" onClick={() => copyText(meetingMinutes, "meeting")}>
+                      {copiedKey === "meeting" ? "Copiado!" : "Copiar Ata"}
+                    </Button>
+                  </div>
                 )}
               </CardHeader>
-              <CardContent className="p-4 text-xs">
+              <CardContent className="p-4 text-xs space-y-3">
+                {saveSuccess && (
+                  <div className="p-2.5 rounded border border-green/30 bg-mint/30 text-[11px] text-green flex items-center justify-between gap-2">
+                    <span>{saveSuccess.text}</span>
+                    <Link href={saveSuccess.href} className="font-bold underline shrink-0">
+                      Abrir →
+                    </Link>
+                  </div>
+                )}
+                {saveError && (
+                  <div className="p-2.5 rounded border border-red/30 bg-red/5 text-[11px] text-red">
+                    {saveError}
+                  </div>
+                )}
                 {meetingStatus === "error" ? (
                   <div className="p-3 rounded border border-red-200 bg-red-50 text-red-700">{meetingError}</div>
                 ) : meetingStatus === "loading" ? (

@@ -5,6 +5,63 @@ import { z } from "zod";
 import { createClient } from "../../../../lib/supabase/server";
 import { checkRateLimitAsync, getClientIp } from "@/lib/rate-limit";
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function GET(req: NextRequest) {
+  try {
+    const clientIp = getClientIp(req.headers);
+    const limitResult = await checkRateLimitAsync(`intake-lookup:${clientIp}`, {
+      windowMs: 5 * 60 * 1000,
+      maxRequests: 30,
+    });
+    if (!limitResult.allowed) {
+      return NextResponse.json(
+        { error: "Muitas consultas em sequência. Aguarde alguns instantes." },
+        { status: 429 }
+      );
+    }
+
+    const organizationId = req.nextUrl.searchParams.get("organization_id") || "";
+    const rawProtocol = (req.nextUrl.searchParams.get("protocol") || "").trim().toUpperCase();
+    if (!UUID_REGEX.test(organizationId) || rawProtocol.length < 4 || rawProtocol.length > 32) {
+      return NextResponse.json(
+        { error: "Informe o código de protocolo válido (ex.: #AT-123456)." },
+        { status: 400 }
+      );
+    }
+
+    const normalizedProtocol = rawProtocol.startsWith("#") ? rawProtocol : `#${rawProtocol}`;
+    const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+    const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    if (!url || !serviceKey) {
+      return NextResponse.json({ error: "Consulta pública indisponível." }, { status: 503 });
+    }
+
+    const adminDb = createAdminClient(url, serviceKey);
+    const { data: demand } = await adminDb
+      .from("demands")
+      .select("protocol, status, created_at, updated_at")
+      .eq("organization_id", organizationId)
+      .in("protocol", [normalizedProtocol, rawProtocol])
+      .limit(1)
+      .maybeSingle();
+
+    if (!demand) {
+      return NextResponse.json({ found: false }, { status: 404 });
+    }
+
+    return NextResponse.json({
+      found: true,
+      protocol: demand.protocol,
+      status: demand.status,
+      createdAt: demand.created_at,
+      updatedAt: demand.updated_at,
+    });
+  } catch {
+    return NextResponse.json({ error: "Erro ao consultar protocolo." }, { status: 500 });
+  }
+}
+
 const PublicIntakeSchema = z.object({
   organization_id: z.string().uuid("organization_id inválido."),
   citizen_name: z.string().trim().min(2, "Nome é obrigatório.").max(120),

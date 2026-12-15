@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { createAdminClient, createClient } from "../supabase/server";
 import { findActiveMasterAdmin } from "../auth/master-admin";
 import { hasMasterPermission, logPlatformAuditEvent, MASTER_PERMISSIONS } from "../rbac";
+import { ensureOrganizationOperationalDefaults } from "./provision-helpers";
 
 function safeHttpUrl(value: string | undefined, allowRelative = false): string | null {
   if (!value) return null;
@@ -126,6 +127,19 @@ export async function upsertConnectionConfig(input: ConnectionConfigInput) {
       return { success: false, error: error.message };
     }
 
+    if (data?.id) {
+      await ensureOrganizationOperationalDefaults(supabase, {
+        organizationId: data.id,
+        name: input.name.trim(),
+        slug: cleanSlug,
+        kind: input.kind,
+        municipality: input.municipality.trim(),
+        state: input.state.trim().toUpperCase(),
+        parliamentarianName: input.parliamentarianName?.trim() || null,
+        portalSlug: cleanSlug,
+      });
+    }
+
     await logPlatformAuditEvent({
       actorAdminId: auth.adminId,
       action: input.organizationId ? "organization.update" : "organization.create",
@@ -148,7 +162,7 @@ export async function upsertConnectionConfig(input: ConnectionConfigInput) {
  */
 export async function addLegislativeItemFromMaster(input: LegislativeLinkInput) {
   try {
-    const auth = await requireMasterAdmin();
+    const auth = await requireMasterAdmin(MASTER_PERMISSIONS.ORGANIZATIONS_MANAGE);
     if (!auth.ok) {
       return { success: false, error: auth.error };
     }

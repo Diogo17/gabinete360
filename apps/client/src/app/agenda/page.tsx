@@ -4,7 +4,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import { ClientShell } from "../../components/client-shell";
 import { useOrganization } from "../../lib/tenant/context";
 import { createClient } from "../../lib/supabase/client";
-import { createAgendaEventAction, deleteAgendaEvent } from "../../lib/actions/cabinet-management";
+import { createAgendaEventAction, updateAgendaEventAction, deleteAgendaEvent } from "../../lib/actions/cabinet-management";
 import {
   Card,
   CardHeader,
@@ -29,6 +29,7 @@ import {
   Grid3X3,
   CalendarRange,
   Trash2,
+  Edit2,
 } from "lucide-react";
 import { type DemoAgendaEvent } from "../../lib/types/domain";
 
@@ -48,6 +49,17 @@ export default function AgendaPage() {
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [editingEvent, setEditingEvent] = useState<DemoAgendaEvent | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editEventType, setEditEventType] = useState("session");
+  const [editVisibility, setEditVisibility] = useState<"public" | "internal" | "confidential">("public");
+  const [editLocation, setEditLocation] = useState("");
+  const [editEventDate, setEditEventDate] = useState("");
+  const [editStartTime, setEditStartTime] = useState("09:00");
+  const [editEndTime, setEditEndTime] = useState("11:30");
+  const [editDescription, setEditDescription] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const todayIso = new Date().toISOString().split("T")[0] || "2026-12-15";
   const municipalityLabel =
@@ -193,6 +205,54 @@ export default function AgendaPage() {
       setEvents((prev) => prev.filter((item) => item.id !== ev.id));
     } finally {
       setDeletingId(null);
+    }
+  };
+
+  const openEditEvent = (ev: DemoAgendaEvent) => {
+    setEditError(null);
+    setEditingEvent(ev);
+    setEditTitle(ev.title);
+    setEditEventType(ev.event_type || "session");
+    setEditVisibility((ev.visibility as "public" | "internal" | "confidential") || "public");
+    setEditLocation(ev.location || "");
+    setEditDescription(ev.description || "");
+    const s = new Date(ev.starts_at);
+    const e = ev.ends_at ? new Date(ev.ends_at) : new Date(s.getTime() + 60 * 60 * 1000);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    setEditEventDate(`${s.getFullYear()}-${pad(s.getMonth() + 1)}-${pad(s.getDate())}`);
+    setEditStartTime(`${pad(s.getHours())}:${pad(s.getMinutes())}`);
+    setEditEndTime(`${pad(e.getHours())}:${pad(e.getMinutes())}`);
+  };
+
+  const handleSaveEditEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingEvent || !organization?.id) return;
+    setEditError(null);
+    const startsDate = new Date(`${editEventDate}T${editStartTime}:00`);
+    const endsDate = new Date(`${editEventDate}T${editEndTime}:00`);
+    if (endsDate.getTime() <= startsDate.getTime()) {
+      setEditError("O horário de término deve ser posterior ao horário de início.");
+      return;
+    }
+    setSavingEdit(true);
+    try {
+      const res = await updateAgendaEventAction(organization.id, editingEvent.id, {
+        title: editTitle,
+        description: editDescription,
+        event_type: editEventType as any,
+        visibility: editVisibility,
+        starts_at: startsDate.toISOString(),
+        ends_at: endsDate.toISOString(),
+        location: editLocation,
+      });
+      if (!res.success) {
+        setEditError(res.error || "Não foi possível atualizar o compromisso.");
+        return;
+      }
+      setEditingEvent(null);
+      await loadEvents();
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -452,17 +512,27 @@ export default function AgendaPage() {
                             <MapPin className="h-3 w-3 text-muted shrink-0" />
                             <span className="truncate">{ev.location}</span>
                           </div>
-                          {isLeader && (
+                          <div className="flex items-center gap-1 shrink-0">
                             <button
                               type="button"
-                              disabled={deletingId === ev.id}
-                              onClick={() => handleDeleteEvent(ev)}
-                              className="text-muted hover:text-red p-1 cursor-pointer shrink-0"
-                              title="Remover compromisso"
+                              onClick={() => openEditEvent(ev)}
+                              className="text-muted hover:text-green p-1 cursor-pointer"
+                              title="Editar compromisso"
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              <Edit2 className="h-3.5 w-3.5" />
                             </button>
-                          )}
+                            {isLeader && (
+                              <button
+                                type="button"
+                                disabled={deletingId === ev.id}
+                                onClick={() => handleDeleteEvent(ev)}
+                                className="text-muted hover:text-red p-1 cursor-pointer"
+                                title="Remover compromisso"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </div>
                     ))
@@ -557,10 +627,31 @@ export default function AgendaPage() {
                         {ev.description}
                       </p>
                     )}
-                    <div className="pt-2 border-t border-line space-y-1.5 text-xs">
-                      <div className="flex items-center gap-1.5 text-muted">
-                        <MapPin className="h-3.5 w-3.5 text-muted" />
+                    <div className="pt-2 border-t border-line flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-1.5 text-muted min-w-0">
+                        <MapPin className="h-3.5 w-3.5 text-muted shrink-0" />
                         <span className="truncate">{ev.location}</span>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openEditEvent(ev)}
+                          className="text-muted hover:text-green p-1 cursor-pointer"
+                          title="Editar compromisso"
+                        >
+                          <Edit2 className="h-3.5 w-3.5" />
+                        </button>
+                        {isLeader && (
+                          <button
+                            type="button"
+                            disabled={deletingId === ev.id}
+                            onClick={() => handleDeleteEvent(ev)}
+                            className="text-muted hover:text-red p-1 cursor-pointer"
+                            title="Remover compromisso"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   </CardContent>
@@ -674,6 +765,80 @@ export default function AgendaPage() {
             </Button>
             <Button variant="primary" type="submit" disabled={saving}>
               {saving ? "Salvando..." : "Confirmar Agendamento"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+      {/* Modal de Edição de Compromisso */}
+      <Modal
+        isOpen={!!editingEvent}
+        onClose={() => setEditingEvent(null)}
+        title={`Editar Compromisso — ${editingEvent?.title ?? ""}`}
+      >
+        <form onSubmit={handleSaveEditEvent} className="space-y-4 text-xs">
+          {editError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-red">{editError}</div>
+          )}
+          <div>
+            <label className="font-semibold block mb-1">Título do Compromisso *</label>
+            <Input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} required />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="font-semibold block mb-1">Tipo *</label>
+              <Select
+                value={editEventType}
+                onChange={(e) => setEditEventType(e.target.value)}
+                options={[
+                  { value: "session", label: "Sessão Plenária" },
+                  { value: "hearing", label: "Audiência Pública" },
+                  { value: "visit", label: "Visita Comunitária" },
+                  { value: "meeting", label: "Reunião de Gabinete" },
+                  { value: "event", label: "Evento Institucional" },
+                ]}
+              />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Visibilidade *</label>
+              <Select
+                value={editVisibility}
+                onChange={(e) => setEditVisibility(e.target.value as any)}
+                options={[
+                  { value: "public", label: "Pública (Exibir no Portal)" },
+                  { value: "internal", label: "Interna do Gabinete" },
+                  { value: "confidential", label: "Restrita" },
+                ]}
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label className="font-semibold block mb-1">Data *</label>
+              <Input type="date" value={editEventDate} onChange={(e) => setEditEventDate(e.target.value)} required />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Início</label>
+              <Input type="time" value={editStartTime} onChange={(e) => setEditStartTime(e.target.value)} />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Término</label>
+              <Input type="time" value={editEndTime} onChange={(e) => setEditEndTime(e.target.value)} />
+            </div>
+          </div>
+          <div>
+            <label className="font-semibold block mb-1">Local *</label>
+            <Input value={editLocation} onChange={(e) => setEditLocation(e.target.value)} required />
+          </div>
+          <div>
+            <label className="font-semibold block mb-1">Pauta e Detalhes</label>
+            <Textarea rows={3} value={editDescription} onChange={(e) => setEditDescription(e.target.value)} />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            <Button variant="ghost" type="button" onClick={() => setEditingEvent(null)}>
+              Cancelar
+            </Button>
+            <Button variant="primary" type="submit" disabled={savingEdit}>
+              {savingEdit ? "Salvando..." : "Salvar Alterações"}
             </Button>
           </div>
         </form>

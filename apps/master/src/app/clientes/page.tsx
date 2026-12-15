@@ -104,11 +104,19 @@ export default function ClientsManagementPage() {
     legal_name: "",
     cnpj: "",
     city: "",
-    state: "SP",
+    state: "MG",
     plan_key: "pro",
     contact_name: "",
     contact_email: "",
     contact_phone: "",
+    parliamentarian_name: "",
+    party: "",
+    chamber_name: "",
+    portal_enabled: true,
+    owner_name: "",
+    owner_email: "",
+    owner_role: "parliamentarian" as "parliamentarian" | "chief_of_staff",
+    owner_password: "",
   });
 
   const loadClients = useCallback(async () => {
@@ -159,11 +167,19 @@ export default function ClientsManagementPage() {
       legal_name: "",
       cnpj: "",
       city: "",
-      state: "SP",
+      state: "MG",
       plan_key: "pro",
       contact_name: "",
       contact_email: "",
       contact_phone: "",
+      parliamentarian_name: "",
+      party: "",
+      chamber_name: "",
+      portal_enabled: true,
+      owner_name: "",
+      owner_email: "",
+      owner_role: "parliamentarian",
+      owner_password: "",
     });
   };
 
@@ -230,6 +246,14 @@ export default function ClientsManagementPage() {
       contact_name: tenant.contacts?.[0]?.name || "",
       contact_email: tenant.contacts?.[0]?.email || "",
       contact_phone: tenant.contacts?.[0]?.phone || "",
+      parliamentarian_name: tenant.name || "",
+      party: "",
+      chamber_name: "",
+      portal_enabled: true,
+      owner_name: "",
+      owner_email: "",
+      owner_role: "parliamentarian",
+      owner_password: "",
     });
     setIsEditModalOpen(true);
   };
@@ -254,6 +278,14 @@ export default function ClientsManagementPage() {
         contact_name: formData.contact_name,
         contact_email: formData.contact_email,
         contact_phone: formData.contact_phone,
+        parliamentarian_name: formData.parliamentarian_name,
+        party: formData.party,
+        chamber_name: formData.chamber_name,
+        portal_enabled: formData.portal_enabled,
+        owner_name: formData.owner_name || formData.parliamentarian_name || formData.contact_name,
+        owner_email: formData.owner_email || formData.contact_email,
+        owner_role: formData.owner_role,
+        owner_password: formData.owner_password,
       });
       if (!res.success) {
         setModalError(res.error);
@@ -721,11 +753,75 @@ export default function ClientsManagementPage() {
               />
               <Input
                 label="Telefone / WhatsApp"
-                placeholder="(11) 99999-9999"
+                placeholder="(38) 99999-9999"
                 value={formData.contact_phone}
                 onChange={(e) => setFormData({ ...formData, contact_phone: e.target.value })}
               />
             </div>
+          </div>
+
+          <div className="border-t border-line pt-4 space-y-3">
+            <h4 className="text-xs font-bold text-ink">
+              Portal Público & Acesso Inicial do Titular (Vereador / Presidente da Câmara)
+            </h4>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <Input
+                label="Nome do Parlamentar / Titular"
+                placeholder="Ex: Ver. João do Bairro"
+                value={formData.parliamentarian_name}
+                onChange={(e) => setFormData({ ...formData, parliamentarian_name: e.target.value })}
+              />
+              <Input
+                label="Partido / Bancada"
+                placeholder="Ex: PSD"
+                value={formData.party}
+                onChange={(e) => setFormData({ ...formData, party: e.target.value })}
+              />
+              <Input
+                label="Casa Legislativa"
+                placeholder="Câmara Municipal de..."
+                value={formData.chamber_name}
+                onChange={(e) => setFormData({ ...formData, chamber_name: e.target.value })}
+              />
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <Input
+                label="E-mail de Login do Titular"
+                type="email"
+                placeholder="vereador@camara.mg.gov.br"
+                value={formData.owner_email}
+                onChange={(e) => setFormData({ ...formData, owner_email: e.target.value })}
+              />
+              <Select
+                label="Papel Inicial"
+                value={formData.owner_role}
+                onChange={(e) =>
+                  setFormData({
+                    ...formData,
+                    owner_role: e.target.value as "parliamentarian" | "chief_of_staff",
+                  })
+                }
+              >
+                <option value="parliamentarian">Parlamentar / Titular</option>
+                <option value="chief_of_staff">Chefe de Gabinete</option>
+              </Select>
+              <Input
+                label="Senha Inicial (opcional, mín. 8)"
+                type="password"
+                placeholder="Se vazio, envia convite"
+                value={formData.owner_password}
+                onChange={(e) => setFormData({ ...formData, owner_password: e.target.value })}
+              />
+            </div>
+            <label className="flex items-center gap-2 text-xs text-ink cursor-pointer">
+              <input
+                type="checkbox"
+                checked={formData.portal_enabled}
+                onChange={(e) => setFormData({ ...formData, portal_enabled: e.target.checked })}
+                className="h-4 w-4 accent-[#176B52]"
+              />
+              <span>Publicar Portal Público da Transparência automaticamente (`/portal/[slug]`)</span>
+            </label>
           </div>
 
           <div className="flex items-center justify-end gap-2 pt-4 border-t border-line">

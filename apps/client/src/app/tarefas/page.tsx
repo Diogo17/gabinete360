@@ -23,9 +23,12 @@ import {
   Plus,
   Clock,
   Trash2,
+  Edit2,
+  Link2,
 } from "lucide-react";
 import {
   createTaskAction,
+  updateTaskAction,
   toggleTaskStatus,
   deleteTask,
 } from "../../lib/actions/cabinet-management";
@@ -44,8 +47,16 @@ interface TaskRow {
   due_at: string | null;
   assigned_to: string | null;
   assigned_name: string;
+  demand_id: string | null;
+  demand_label?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+interface DemandOption {
+  id: string;
+  protocol: string | null;
+  title: string;
 }
 
 interface MemberOption {
@@ -103,9 +114,11 @@ export default function TarefasPage() {
 
   const [tasks, setTasks] = useState<TaskRow[]>([]);
   const [members, setMembers] = useState<MemberOption[]>([]);
+  const [demands, setDemands] = useState<DemandOption[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [formError, setFormError] = useState<string | null>(null);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
 
   const [filter, setFilter] = useState<"all" | "open" | "review" | "done">("all");
@@ -116,8 +129,21 @@ export default function TarefasPage() {
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [assignedTo, setAssignedTo] = useState("");
+  const [demandId, setDemandId] = useState("");
   const [priority, setPriority] = useState<DbTaskPriority>("medium");
   const [dueDate, setDueDate] = useState("");
+
+  // Edit Form
+  const [editingTask, setEditingTask] = useState<TaskRow | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [editAssignedTo, setEditAssignedTo] = useState("");
+  const [editDemandId, setEditDemandId] = useState("");
+  const [editPriority, setEditPriority] = useState<DbTaskPriority>("medium");
+  const [editStatus, setEditStatus] = useState<DbTaskStatus>("todo");
+  const [editDueDate, setEditDueDate] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const loadTasks = useCallback(async () => {
     if (isOrgLoading) return;
@@ -132,7 +158,7 @@ export default function TarefasPage() {
     setLoadError(null);
     const supabase = createClient();
 
-    const [tasksRes, assignmentsRes, membershipsRes] = await Promise.all([
+    const [tasksRes, assignmentsRes, membershipsRes, demandsRes] = await Promise.all([
       supabase
         .from("tasks")
         .select("*")
@@ -147,6 +173,12 @@ export default function TarefasPage() {
         .select("id, user_id, role")
         .eq("organization_id", organization.id)
         .eq("status", "active"),
+      supabase
+        .from("demands")
+        .select("id, protocol, title")
+        .eq("organization_id", organization.id)
+        .order("created_at", { ascending: false })
+        .limit(50),
     ]);
 
     if (tasksRes.error) {
@@ -195,9 +227,18 @@ export default function TarefasPage() {
       }
     }
 
+    const demandOptions: DemandOption[] = (demandsRes.data ?? []).map((d: any) => ({
+      id: String(d.id),
+      protocol: d.protocol || null,
+      title: String(d.title || ""),
+    }));
+    const demandMap = new Map(demandOptions.map((d) => [d.id, d]));
+
     const normalizedTasks: TaskRow[] = (tasksRes.data ?? []).map((t: Record<string, any>) => {
       const membershipId = assignmentByTask.get(String(t.id)) ?? null;
       const member = membershipId ? memberMap.get(membershipId) : undefined;
+      const linkedDemandId = typeof t.demand_id === "string" ? t.demand_id : null;
+      const linkedDemand = linkedDemandId ? demandMap.get(linkedDemandId) : undefined;
       return {
         id: String(t.id),
         organization_id: String(t.organization_id),
@@ -209,11 +250,14 @@ export default function TarefasPage() {
         due_at: typeof t.due_at === "string" ? t.due_at : null,
         assigned_to: membershipId,
         assigned_name: member?.name || "Equipe do Gabinete",
+        demand_id: linkedDemandId,
+        demand_label: linkedDemand ? `${linkedDemand.protocol || "DEM"} · ${linkedDemand.title}` : null,
         created_at: String(t.created_at || new Date().toISOString()),
         updated_at: String(t.updated_at || new Date().toISOString()),
       };
     });
 
+    setDemands(demandOptions);
     setMembers(memberList);
     setTasks(normalizedTasks);
     setLoading(false);
@@ -258,6 +302,7 @@ export default function TarefasPage() {
 
   const handleDeleteTask = async (task: TaskRow) => {
     if (!organization?.id) return;
+    if (!confirm(`Excluir permanentemente a tarefa "${task.title}"?`)) return;
     setActionError(null);
     setBusyTaskId(task.id);
     try {
@@ -272,15 +317,57 @@ export default function TarefasPage() {
     }
   };
 
+  const openEditTask = (t: TaskRow) => {
+    setEditError(null);
+    setEditingTask(t);
+    setEditTitle(t.title);
+    setEditDescription(t.description || "");
+    setEditAssignedTo(t.assigned_to || "");
+    setEditDemandId(t.demand_id || "");
+    setEditPriority(t.priority);
+    setEditStatus(t.status);
+    setEditDueDate(t.due_at ? String(t.due_at).slice(0, 10) : "");
+  };
+
+  const handleSaveEditTask = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTask || !organization?.id) return;
+    if (!editTitle.trim() || editTitle.trim().length < 3) {
+      setEditError("Título deve ter pelo menos 3 caracteres.");
+      return;
+    }
+    setSavingEdit(true);
+    setEditError(null);
+    try {
+      const res = await updateTaskAction(organization.id, editingTask.id, {
+        title: editTitle.trim(),
+        description: editDescription.trim() || null,
+        priority: editPriority,
+        status: editStatus,
+        due_at: editDueDate || null,
+        demand_id: editDemandId || null,
+        assigned_membership_id: editAssignedTo || null,
+      });
+      if (!res.success) {
+        setEditError(res.error || "Não foi possível salvar a tarefa.");
+        return;
+      }
+      setEditingTask(null);
+      await loadTasks();
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
   const handleCreateTask = async (e: React.FormEvent) => {
     e.preventDefault();
-    setActionError(null);
+    setFormError(null);
     if (!title.trim() || title.trim().length < 3) {
-      setActionError("Informe um título com pelo menos 3 caracteres.");
+      setFormError("Informe um título com pelo menos 3 caracteres.");
       return;
     }
     if (!organization?.id) {
-      setActionError("Mandato ativo não identificado.");
+      setFormError("Mandato ativo não identificado.");
       return;
     }
 
@@ -293,15 +380,17 @@ export default function TarefasPage() {
         priority,
         due_at: dueIso,
         assigneeMembershipId: assignedTo || null,
+        demandId: demandId || null,
       });
 
       if (!res.success || !res.data) {
-        setActionError(res.error || "Não foi possível criar a tarefa.");
+        setFormError(res.error || "Não foi possível criar a tarefa.");
         return;
       }
 
       const created = res.data as Record<string, any>;
       const assignedMember = members.find((m) => m.membershipId === assignedTo);
+      const linkedDemand = demands.find((d) => d.id === demandId);
       const newTask: TaskRow = {
         id: String(created.id),
         organization_id: String(created.organization_id),
@@ -313,6 +402,8 @@ export default function TarefasPage() {
         due_at: typeof created.due_at === "string" ? created.due_at : null,
         assigned_to: assignedTo || null,
         assigned_name: assignedMember?.name || "Equipe do Gabinete",
+        demand_id: demandId || null,
+        demand_label: linkedDemand ? `${linkedDemand.protocol || "DEM"} · ${linkedDemand.title}` : null,
         created_at: String(created.created_at || new Date().toISOString()),
         updated_at: String(created.updated_at || new Date().toISOString()),
       };
@@ -322,6 +413,7 @@ export default function TarefasPage() {
       setTitle("");
       setDescription("");
       setAssignedTo("");
+      setDemandId("");
       setPriority("medium");
       setDueDate("");
     } finally {
@@ -431,6 +523,12 @@ export default function TarefasPage() {
                       {t.description && (
                         <div className="text-xs text-muted mt-1">{t.description}</div>
                       )}
+                      {t.demand_label && (
+                        <div className="text-[11px] text-green mt-1 flex items-center gap-1 font-medium">
+                          <Link2 className="h-3 w-3 shrink-0" />
+                          <span className="truncate">{t.demand_label}</span>
+                        </div>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
@@ -464,6 +562,15 @@ export default function TarefasPage() {
                       <option value="review">Em revisão</option>
                       <option value="done">Concluída</option>
                     </select>
+                    <button
+                      type="button"
+                      disabled={busyTaskId === t.id}
+                      onClick={() => openEditTask(t)}
+                      title="Editar tarefa"
+                      className="text-muted hover:text-green p-1 cursor-pointer"
+                    >
+                      <Edit2 className="h-3.5 w-3.5" />
+                    </button>
                     {isLeader && (
                       <button
                         type="button"
@@ -486,10 +593,16 @@ export default function TarefasPage() {
       {/* Modal Nova Tarefa */}
       <Modal
         isOpen={isNewModalOpen}
-        onClose={() => setIsNewModalOpen(false)}
+        onClose={() => {
+          setIsNewModalOpen(false);
+          setFormError(null);
+        }}
         title="Criar Nova Tarefa para a Equipe"
       >
         <form onSubmit={handleCreateTask} className="space-y-4 text-xs">
+          {formError && (
+            <div className="p-2.5 rounded border border-red-200 bg-red-50 text-red-700">{formError}</div>
+          )}
           <div>
             <label className="font-semibold block mb-1">Título da Tarefa *</label>
             <Input
@@ -547,12 +660,118 @@ export default function TarefasPage() {
             </div>
           </div>
 
+          <div>
+            <label className="font-semibold block mb-1">Vincular a Atendimento (opcional)</label>
+            <Select
+              value={demandId}
+              onChange={(e) => setDemandId(e.target.value)}
+              options={[
+                { value: "", label: "Sem vínculo com demanda" },
+                ...demands.map((d) => ({
+                  value: d.id,
+                  label: `${d.protocol || "DEM"} — ${d.title.slice(0, 60)}`,
+                })),
+              ]}
+            />
+          </div>
+
           <div className="flex justify-end gap-2 pt-3 border-t border-line">
             <Button variant="ghost" type="button" onClick={() => setIsNewModalOpen(false)} disabled={isCreating}>
               Cancelar
             </Button>
             <Button variant="primary" type="submit" disabled={isCreating}>
               {isCreating ? "Salvando..." : "Criar Tarefa"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Editar Tarefa */}
+      <Modal
+        isOpen={!!editingTask}
+        onClose={() => setEditingTask(null)}
+        title={`Editar Tarefa — ${editingTask?.title ?? ""}`}
+      >
+        <form onSubmit={handleSaveEditTask} className="space-y-4 text-xs">
+          {editError && (
+            <div className="p-2.5 rounded border border-red-200 bg-red-50 text-red-700">{editError}</div>
+          )}
+          <div>
+            <label className="font-semibold block mb-1">Título da Tarefa *</label>
+            <Input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} required />
+          </div>
+          <div>
+            <label className="font-semibold block mb-1">Descrição / Orientações</label>
+            <Textarea rows={2} value={editDescription} onChange={(e) => setEditDescription(e.target.value)} />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="font-semibold block mb-1">Responsável</label>
+              <Select
+                value={editAssignedTo}
+                onChange={(e) => setEditAssignedTo(e.target.value)}
+                options={[
+                  { value: "", label: "Equipe do Gabinete" },
+                  ...members.map((m) => ({
+                    value: m.membershipId,
+                    label: `${m.name} (${m.roleLabel})`,
+                  })),
+                ]}
+              />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Status</label>
+              <Select
+                value={editStatus}
+                onChange={(e) => setEditStatus(e.target.value as DbTaskStatus)}
+                options={[
+                  { value: "todo", label: "A fazer" },
+                  { value: "in_progress", label: "Em andamento" },
+                  { value: "review", label: "Em revisão" },
+                  { value: "done", label: "Concluída" },
+                ]}
+              />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="font-semibold block mb-1">Prioridade</label>
+              <Select
+                value={editPriority}
+                onChange={(e) => setEditPriority(e.target.value as DbTaskPriority)}
+                options={[
+                  { value: "low", label: "Baixa" },
+                  { value: "medium", label: "Média" },
+                  { value: "high", label: "Alta" },
+                  { value: "urgent", label: "Urgente" },
+                ]}
+              />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Prazo</label>
+              <Input type="date" value={editDueDate} onChange={(e) => setEditDueDate(e.target.value)} />
+            </div>
+          </div>
+          <div>
+            <label className="font-semibold block mb-1">Vincular a Atendimento (opcional)</label>
+            <Select
+              value={editDemandId}
+              onChange={(e) => setEditDemandId(e.target.value)}
+              options={[
+                { value: "", label: "Sem vínculo com demanda" },
+                ...demands.map((d) => ({
+                  value: d.id,
+                  label: `${d.protocol || "DEM"} — ${d.title.slice(0, 60)}`,
+                })),
+              ]}
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            <Button variant="ghost" type="button" onClick={() => setEditingTask(null)} disabled={savingEdit}>
+              Cancelar
+            </Button>
+            <Button variant="primary" type="submit" disabled={savingEdit}>
+              {savingEdit ? "Salvando..." : "Salvar Alterações"}
             </Button>
           </div>
         </form>

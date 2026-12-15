@@ -9,6 +9,8 @@ import {
   inviteTeamMemberAction,
   updateTeamMemberRole,
   removeTeamMember,
+  listTeamMembersWithEmailsAction,
+  updateTeamMemberProfileAction,
 } from "../../lib/actions/cabinet-management";
 import {
   Card,
@@ -53,6 +55,8 @@ export default function EquipePage() {
   const [editRoleTitle, setEditRoleTitle] = useState("");
   const [editPhone, setEditPhone] = useState("");
   const [editRole, setEditRole] = useState("advisor");
+  const [editStatus, setEditStatus] = useState<"active" | "suspended">("active");
+  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "invited" | "suspended">("all");
   const [savingEdit, setSavingEdit] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
@@ -69,12 +73,12 @@ export default function EquipePage() {
     if (!organization?.id) return;
     const supabase = createClient();
     setActionError(null);
-    const [membershipsRes, demandAssignRes, taskAssignRes] = await Promise.all([
+    const [membershipsRes, demandAssignRes, taskAssignRes, emailsRes] = await Promise.all([
       supabase
         .from("memberships")
         .select("*")
         .eq("organization_id", organization.id)
-        .in("status", ["active", "invited"]),
+        .in("status", ["active", "invited", "suspended"]),
       supabase
         .from("demand_assignments")
         .select("membership_id")
@@ -84,6 +88,7 @@ export default function EquipePage() {
         .from("task_assignments")
         .select("membership_id")
         .eq("organization_id", organization.id),
+      listTeamMembersWithEmailsAction(organization.id).catch(() => ({ success: false, data: [] })),
     ]);
 
     if (membershipsRes.error) {
@@ -100,6 +105,9 @@ export default function EquipePage() {
       : { data: [] };
 
     const profileMap = new Map((profiles || []).map((p: any) => [p.user_id, p]));
+    const emailMap = new Map<string, string>(
+      ((emailsRes as any)?.data ?? []).map((e: any) => [e.user_id, e.email || ""])
+    );
     const demandsByMember = new Map<string, number>();
     for (const da of demandAssignRes.data ?? []) {
       const mid = (da as { membership_id?: string }).membership_id;
@@ -121,7 +129,7 @@ export default function EquipePage() {
         name: displayName,
         role: m.role,
         role_title: p?.institutional_role || p?.role_title || m.role,
-        email: "",
+        email: emailMap.get(m.user_id) || "",
         phone: p?.phone || "",
         avatar_initials: displayName.substring(0, 2).toUpperCase(),
         status: m.status,
@@ -144,6 +152,7 @@ export default function EquipePage() {
     setEditRoleTitle(m.role_title);
     setEditPhone(m.phone || "");
     setEditRole(m.role as string);
+    setEditStatus(m.status === "suspended" ? "suspended" : "active");
   };
 
   const handleEditSave = async (e: React.FormEvent) => {
@@ -153,7 +162,20 @@ export default function EquipePage() {
     setActionError(null);
 
     try {
-      if (editingMember.user_id && editingMember.user_id === currentMembership?.user_id) {
+      if (isLeader && editingMember.user_id) {
+        const res = await updateTeamMemberProfileAction(organization.id, editingMember.user_id, {
+          display_name: editName,
+          institutional_role: editRoleTitle,
+          phone: editPhone,
+          membershipId: editingMember.id,
+          role: editRole,
+          status: editingMember.user_id === currentMembership?.user_id ? undefined : editStatus,
+        });
+        if (!res.success) {
+          setActionError(res.error || "Não foi possível atualizar o membro.");
+          return;
+        }
+      } else if (editingMember.user_id && editingMember.user_id === currentMembership?.user_id) {
         const profRes = await updateClientUserProfile({
           displayName: editName,
           roleTitle: editRoleTitle,
@@ -163,21 +185,20 @@ export default function EquipePage() {
           setActionError(profRes.error || "Não foi possível atualizar seu perfil.");
           return;
         }
-      }
-
-      if (
-        isLeader &&
-        editRole !== editingMember.role &&
-        ["parliamentarian", "chief_of_staff", "staff", "advisor", "intern"].includes(editRole)
-      ) {
-        const roleRes = await updateTeamMemberRole(
-          organization.id,
-          editingMember.id,
-          editRole as any
-        );
-        if (!roleRes.success) {
-          setActionError(roleRes.error || "Não foi possível atualizar o papel RBAC.");
-          return;
+        if (
+          isLeader &&
+          editRole !== editingMember.role &&
+          ["parliamentarian", "chief_of_staff", "staff", "advisor", "intern"].includes(editRole)
+        ) {
+          const roleRes = await updateTeamMemberRole(
+            organization.id,
+            editingMember.id,
+            editRole as any
+          );
+          if (!roleRes.success) {
+            setActionError(roleRes.error || "Não foi possível atualizar o papel RBAC.");
+            return;
+          }
         }
       }
 
@@ -256,6 +277,8 @@ export default function EquipePage() {
       case "advisor":
       case "staff":
         return <Badge variant="neutral">Assessor / Equipe</Badge>;
+      case "intern":
+        return <Badge variant="neutral">Estagiário</Badge>;
       default:
         return <Badge variant="neutral">{memberRole}</Badge>;
     }
@@ -305,10 +328,33 @@ export default function EquipePage() {
         )}
 
         <Card>
-          <CardHeader className="py-3 px-4 border-b border-line flex flex-row items-center justify-between">
+          <CardHeader className="py-3 px-4 border-b border-line flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <CardTitle className="text-sm font-semibold">
-              Membros Ativos no Gabinete ({members.length})
+              Integrantes no Gabinete ({members.filter((m) => statusFilter === "all" || m.status === statusFilter).length})
             </CardTitle>
+            <div className="flex items-center gap-1.5 flex-wrap text-xs">
+              {(
+                [
+                  { id: "all", label: `Todos (${members.length})` },
+                  { id: "active", label: `Ativos (${members.filter((m) => m.status === "active").length})` },
+                  { id: "invited", label: `Convidados (${members.filter((m) => m.status === "invited").length})` },
+                  { id: "suspended", label: `Suspensos (${members.filter((m) => m.status === "suspended").length})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
+                    statusFilter === tab.id
+                      ? "bg-green text-white border-green"
+                      : "bg-paper border-line text-muted hover:text-ink"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </CardHeader>
           <div className="overflow-x-auto">
             <Table>
@@ -323,7 +369,9 @@ export default function EquipePage() {
                 </Tr>
               </Thead>
               <Tbody>
-                {members.map((m) => (
+                {members
+                  .filter((m) => statusFilter === "all" || m.status === statusFilter)
+                  .map((m) => (
                   <Tr key={m.id}>
                     <Td>
                       <div className="flex items-center gap-2">
@@ -348,8 +396,8 @@ export default function EquipePage() {
                       </span>
                     </Td>
                     <Td>
-                      <Badge variant={m.status === "active" ? "green" : "amber"}>
-                        {m.status === "active" ? "Ativo" : "Convidado"}
+                      <Badge variant={m.status === "active" ? "green" : m.status === "suspended" ? "red" : "amber"}>
+                        {m.status === "active" ? "Ativo" : m.status === "suspended" ? "Suspenso" : "Convidado"}
                       </Badge>
                     </Td>
                     <Td className="text-right">
@@ -431,6 +479,7 @@ export default function EquipePage() {
                 options={[
                   { value: "advisor", label: "Assessor (Atendimentos e Agenda)" },
                   { value: "staff", label: "Equipe / Atendimento" },
+                  { value: "intern", label: "Estagiário" },
                   { value: "chief_of_staff", label: "Chefe de Gabinete (Acesso Total)" },
                 ]}
               />
@@ -467,7 +516,7 @@ export default function EquipePage() {
               <Input
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
-                disabled={editingMember.user_id !== currentMembership?.user_id}
+                disabled={!isLeader && editingMember.user_id !== currentMembership?.user_id}
                 required
               />
             </div>
@@ -478,7 +527,7 @@ export default function EquipePage() {
                 <Input
                   value={editRoleTitle}
                   onChange={(e) => setEditRoleTitle(e.target.value)}
-                  disabled={editingMember.user_id !== currentMembership?.user_id}
+                  disabled={!isLeader && editingMember.user_id !== currentMembership?.user_id}
                   required
                 />
               </div>
@@ -487,25 +536,41 @@ export default function EquipePage() {
                 <Input
                   value={editPhone}
                   onChange={(e) => setEditPhone(e.target.value)}
-                  disabled={editingMember.user_id !== currentMembership?.user_id}
+                  disabled={!isLeader && editingMember.user_id !== currentMembership?.user_id}
                   placeholder="(38) 99999-0000"
                 />
               </div>
             </div>
 
             {isLeader && (
-              <div>
-                <label className="font-semibold block mb-1">Papel RBAC *</label>
-                <Select
-                  value={editRole}
-                  onChange={(e) => setEditRole(e.target.value)}
-                  options={[
-                    { value: "advisor", label: "Assessor (Atendimentos e Agenda)" },
-                    { value: "staff", label: "Equipe / Atendimento" },
-                    { value: "chief_of_staff", label: "Chefe de Gabinete" },
-                    { value: "parliamentarian", label: "Titular do Mandato (Parlamentar)" },
-                  ]}
-                />
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="font-semibold block mb-1">Papel RBAC *</label>
+                  <Select
+                    value={editRole}
+                    onChange={(e) => setEditRole(e.target.value)}
+                    options={[
+                      { value: "advisor", label: "Assessor (Atendimentos e Agenda)" },
+                      { value: "staff", label: "Equipe / Atendimento" },
+                      { value: "intern", label: "Estagiário" },
+                      { value: "chief_of_staff", label: "Chefe de Gabinete" },
+                      { value: "parliamentarian", label: "Titular do Mandato (Parlamentar)" },
+                    ]}
+                  />
+                </div>
+                {editingMember.user_id !== currentMembership?.user_id && (
+                  <div>
+                    <label className="font-semibold block mb-1">Situação de Acesso</label>
+                    <Select
+                      value={editStatus}
+                      onChange={(e) => setEditStatus(e.target.value as "active" | "suspended")}
+                      options={[
+                        { value: "active", label: "Ativo" },
+                        { value: "suspended", label: "Suspenso" },
+                      ]}
+                    />
+                  </div>
+                )}
               </div>
             )}
 

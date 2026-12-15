@@ -37,6 +37,7 @@ export interface TopbarProps extends React.HTMLAttributes<HTMLElement> {
   onLogoutClick?: () => void;
   onProfileClick?: () => void;
   onBreadcrumbClick?: (crumb: BreadcrumbCrumb) => void;
+  searchSlot?: React.ReactNode;
   actions?: React.ReactNode;
   showDemoWatermark?: boolean;
 }
@@ -59,6 +60,7 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
       onLogoutClick,
       onProfileClick,
       onBreadcrumbClick,
+      searchSlot,
       actions,
       showDemoWatermark = true,
       ...props
@@ -188,8 +190,9 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
           )}
         </div>
 
-        {/* Right: Theme Toggle, Actions, Demo Watermark, Notifications, Profile */}
+        {/* Right: Global Search, Actions, Demo Watermark, Theme Toggle, Notifications, Profile */}
         <div className="flex items-center gap-2 sm:gap-3">
+          {searchSlot}
           {showDemoWatermark && (
             <div className="hidden sm:block">
               <DemoWatermark size="sm" />

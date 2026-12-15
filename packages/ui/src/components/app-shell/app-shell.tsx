@@ -32,6 +32,7 @@ export interface AppShellProps {
   onLogoutClick?: () => void;
   onProfileClick?: () => void;
   onBreadcrumbClick?: (crumb: BreadcrumbCrumb) => void;
+  topbarSearch?: React.ReactNode;
   className?: string;
 }
 
@@ -61,6 +62,7 @@ export function AppShell({
   onLogoutClick,
   onProfileClick,
   onBreadcrumbClick,
+  topbarSearch,
   className,
 }: AppShellProps) {
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
@@ -114,6 +116,7 @@ export function AppShell({
           onLogoutClick={onLogoutClick}
           onProfileClick={onProfileClick}
           onBreadcrumbClick={onBreadcrumbClick}
+          searchSlot={topbarSearch}
           actions={topbarActions}
           showDemoWatermark={showDemoWatermark}
         />

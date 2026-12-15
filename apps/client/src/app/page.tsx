@@ -81,9 +81,14 @@ export default function ClientDashboardPage() {
   const [openDemandsTotal, setOpenDemandsTotal] = useState(0);
   const [urgentDemandsTotal, setUrgentDemandsTotal] = useState(0);
   const [todayEventsCount, setTodayEventsCount] = useState(0);
+  const [territorialApiStats, setTerritorialApiStats] = useState<
+    Array<{ neighborhood: string; total: number; urgent: number; open: number }>
+  >([]);
   const [dailySummary, setDailySummary] = useState<string | null>(null);
+  const [summaryTitle, setSummaryTitle] = useState<string>("Resumo Operacional do Gabinete (IA)");
   const [summaryError, setSummaryError] = useState<string | null>(null);
   const [loadingSummary, setLoadingSummary] = useState(false);
+  const [loadingBriefing, setLoadingBriefing] = useState(false);
   const [todayLabel, setTodayLabel] = useState<string>("Agenda do Dia");
   const [isSubmittingDemand, setIsSubmittingDemand] = useState(false);
 
@@ -94,6 +99,22 @@ export default function ClientDashboardPage() {
   }, []);
 
   const territorialStats = React.useMemo(() => {
+    if (territorialApiStats.length > 0) {
+      const top = [...territorialApiStats]
+        .filter((item) => item.neighborhood && item.neighborhood !== "Não informado")
+        .sort((a, b) => b.total - a.total)
+        .slice(0, 5);
+      if (top.length > 0) {
+        const total = top.reduce((sum, item) => sum + item.total, 0) || 1;
+        return top.map((item) => ({
+          neighborhood: item.neighborhood,
+          count: item.total,
+          open: item.open,
+          urgent: item.urgent,
+          percentage: Math.round((item.total / total) * 100),
+        }));
+      }
+    }
     const counts = new Map<string, number>();
     for (const d of demandsList) {
       const bairro = (d.neighborhood || "").trim();
@@ -107,13 +128,51 @@ export default function ClientDashboardPage() {
     return entries.map(([neighborhood, count]) => ({
       neighborhood,
       count,
+      open: count,
+      urgent: 0,
       percentage: Math.round((count / total) * 100),
     }));
-  }, [demandsList]);
+  }, [territorialApiStats, demandsList]);
+
+  const handleGenerateBriefing = async () => {
+    setLoadingBriefing(true);
+    setSummaryError(null);
+    setSummaryTitle("Smart Briefing Executivo Semanal (IA)");
+    setDailySummary("");
+    try {
+      const res = await fetch("/api/ia/briefing", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          organizationId: organization?.id,
+          period: "weekly",
+        }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setDailySummary(null);
+        setSummaryError(payload?.error || "Não foi possível gerar o Smart Briefing.");
+        return;
+      }
+      const m = payload?.metrics || {};
+      const headerStats = `Indicadores (${m.openDemandsCount ?? 0} demandas abertas · ${m.urgentDemandsCount ?? 0} urgentes/altas · ${m.upcomingEventsCount ?? 0} eventos na semana · ${m.activeLegislativeCount ?? 0} proposituras ativas)`;
+      setDailySummary(
+        payload?.briefing
+          ? `${headerStats}\n\n${payload.briefing}`
+          : `${headerStats}\n\nConfigure GEMINI_API_KEY para obter análise textual detalhada.`
+      );
+    } catch {
+      setDailySummary(null);
+      setSummaryError("Erro de conexão ao gerar Smart Briefing.");
+    } finally {
+      setLoadingBriefing(false);
+    }
+  };
 
   const handleGenerateSummary = async () => {
     setLoadingSummary(true);
     setSummaryError(null);
+    setSummaryTitle("Resumo Operacional do Gabinete (IA)");
     setDailySummary("");
     try {
       const res = await fetch("/api/ia/assist", {
@@ -210,7 +269,7 @@ export default function ClientDashboardPage() {
       const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).toISOString();
       const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).toISOString();
 
-      const [demandsRes, openCountRes, urgentCountRes, agendaRes, todayAgendaCountRes, tasksRes] = await Promise.all([
+      const [demandsRes, openCountRes, urgentCountRes, agendaRes, todayAgendaCountRes, tasksRes, territorialRes] = await Promise.all([
         supabase
           .from("demands")
           .select("id, protocol, title, status, priority, location_text, source_channel, demand_assignments(membership_id, ended_at)")
@@ -246,7 +305,12 @@ export default function ClientDashboardPage() {
           .select("id, status")
           .eq("organization_id", organization.id)
           .neq("status", "done"),
+        fetch(`/api/territorial/summary?organizationId=${encodeURIComponent(organization.id)}`)
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null),
       ]);
+
+      setTerritorialApiStats(Array.isArray(territorialRes?.neighborhoods) ? territorialRes.neighborhoods : []);
 
       // Se a tabela ainda estiver vazia ou com erro de permissão RLS inicial, exibe o painel com contadores zerados
       if (demandsRes.error) {
@@ -389,16 +453,26 @@ export default function ClientDashboardPage() {
               Aqui está o panorama operacional do seu gabinete parlamentar ({organization?.name || "Januária · MG"}).
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <Button
               type="button"
               variant="outline"
               size="sm"
               onClick={handleGenerateSummary}
-              disabled={loadingSummary}
+              disabled={loadingSummary || loadingBriefing}
             >
               <Sparkles className="h-3.5 w-3.5 mr-1 text-green" />
               {loadingSummary ? "Gerando resumo..." : "Resumo IA do Dia"}
+            </Button>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={handleGenerateBriefing}
+              disabled={loadingBriefing || loadingSummary}
+            >
+              <TrendingUp className="h-3.5 w-3.5 mr-1 text-green" />
+              {loadingBriefing ? "Gerando briefing..." : "Briefing Executivo"}
             </Button>
             <Badge variant="green" dot>
               Gabinete Conectado
@@ -421,7 +495,7 @@ export default function ClientDashboardPage() {
           <Card className="border-green/30 bg-mint/20">
             <CardHeader className="py-2.5 px-4 border-b border-green/15 flex-row items-center justify-between">
               <div className="flex items-center gap-2 text-xs font-bold text-green">
-                <Sparkles className="h-3.5 w-3.5" /> Resumo Operacional do Gabinete (IA)
+                <Sparkles className="h-3.5 w-3.5" /> {summaryTitle}
               </div>
               <button
                 type="button"
@@ -790,6 +864,8 @@ export default function ClientDashboardPage() {
                             <span className="font-medium text-ink truncate">{item.neighborhood}</span>
                             <span className="text-muted font-mono">
                               {item.count} ({item.percentage}%)
+                              {item.open > 0 ? ` · ${item.open} abertas` : ""}
+                              {item.urgent > 0 ? ` · ${item.urgent} urg.` : ""}
                             </span>
                           </div>
                           <div className="h-1.5 rounded-full bg-paper overflow-hidden">

@@ -7,6 +7,7 @@ import { createClient } from "../../../lib/supabase/client";
 import { safeHttpUrl } from "../../../lib/security/sanitize";
 import {
   createSmartRecipientAction,
+  updateSmartRecipientAction,
   deleteSmartRecipientAction,
 } from "../../../lib/actions/cabinet-management";
 import {
@@ -15,12 +16,13 @@ import {
   Badge,
   Button,
   Input,
+  Modal,
   Select,
   SkeletonLoader,
   EmptyState,
   ErrorState,
 } from "@gabinete360/ui";
-import { Building2, ExternalLink, Plus, Trash2 } from "lucide-react";
+import { Building2, ExternalLink, Plus, Trash2, Edit2, Search } from "lucide-react";
 
 interface SmartRecipientRow {
   id: string;
@@ -62,6 +64,19 @@ export default function DestinatariosPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+
+  // Edit Form
+  const [editingRecipient, setEditingRecipient] = useState<SmartRecipientRow | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editRoleTitle, setEditRoleTitle] = useState("");
+  const [editInstitution, setEditInstitution] = useState("");
+  const [editEmail, setEditEmail] = useState("");
+  const [editProtocolChannel, setEditProtocolChannel] = useState("protocolo_eletronico");
+  const [editSignatureLevel, setEditSignatureLevel] = useState("advanced_native");
+  const [editOfficialUrl, setEditOfficialUrl] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const [name, setName] = useState("");
   const [roleTitle, setRoleTitle] = useState("");
@@ -139,8 +154,9 @@ export default function DestinatariosPage() {
     }
   }
 
-  async function handleDelete(id: string) {
+  async function handleDelete(id: string, recipientName: string) {
     if (!organization?.id) return;
+    if (!confirm(`Confirmar exclusão do destinatário "${recipientName}"?`)) return;
     const res = await deleteSmartRecipientAction(organization.id, id);
     if (!res.success) {
       setFormError(res.error || "Não foi possível remover o destinatário.");
@@ -148,6 +164,57 @@ export default function DestinatariosPage() {
     }
     setRecipients((prev) => prev.filter((item) => item.id !== id));
   }
+
+  function openEdit(r: SmartRecipientRow) {
+    setEditError(null);
+    setEditingRecipient(r);
+    setEditName(r.name);
+    setEditRoleTitle(r.role_title);
+    setEditInstitution(r.institution);
+    setEditEmail(r.email || "");
+    setEditProtocolChannel(r.protocol_channel || "protocolo_eletronico");
+    setEditSignatureLevel(r.accepted_signature_level || "advanced_native");
+    setEditOfficialUrl(r.official_source_url || "");
+  }
+
+  async function handleSaveEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingRecipient || !organization?.id) return;
+    setSavingEdit(true);
+    setEditError(null);
+    try {
+      const res = await updateSmartRecipientAction(organization.id, editingRecipient.id, {
+        name: editName,
+        roleTitle: editRoleTitle,
+        institution: editInstitution,
+        email: editEmail,
+        protocolChannel: editProtocolChannel,
+        acceptedSignatureLevel: editSignatureLevel as any,
+        officialSourceUrl: editOfficialUrl,
+      });
+      if (!res.success || !res.data) {
+        setEditError(res.error || "Não foi possível salvar as alterações.");
+        return;
+      }
+      setRecipients((prev) =>
+        prev.map((item) => (item.id === editingRecipient.id ? (res.data as SmartRecipientRow) : item))
+      );
+      setEditingRecipient(null);
+    } finally {
+      setSavingEdit(false);
+    }
+  }
+
+  const filteredRecipients = recipients.filter((r) => {
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      r.name.toLowerCase().includes(q) ||
+      r.role_title.toLowerCase().includes(q) ||
+      r.institution.toLowerCase().includes(q) ||
+      (r.email || "").toLowerCase().includes(q)
+    );
+  });
 
   return (
     <ClientShell
@@ -262,6 +329,19 @@ export default function DestinatariosPage() {
           </div>
         )}
 
+        {!loading && !loadError && recipients.length > 0 && (
+          <div className="relative">
+            <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted" />
+            <input
+              type="text"
+              placeholder="Buscar destinatário por nome, cargo, secretaria ou e-mail..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-full pl-9 pr-4 py-2 border border-line rounded-lg text-sm bg-white focus:outline-none focus:ring-1 focus:ring-green"
+            />
+          </div>
+        )}
+
         {loading ? (
           <div className="space-y-3">
             <SkeletonLoader variant="card" />
@@ -274,14 +354,14 @@ export default function DestinatariosPage() {
             retryLabel="Tentar novamente"
             onRetry={loadRecipients}
           />
-        ) : recipients.length === 0 ? (
+        ) : filteredRecipients.length === 0 ? (
           <EmptyState
-            title="Nenhum destinatário cadastrado"
+            title="Nenhum destinatário encontrado"
             description="Adicione secretarias municipais, autarquias ou órgãos do Executivo para vincular protocolos e assinaturas."
           />
         ) : (
           <div className="space-y-3">
-            {recipients.map((r) => {
+            {filteredRecipients.map((r) => {
               const safeUrl = r.official_source_url ? safeHttpUrl(r.official_source_url) : null;
               return (
                 <Card key={r.id}>
@@ -315,15 +395,26 @@ export default function DestinatariosPage() {
                       </div>
                     </div>
                     {isLeader && (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => handleDelete(r.id)}
-                        className="text-red-700 hover:bg-red-50 self-end sm:self-center"
-                      >
-                        <Trash2 className="h-3.5 w-3.5 mr-1" /> Remover
-                      </Button>
+                      <div className="flex items-center gap-1 self-end sm:self-center">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => openEdit(r)}
+                          className="text-ink hover:text-green"
+                        >
+                          <Edit2 className="h-3.5 w-3.5 mr-1" /> Editar
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleDelete(r.id, r.name)}
+                          className="text-red-700 hover:bg-red-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5 mr-1" /> Remover
+                        </Button>
+                      </div>
                     )}
                   </CardContent>
                 </Card>
@@ -332,6 +423,75 @@ export default function DestinatariosPage() {
           </div>
         )}
       </div>
+
+      {/* Modal Editar Destinatário */}
+      <Modal
+        isOpen={!!editingRecipient}
+        onClose={() => setEditingRecipient(null)}
+        title={`Editar Destinatário — ${editingRecipient?.name ?? ""}`}
+      >
+        <form onSubmit={handleSaveEdit} className="space-y-4 text-xs">
+          {editError && (
+            <div className="p-2.5 rounded border border-red-200 bg-red-50 text-red-700">{editError}</div>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="font-semibold block mb-1">Nome do destinatário *</label>
+              <Input value={editName} onChange={(e) => setEditName(e.target.value)} required />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Cargo / Função *</label>
+              <Input value={editRoleTitle} onChange={(e) => setEditRoleTitle(e.target.value)} required />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Órgão / Instituição *</label>
+              <Input value={editInstitution} onChange={(e) => setEditInstitution(e.target.value)} required />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">E-mail institucional</label>
+              <Input type="email" value={editEmail} onChange={(e) => setEditEmail(e.target.value)} />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Canal de protocolo</label>
+              <Select
+                value={editProtocolChannel}
+                onChange={(e) => setEditProtocolChannel(e.target.value)}
+                options={[
+                  { value: "protocolo_eletronico", label: "Protocolo Eletrônico" },
+                  { value: "sapl", label: "SAPL / Sistema Legislativo" },
+                  { value: "email_oficial", label: "E-mail Institucional" },
+                  { value: "balcao_fisico", label: "Entrega Física / Balcão" },
+                ]}
+              />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Assinatura aceita</label>
+              <Select
+                value={editSignatureLevel}
+                onChange={(e) => setEditSignatureLevel(e.target.value)}
+                options={[
+                  { value: "simple", label: "Assinatura Simples" },
+                  { value: "advanced_native", label: "Assinatura Avançada Nativa" },
+                  { value: "qualified_icp_brasil", label: "Qualificada (ICP-Brasil)" },
+                  { value: "govbr_advanced", label: "Gov.br Avançada" },
+                ]}
+              />
+            </div>
+            <div className="sm:col-span-2">
+              <label className="font-semibold block mb-1">URL da fonte oficial</label>
+              <Input type="url" value={editOfficialUrl} onChange={(e) => setEditOfficialUrl(e.target.value)} placeholder="https://..." />
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            <Button variant="ghost" type="button" onClick={() => setEditingRecipient(null)}>
+              Cancelar
+            </Button>
+            <Button variant="primary" type="submit" disabled={savingEdit}>
+              {savingEdit ? "Salvando..." : "Salvar Alterações"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </ClientShell>
   );
 }

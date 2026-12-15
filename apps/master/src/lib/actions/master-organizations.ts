@@ -7,14 +7,19 @@ import { MASTER_PERMISSIONS, logPlatformAuditEvent } from "../rbac";
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const CLIENT_ROLES = new Set([
-  "owner",
-  "admin",
   "parliamentarian",
   "chief_of_staff",
-  "advisor",
   "staff",
+  "advisor",
   "intern",
 ]);
+
+function normalizeClientRole(role?: string | null): string {
+  const raw = (role || "").trim().toLowerCase();
+  if (raw === "owner") return "parliamentarian";
+  if (raw === "admin") return "chief_of_staff";
+  return CLIENT_ROLES.has(raw) ? raw : "advisor";
+}
 
 export async function archiveOrDeleteOrganizationAction(
   organizationId: string,
@@ -329,7 +334,7 @@ export async function addOrInviteClientMemberAction(input: {
   }
   const cleanName = input.displayName.trim();
   const cleanEmail = input.email.trim().toLowerCase();
-  const cleanRole = CLIENT_ROLES.has(input.role) ? input.role : "advisor";
+  const cleanRole = normalizeClientRole(input.role);
 
   if (cleanName.length < 2 || !EMAIL_REGEX.test(cleanEmail)) {
     return { success: false as const, error: "Informe nome completo e e-mail válido." };
@@ -487,8 +492,8 @@ export async function updateClientMemberAction(
   }
 
   const updateFields: Record<string, unknown> = {};
-  if (input.role && CLIENT_ROLES.has(input.role)) {
-    updateFields.role = input.role;
+  if (input.role) {
+    updateFields.role = normalizeClientRole(input.role);
   }
   if (input.status) {
     updateFields.status = input.status;
@@ -590,4 +595,144 @@ export async function sendClientPasswordResetAction(email: string, organizationI
   });
 
   return { success: true as const, message: `Link de redefinição enviado para ${cleanEmail}.` };
+}
+
+export async function getOrganizationPortalProfileAction(organizationId: string) {
+  if (!UUID_REGEX.test(organizationId)) {
+    return { success: false as const, error: "Organização inválida." };
+  }
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.READ);
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient } = auth.ctx;
+  const [orgRes, profRes] = await Promise.all([
+    adminClient.from("organizations").select("*").eq("id", organizationId).maybeSingle(),
+    adminClient.from("parliamentary_profiles").select("*").eq("organization_id", organizationId).maybeSingle(),
+  ]);
+
+  if (orgRes.error || !orgRes.data) {
+    return { success: false as const, error: "Organização não encontrada." };
+  }
+
+  return {
+    success: true as const,
+    organization: orgRes.data,
+    profile: profRes.data ?? null,
+  };
+}
+
+export async function upsertOrganizationPortalProfileAction(
+  organizationId: string,
+  input: {
+    portal_slug: string;
+    portal_enabled: boolean;
+    cabinet_name: string;
+    legislator_name: string;
+    full_name?: string;
+    party?: string;
+    jurisdiction: "municipal" | "state" | "federal";
+    institution_type: "city_council" | "state_assembly" | "house" | "senate";
+    parliamentary_role: "vereador" | "deputado_estadual" | "deputado_federal" | "senador";
+    municipality: string;
+    state: string;
+    district?: string;
+    legislature_number?: string;
+    chamber_name: string;
+    office_address?: string;
+    official_email?: string;
+    official_phone?: string;
+    official_site?: string;
+    bio_headline?: string;
+    biography?: string;
+  }
+) {
+  if (!UUID_REGEX.test(organizationId)) {
+    return { success: false as const, error: "Organização inválida." };
+  }
+  const cleanSlug = input.portal_slug.trim().toLowerCase();
+  if (!/^[a-z0-9-]{3,80}$/.test(cleanSlug)) {
+    return { success: false as const, error: "Slug do portal inválido (mín. 3 caracteres alfanuméricos ou hífen)." };
+  }
+  if (input.cabinet_name.trim().length < 3 || input.legislator_name.trim().length < 2) {
+    return { success: false as const, error: "Informe o nome do gabinete e do parlamentar/titular." };
+  }
+
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.ORGANIZATIONS_MANAGE);
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient, admin } = auth.ctx;
+  const { data: existing } = await adminClient
+    .from("parliamentary_profiles")
+    .select("id")
+    .eq("organization_id", organizationId)
+    .maybeSingle();
+
+  const { data: conflict } = await adminClient
+    .from("parliamentary_profiles")
+    .select("id, organization_id")
+    .eq("portal_slug", cleanSlug)
+    .neq("organization_id", organizationId)
+    .maybeSingle();
+
+  if (conflict?.id) {
+    return { success: false as const, error: "Este slug público já está em uso por outro gabinete/câmara." };
+  }
+
+  const nowIso = new Date().toISOString();
+  const payload = {
+    organization_id: organizationId,
+    portal_slug: cleanSlug,
+    portal_enabled: input.portal_enabled,
+    cabinet_name: input.cabinet_name.trim(),
+    legislator_name: input.legislator_name.trim(),
+    full_name: input.full_name?.trim() || input.legislator_name.trim(),
+    party: input.party?.trim() || null,
+    jurisdiction: input.jurisdiction,
+    institution_type: input.institution_type,
+    parliamentary_role: input.parliamentary_role,
+    municipality: input.municipality.trim(),
+    state: input.state.trim().toUpperCase().slice(0, 4),
+    district: input.district?.trim() || null,
+    legislature_number: input.legislature_number?.trim() || null,
+    chamber_name: input.chamber_name.trim(),
+    office_address: input.office_address?.trim() || null,
+    official_email: input.official_email?.trim() || null,
+    official_phone: input.official_phone?.trim() || null,
+    official_site: input.official_site?.trim() || null,
+    bio_headline: input.bio_headline?.trim() || null,
+    biography: input.biography?.trim() || null,
+    status: "active",
+    updated_at: nowIso,
+  };
+
+  const { data, error } = existing?.id
+    ? await adminClient
+        .from("parliamentary_profiles")
+        .update(payload)
+        .eq("id", existing.id)
+        .select("*")
+        .single()
+    : await adminClient.from("parliamentary_profiles").insert(payload).select("*").single();
+
+  if (error) return { success: false as const, error: error.message };
+
+  await adminClient
+    .from("organizations")
+    .update({
+      parliamentarian_name: payload.legislator_name,
+      municipality: payload.municipality,
+      state: payload.state,
+    })
+    .eq("id", organizationId);
+
+  await logPlatformAuditEvent({
+    actorAdminId: admin.id,
+    action: "organization.portal_profile.upsert",
+    resourceType: "parliamentary_profiles",
+    resourceId: data?.id || organizationId,
+    metadata: { organization_id: organizationId, portal_slug: cleanSlug, portal_enabled: input.portal_enabled },
+  });
+
+  revalidatePath("/organizacoes");
+  return { success: true as const, data };
 }

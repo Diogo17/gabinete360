@@ -19,6 +19,10 @@ export interface OrganizationContextValue {
   profile: UserProfile | null;
   parliamentaryProfile: ParliamentaryProfile | null;
   availableOrganizations: Organization[];
+  enabledModules: string[];
+  entitlementsConfigured: boolean;
+  planName: string | null;
+  isModuleEnabled: (moduleKey: string) => boolean;
   isLoading: boolean;
   loadError: string | null;
   switchOrganization: (slug: string) => Promise<void>;
@@ -92,8 +96,36 @@ export function OrganizationProvider({
   const [organization, setOrganization] = useState<Organization | null>(initialOrganization);
   const [membership, setMembership] = useState<Membership | null>(initialMembership);
   const [parliamentaryProfile, setParliamentaryProfile] = useState<ParliamentaryProfile | null>(null);
+  const [enabledModules, setEnabledModules] = useState<string[]>([]);
+  const [entitlementsConfigured, setEntitlementsConfigured] = useState<boolean>(false);
+  const [planName, setPlanName] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(!initialOrganization);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  const loadEntitlements = useCallback(async (orgId: string | undefined) => {
+    if (!orgId || typeof fetch === "undefined") {
+      setEnabledModules([]);
+      setEntitlementsConfigured(false);
+      setPlanName(null);
+      return;
+    }
+    try {
+      const res = await withTimeout(
+        fetch(`/api/tenant/entitlements?organizationId=${encodeURIComponent(orgId)}`),
+        CONTEXT_TIMEOUT_MS,
+        "módulos contratados"
+      );
+      if (!res.ok) return;
+      const data = await res.json();
+      if (Array.isArray(data?.enabledModules)) {
+        setEnabledModules(data.enabledModules);
+        setEntitlementsConfigured(Boolean(data.configured));
+        setPlanName(typeof data.planName === "string" ? data.planName : null);
+      }
+    } catch {
+      // Fallback resiliente mantém módulos padrão ativos
+    }
+  }, []);
 
   const loadParliamentaryProfile = useCallback(async (orgId: string | undefined) => {
     if (!orgId) {
@@ -209,7 +241,10 @@ export function OrganizationProvider({
           profile: profileData || null,
         });
         persistActiveOrgCookie(orgObj?.id || null);
-        await loadParliamentaryProfile(orgObj?.id);
+        await Promise.all([
+          loadParliamentaryProfile(orgObj?.id),
+          loadEntitlements(orgObj?.id),
+        ]);
       }
     } catch (err) {
       console.error("Erro ao carregar contexto de organização:", err);
@@ -219,7 +254,7 @@ export function OrganizationProvider({
     } finally {
       setIsLoading(false);
     }
-  }, [initialSlug, loadParliamentaryProfile, resolveCurrentUser]);
+  }, [initialSlug, loadEntitlements, loadParliamentaryProfile, resolveCurrentUser]);
 
   useEffect(() => {
     let subscription: { unsubscribe: () => void } | null = null;
@@ -235,6 +270,9 @@ export function OrganizationProvider({
           setMembership(null);
           setParliamentaryProfile(null);
           setAvailableOrganizations([]);
+          setEnabledModules([]);
+          setEntitlementsConfigured(false);
+          setPlanName(null);
           persistActiveOrgCookie(null);
           setIsLoading(false);
         }
@@ -324,7 +362,10 @@ export function OrganizationProvider({
             profile: profileData || null,
           });
         }
-        await loadParliamentaryProfile(targetOrg.id);
+        await Promise.all([
+          loadParliamentaryProfile(targetOrg.id),
+          loadEntitlements(targetOrg.id),
+        ]);
       } catch (err) {
         setLoadError(
           err instanceof Error ? err.message : "Erro ao alternar gabinete."
@@ -333,7 +374,7 @@ export function OrganizationProvider({
         setIsLoading(false);
       }
     },
-    [availableOrganizations, loadParliamentaryProfile, resolveCurrentUser]
+    [availableOrganizations, loadEntitlements, loadParliamentaryProfile, resolveCurrentUser]
   );
 
   const refreshMembership = useCallback(async () => {
@@ -388,7 +429,10 @@ export function OrganizationProvider({
           profile: profileData || null,
         });
       }
-      await loadParliamentaryProfile(organization.id);
+      await Promise.all([
+        loadParliamentaryProfile(organization.id),
+        loadEntitlements(organization.id),
+      ]);
     } catch (err) {
       setLoadError(
         err instanceof Error ? err.message : "Erro ao atualizar dados do gabinete."
@@ -396,7 +440,15 @@ export function OrganizationProvider({
     } finally {
       setIsLoading(false);
     }
-  }, [organization, loadParliamentaryProfile, loadUserContext, resolveCurrentUser]);
+  }, [organization, loadEntitlements, loadParliamentaryProfile, loadUserContext, resolveCurrentUser]);
+
+  const isModuleEnabled = useCallback(
+    (moduleKey: string) => {
+      if (!entitlementsConfigured) return true;
+      return enabledModules.includes(moduleKey);
+    },
+    [entitlementsConfigured, enabledModules]
+  );
 
   const value: OrganizationContextValue = {
     organization,
@@ -406,6 +458,10 @@ export function OrganizationProvider({
     profile: membership?.profile || null,
     parliamentaryProfile,
     availableOrganizations,
+    enabledModules,
+    entitlementsConfigured,
+    planName,
+    isModuleEnabled,
     isLoading,
     loadError,
     switchOrganization,

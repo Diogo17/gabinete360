@@ -123,6 +123,15 @@ export function PublicPortalView({ initialData }: { initialData: PublicPortalPay
   const [citizenPhone, setCitizenPhone] = useState("");
   const [neighborhood, setNeighborhood] = useState("");
   const [message, setMessage] = useState("");
+  const [lookupProtocol, setLookupProtocol] = useState("");
+  const [lookupBusy, setLookupBusy] = useState(false);
+  const [lookupResult, setLookupResult] = useState<{
+    found: boolean;
+    protocol?: string;
+    status?: string;
+    updatedAt?: string;
+    error?: string;
+  } | null>(null);
 
   if (!initialData.found || !profile) {
     return (
@@ -190,6 +199,44 @@ export function PublicPortalView({ initialData }: { initialData: PublicPortalPay
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleLookupProtocol = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!lookupProtocol.trim()) return;
+    setLookupBusy(true);
+    setLookupResult(null);
+    try {
+      const res = await fetch(
+        `/api/public/intake?organization_id=${encodeURIComponent(profile.organizationId)}&protocol=${encodeURIComponent(lookupProtocol.trim())}`
+      );
+      const data = await res.json();
+      if (res.status === 404) {
+        setLookupResult({ found: false });
+      } else if (!res.ok) {
+        setLookupResult({ found: false, error: data?.error || "Não foi possível consultar o protocolo." });
+      } else {
+        setLookupResult({
+          found: true,
+          protocol: data.protocol,
+          status: data.status,
+          updatedAt: data.updatedAt || data.createdAt,
+        });
+      }
+    } catch {
+      setLookupResult({ found: false, error: "Erro de comunicação ao consultar protocolo." });
+    } finally {
+      setLookupBusy(false);
+    }
+  };
+
+  const PROTOCOL_STATUS_LABELS: Record<string, string> = {
+    received: "Recebido / Em Análise Inicial",
+    triage: "Em Triagem no Gabinete",
+    in_progress: "Em Andamento",
+    waiting: "Aguardando Órgão Competente",
+    resolved: "Concluído / Atendido",
+    closed: "Encerrado",
   };
 
   return (
@@ -269,10 +316,19 @@ export function PublicPortalView({ initialData }: { initialData: PublicPortalPay
               {getRoleSubtitle(profile.parliamentaryRole, profile.legislatureNumber, profile.party)}
             </p>
             <div className="mt-2 text-xs text-[#77847F] flex items-center gap-1.5">
-              <MapPin className="h-3.5 w-3.5 shrink-0" /> {locationDisplay}
+              <MapPin className="h-3.5 w-3.5 shrink-0" />
+              <span>
+                {profile.district ? `${profile.district} · ` : ""}
+                {locationDisplay}
+              </span>
             </div>
-            {(profile.officialEmail || profile.officialPhone) && (
+            {(profile.officialEmail || profile.officialPhone || profile.officeAddress || safeHttpUrl(profile.officialSite)) && (
               <div className="mt-3 space-y-1 text-[11px] text-[#77847F]">
+                {profile.officeAddress && (
+                  <div className="flex items-center justify-center md:justify-start gap-1.5">
+                    <MapPin className="h-3 w-3 text-[#176B52] shrink-0" /> {profile.officeAddress}
+                  </div>
+                )}
                 {profile.officialPhone && (
                   <div className="flex items-center justify-center md:justify-start gap-1.5">
                     <Phone className="h-3 w-3 text-[#176B52]" /> {profile.officialPhone}
@@ -281,6 +337,19 @@ export function PublicPortalView({ initialData }: { initialData: PublicPortalPay
                 {profile.officialEmail && (
                   <div className="flex items-center justify-center md:justify-start gap-1.5">
                     <Mail className="h-3 w-3 text-[#176B52]" /> {profile.officialEmail}
+                  </div>
+                )}
+                {safeHttpUrl(profile.officialSite) && (
+                  <div className="flex items-center justify-center md:justify-start gap-1.5">
+                    <ExternalLink className="h-3 w-3 text-[#176B52]" />
+                    <a
+                      href={safeHttpUrl(profile.officialSite)!}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[#176B52] font-semibold hover:underline"
+                    >
+                      Site / SAPL Oficial
+                    </a>
                   </div>
                 )}
               </div>
@@ -565,7 +634,10 @@ export function PublicPortalView({ initialData }: { initialData: PublicPortalPay
               <ShieldCheck className="h-3.5 w-3.5 text-[#176B52] shrink-0" />
               <span>
                 Dados tratados conforme a{" "}
-                <Link href="/privacidade" className="underline hover:text-[#176B52]">
+                <Link
+                  href={`/privacidade?org=${encodeURIComponent(profile.organizationId)}`}
+                  className="underline hover:text-[#176B52]"
+                >
                   Política de Privacidade (LGPD)
                 </Link>
                 .
@@ -578,6 +650,49 @@ export function PublicPortalView({ initialData }: { initialData: PublicPortalPay
             </Button>
           </form>
         )}
+
+        {/* Consulta Pública de Protocolo */}
+        <Card className="bg-white border-[#E8EEEA] p-5 space-y-3">
+          <div className="text-xs font-bold text-[#172B27]">
+            Acompanhar Solicitação por Protocolo (#AT-...)
+          </div>
+          <form onSubmit={handleLookupProtocol} className="flex flex-col sm:flex-row gap-2 text-xs">
+            <Input
+              value={lookupProtocol}
+              onChange={(e) => setLookupProtocol(e.target.value)}
+              placeholder="Digite seu protocolo (ex.: #AT-123456)"
+              className="flex-1"
+            />
+            <Button type="submit" variant="secondary" size="sm" disabled={lookupBusy}>
+              {lookupBusy ? "Consultando..." : "Consultar Andamento"}
+            </Button>
+          </form>
+          {lookupResult && (
+            <div className="p-3 rounded-lg border border-[#E8EEEA] bg-[#F6F8F5] text-xs">
+              {lookupResult.found ? (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <span className="font-mono font-bold text-[#176B52] mr-2">
+                      {lookupResult.protocol}
+                    </span>
+                    <span className="font-semibold text-[#172B27]">
+                      {PROTOCOL_STATUS_LABELS[lookupResult.status || "received"] || lookupResult.status}
+                    </span>
+                  </div>
+                  {lookupResult.updatedAt && (
+                    <span className="text-[11px] text-[#77847F]">
+                      Atualizado em {new Date(lookupResult.updatedAt).toLocaleDateString("pt-BR")}
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <span className="text-[#77847F]">
+                  {lookupResult.error || "Protocolo não localizado neste gabinete."}
+                </span>
+              )}
+            </div>
+          )}
+        </Card>
       </section>
 
       {/* Rodapé Institucional Dinâmico */}
@@ -598,7 +713,10 @@ export function PublicPortalView({ initialData }: { initialData: PublicPortalPay
           <Link href="/validar-assinatura" className="hover:text-[#176B52] hover:underline">
             Validar Assinatura
           </Link>
-          <Link href="/privacidade" className="hover:text-[#176B52] hover:underline">
+          <Link
+            href={`/privacidade?org=${encodeURIComponent(profile.organizationId)}`}
+            className="hover:text-[#176B52] hover:underline"
+          >
             Privacidade (LGPD)
           </Link>
         </div>

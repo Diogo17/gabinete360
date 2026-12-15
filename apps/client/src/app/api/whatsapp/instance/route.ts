@@ -8,6 +8,7 @@ import {
   mapApiConnectionToStatus,
   extractPhoneFromJid,
 } from "@/lib/whatsapp/client";
+import { isModuleEnabledForOrganization } from "@/lib/tenant/entitlements";
 
 const UuidSchema = z.string().uuid();
 
@@ -57,6 +58,17 @@ async function requireCabinetAccess(gabineteId: string) {
   if (!membership) {
     return {
       denied: NextResponse.json({ error: "Acesso negado a este gabinete." }, { status: 403 }),
+      userClient: null,
+    };
+  }
+
+  const moduleEnabled = await isModuleEnabledForOrganization(gabineteId, "whatsapp");
+  if (!moduleEnabled) {
+    return {
+      denied: NextResponse.json(
+        { error: "Módulo WhatsApp desabilitado neste gabinete pelo Control Plane." },
+        { status: 403 }
+      ),
       userClient: null,
     };
   }

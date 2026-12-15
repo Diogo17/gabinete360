@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import { ClientShell } from "../../components/client-shell";
 import { useOrganization } from "../../lib/tenant/context";
+import { createClient } from "../../lib/supabase/client";
 import {
   Card,
   CardContent,
@@ -21,6 +22,8 @@ import {
   Lock,
   Eye,
   Plus,
+  UserPlus,
+  History,
 } from "lucide-react";
 
 interface RestrictedPayload {
@@ -44,6 +47,17 @@ interface RestrictedReportRow {
   expires_at?: string;
 }
 
+interface ReportGrantAuditRow {
+  id: string;
+  report_id: string;
+  user_id: string;
+  granted_by: string | null;
+  purpose: string;
+  granted_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+}
+
 const REPORT_STATUS_LABELS: Record<RestrictedReportRow["status"], string> = {
   received: "Recebida",
   triage: "Triagem",
@@ -55,10 +69,13 @@ const REPORT_STATUS_LABELS: Record<RestrictedReportRow["status"], string> = {
 export default function DenunciasPage() {
   const { organization, isLoading: isOrgLoading } = useOrganization();
   const [reports, setReports] = useState<RestrictedReportRow[]>([]);
+  const [grantsAudit, setGrantsAudit] = useState<ReportGrantAuditRow[]>([]);
+  const [teamUsers, setTeamUsers] = useState<Array<{ userId: string; label: string }>>([]);
   const [canRequestUnlock, setCanRequestUnlock] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [bannerMessage, setBannerMessage] = useState<string | null>(null);
+  const [busyReportId, setBusyReportId] = useState<string | null>(null);
 
   // Unlock modal
   const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
@@ -66,6 +83,13 @@ export default function DenunciasPage() {
   const [justification, setJustification] = useState("");
   const [auditError, setAuditError] = useState("");
   const [unlockBusy, setUnlockBusy] = useState(false);
+
+  // Delegate modal
+  const [delegateTarget, setDelegateTarget] = useState<RestrictedReportRow | null>(null);
+  const [delegateUserId, setDelegateUserId] = useState("");
+  const [delegatePurpose, setDelegatePurpose] = useState("");
+  const [delegateError, setDelegateError] = useState("");
+  const [delegateBusy, setDelegateBusy] = useState(false);
 
   // Create modal
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -101,6 +125,33 @@ export default function DenunciasPage() {
 
       setCanRequestUnlock(Boolean(data.canRegisterAndRequest));
       setReports(Array.isArray(data.reports) ? data.reports : []);
+      setGrantsAudit(Array.isArray(data.grantsAudit) ? data.grantsAudit : []);
+
+      if (data.canRegisterAndRequest) {
+        const supabase = createClient();
+        const { data: memRows } = await supabase
+          .from("memberships")
+          .select("user_id, role")
+          .eq("organization_id", organization.id)
+          .eq("status", "active");
+        const uids = (memRows || []).map((m: any) => m.user_id).filter(Boolean);
+        if (uids.length > 0) {
+          const { data: profs } = await supabase
+            .from("profiles")
+            .select("user_id, display_name, institutional_role")
+            .in("user_id", uids);
+          const pMap = new Map((profs || []).map((p: any) => [p.user_id, p]));
+          setTeamUsers(
+            (memRows || []).map((m: any) => {
+              const p = pMap.get(m.user_id);
+              return {
+                userId: m.user_id,
+                label: `${p?.display_name || "Membro"} (${p?.institutional_role || m.role})`,
+              };
+            })
+          );
+        }
+      }
     } catch {
       setLoadError("Erro de conexão com o cofre restrito de denúncias.");
     } finally {
@@ -229,6 +280,69 @@ export default function DenunciasPage() {
     }
   };
 
+  const handleStatusChange = async (
+    rep: RestrictedReportRow,
+    nextStatus: RestrictedReportRow["status"]
+  ) => {
+    if (!organization?.id || !canRequestUnlock) return;
+    setBusyReportId(rep.id);
+    try {
+      const res = await fetch(`/api/reports/${encodeURIComponent(rep.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ organizationId: organization.id, status: nextStatus }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setLoadError(data?.error || "Não foi possível atualizar o status da denúncia.");
+        return;
+      }
+      setReports((prev) =>
+        prev.map((item) => (item.id === rep.id ? { ...item, status: nextStatus } : item))
+      );
+      setBannerMessage(`Status de ${rep.protocol_code} atualizado para ${REPORT_STATUS_LABELS[nextStatus]}.`);
+    } finally {
+      setBusyReportId(null);
+    }
+  };
+
+  const handleDelegateSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!organization?.id || !delegateTarget) return;
+    if (!delegateUserId) {
+      setDelegateError("Selecione o integrante da equipe.");
+      return;
+    }
+    if (delegatePurpose.trim().length < 10) {
+      setDelegateError("Informe a finalidade legal (mínimo 10 caracteres).");
+      return;
+    }
+    setDelegateBusy(true);
+    setDelegateError("");
+    try {
+      const res = await fetch(`/api/reports/${encodeURIComponent(delegateTarget.id)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          organizationId: organization.id,
+          targetUserId: delegateUserId,
+          purpose: delegatePurpose.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setDelegateError(data?.error || "Não foi possível delegar acesso temporário.");
+        return;
+      }
+      setDelegateTarget(null);
+      setDelegatePurpose("");
+      setBannerMessage(`Acesso temporário de 2h concedido para apuração de ${delegateTarget.protocol_code}.`);
+      await loadReports();
+    } finally {
+      setDelegateBusy(false);
+    }
+  };
+
   return (
     <ClientShell
       breadcrumbs={[
@@ -253,7 +367,7 @@ export default function DenunciasPage() {
     >
       <div className="space-y-6">
         {/* Banner de Segurança Reforçada */}
-        <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-xs text-red-900 flex items-start justify-between">
+        <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-xs text-red-900 flex flex-col sm:flex-row sm:items-start justify-between gap-2">
           <div className="flex items-start gap-2.5">
             <Shield className="h-5 w-5 text-red-600 mt-0.5 shrink-0" />
             <div>
@@ -266,7 +380,7 @@ export default function DenunciasPage() {
               </span>
             </div>
           </div>
-          <Badge variant="red">Área Restrita</Badge>
+          <Badge variant="red" className="self-start shrink-0">Área Restrita</Badge>
         </div>
 
         {bannerMessage && (
@@ -367,7 +481,38 @@ export default function DenunciasPage() {
                       </div>
                     </div>
 
-                    <div className="shrink-0">
+                    <div className="shrink-0 flex flex-col sm:items-end gap-2">
+                      {canRequestUnlock && (
+                        <div className="flex items-center gap-1.5">
+                          <select
+                            aria-label={`Atualizar status de ${rep.protocol_code}`}
+                            value={rep.status}
+                            disabled={busyReportId === rep.id}
+                            onChange={(e) =>
+                              handleStatusChange(rep, e.target.value as RestrictedReportRow["status"])
+                            }
+                            className="appearance-none text-[11px] border border-line rounded px-2 py-1 bg-paper text-ink cursor-pointer"
+                          >
+                            <option value="received">Recebida</option>
+                            <option value="triage">Triagem</option>
+                            <option value="under_review">Sob Apuração</option>
+                            <option value="referred">Encaminhada</option>
+                            <option value="closed">Encerrada</option>
+                          </select>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              setDelegateTarget(rep);
+                              setDelegateError("");
+                              setDelegatePurpose("");
+                              setDelegateUserId(teamUsers[0]?.userId || "");
+                            }}
+                          >
+                            <UserPlus className="h-3.5 w-3.5 mr-1" /> Delegar 2h
+                          </Button>
+                        </div>
+                      )}
                       {isUnlocked ? (
                         <Button variant="secondary" size="sm" onClick={() => handleHideReport(rep)}>
                           Ocultar Autos
@@ -390,6 +535,36 @@ export default function DenunciasPage() {
               );
             })}
           </div>
+        )}
+
+        {canRequestUnlock && grantsAudit.length > 0 && (
+          <Card>
+            <CardContent className="p-4 space-y-2.5 text-xs">
+              <div className="font-semibold text-ink flex items-center gap-1.5">
+                <History className="h-4 w-4 text-green" />
+                Trilha de Concessões de Sigilo (Auditoria OP-05 — {grantsAudit.length} registros)
+              </div>
+              <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                {grantsAudit.map((g) => {
+                  const grantee = teamUsers.find((u) => u.userId === g.user_id)?.label || g.user_id.slice(0, 8);
+                  const repCode = reports.find((r) => r.id === g.report_id)?.protocol_code || g.report_id.slice(0, 8);
+                  return (
+                    <div key={g.id} className="p-2 rounded bg-paper border border-line flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                      <div>
+                        <strong className="font-mono text-red-800 mr-1.5">{repCode}</strong>
+                        <span className="font-medium text-ink">{grantee}</span>
+                        <p className="text-[11px] text-muted mt-0.5">{g.purpose}</p>
+                      </div>
+                      <div className="text-[10px] text-muted text-right shrink-0">
+                        <div>Concedido: {new Date(g.granted_at).toLocaleString("pt-BR")}</div>
+                        <div>Expira: {new Date(g.expires_at).toLocaleTimeString("pt-BR")}</div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </CardContent>
+          </Card>
         )}
       </div>
 
@@ -532,6 +707,49 @@ export default function DenunciasPage() {
               className="bg-red-700 hover:bg-red-800 border-red-700 text-white"
             >
               {unlockBusy ? "Auditando..." : "Confirmar e Desbloquear"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Delegação Temporária (2h) */}
+      <Modal
+        isOpen={Boolean(delegateTarget)}
+        onClose={() => setDelegateTarget(null)}
+        title={`Delegar Acesso Temporário — ${delegateTarget?.protocol_code ?? ""}`}
+      >
+        <form onSubmit={handleDelegateSubmit} className="space-y-4 text-xs">
+          {delegateError && (
+            <div className="p-2.5 rounded border border-red-200 bg-red-50 text-red-700">{delegateError}</div>
+          )}
+          <div>
+            <label className="font-semibold block mb-1">Integrante da Equipe *</label>
+            <Select
+              value={delegateUserId}
+              onChange={(e) => setDelegateUserId(e.target.value)}
+              options={
+                teamUsers.length === 0
+                  ? [{ value: "", label: "Nenhum membro ativo encontrado" }]
+                  : teamUsers.map((u) => ({ value: u.userId, label: u.label }))
+              }
+            />
+          </div>
+          <div>
+            <label className="font-semibold block mb-1">Finalidade Legal da Delegação *</label>
+            <Textarea
+              rows={3}
+              value={delegatePurpose}
+              onChange={(e) => setDelegatePurpose(e.target.value)}
+              placeholder="Ex.: Minuta de requerimento de fiscalização sobre o fato relatado (vigência de 2 horas)."
+              required
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            <Button variant="ghost" type="button" onClick={() => setDelegateTarget(null)}>
+              Cancelar
+            </Button>
+            <Button variant="primary" type="submit" disabled={delegateBusy}>
+              {delegateBusy ? "Registrando..." : "Conceder Acesso por 2h"}
             </Button>
           </div>
         </form>

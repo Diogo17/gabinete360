@@ -7,7 +7,7 @@ import { useOrganization } from "../lib/tenant/context";
 import { OrganizationSwitcher } from "./org-switcher";
 import { signOut } from "../lib/auth/actions";
 import { createClient } from "../lib/supabase/client";
-import { AppShell } from "@gabinete360/ui";
+import { AppShell, ForbiddenState } from "@gabinete360/ui";
 import type { BreadcrumbCrumb, NavGroup, AppNotification } from "@gabinete360/ui";
 import {
   LayoutDashboard,
@@ -48,11 +48,59 @@ export function ClientShell({
 }: ClientShellProps) {
   const router = useRouter();
   const pathname = usePathname();
-  const { organization, profile, parliamentaryProfile, role, isLoading, loadError } = useOrganization();
+  const {
+    organization,
+    profile,
+    parliamentaryProfile,
+    role,
+    isModuleEnabled,
+    entitlementsConfigured,
+    isLoading,
+    loadError,
+  } = useOrganization();
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [readIds, setReadIds] = useState<string[]>([]);
+  const [globalQuery, setGlobalQuery] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const [searchResults, setSearchResults] = useState<{
+    demands: Array<{ id: string; title: string; protocol: string; status: string }>;
+    citizens: Array<{ id: string; name: string; neighborhood: string | null }>;
+    legislative: Array<{ id: string; number: string; title: string; type: string }>;
+  } | null>(null);
 
   const orgId = organization?.id;
+
+  useEffect(() => {
+    const trimmed = globalQuery.trim();
+    if (!orgId || trimmed.length < 2) {
+      setSearchResults(null);
+      setSearching(false);
+      return;
+    }
+
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setSearching(true);
+      try {
+        const res = await fetch(
+          `/api/search?q=${encodeURIComponent(trimmed)}&organizationId=${encodeURIComponent(orgId)}`
+        );
+        const json = await res.json().catch(() => null);
+        if (!cancelled && res.ok && json?.results) {
+          setSearchResults(json.results);
+          setSearchOpen(true);
+        }
+      } finally {
+        if (!cancelled) setSearching(false);
+      }
+    }, 260);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [globalQuery, orgId]);
 
   useEffect(() => {
     if (!orgId) {
@@ -191,7 +239,29 @@ export function ClientShell({
     return pathname.startsWith(routePath);
   };
 
-  const navGroups: NavGroup[] = [
+  const resolveRouteModuleKey = (currentPath: string): string | null => {
+    if (currentPath.startsWith("/demandas")) return "demands";
+    if (currentPath.startsWith("/cidadaos")) return "crm";
+    if (currentPath.startsWith("/agenda")) return "agenda";
+    if (currentPath.startsWith("/tarefas") || currentPath.startsWith("/equipe")) return "team";
+    if (currentPath.startsWith("/legislativo")) return "legislative";
+    if (currentPath.startsWith("/fiscalizacao")) return "inspections";
+    if (currentPath.startsWith("/participacao")) return "participation";
+    if (currentPath.startsWith("/denuncias")) return "reports_vault";
+    if (currentPath.startsWith("/whatsapp")) return "whatsapp";
+    if (currentPath.startsWith("/ia")) return "assistive_ai";
+    return null;
+  };
+
+  const activeRouteModule = resolveRouteModuleKey(pathname);
+  const isRouteBlocked =
+    !isLoading &&
+    Boolean(organization) &&
+    entitlementsConfigured &&
+    Boolean(activeRouteModule) &&
+    !isModuleEnabled(activeRouteModule!);
+
+  const rawNavGroups: Array<{ label: string; items: Array<NavGroup["items"][number] & { moduleKey?: string }> }> = [
     {
       label: "Core do Mandato",
       items: [
@@ -205,6 +275,7 @@ export function ClientShell({
         {
           label: "Atendimentos",
           href: "/demandas",
+          moduleKey: "demands",
           icon: <Inbox className="h-4 w-4" />,
           active: isRouteActive("/demandas"),
           onClick: () => router.push("/demandas"),
@@ -212,6 +283,7 @@ export function ClientShell({
         {
           label: "CRM de Cidadãos",
           href: "/cidadaos",
+          moduleKey: "crm",
           icon: <Users className="h-4 w-4" />,
           active: isRouteActive("/cidadaos"),
           onClick: () => router.push("/cidadaos"),
@@ -219,6 +291,7 @@ export function ClientShell({
         {
           label: "Agenda Parlamentar",
           href: "/agenda",
+          moduleKey: "agenda",
           icon: <Calendar className="h-4 w-4" />,
           active: isRouteActive("/agenda"),
           onClick: () => router.push("/agenda"),
@@ -226,6 +299,7 @@ export function ClientShell({
         {
           label: "Tarefas da Equipe",
           href: "/tarefas",
+          moduleKey: "team",
           icon: <CheckSquare className="h-4 w-4" />,
           active: isRouteActive("/tarefas"),
           onClick: () => router.push("/tarefas"),
@@ -238,6 +312,7 @@ export function ClientShell({
         {
           label: "Equipe do Mandato",
           href: "/equipe",
+          moduleKey: "team",
           icon: <UserCheck className="h-4 w-4" />,
           active: isRouteActive("/equipe"),
           onClick: () => router.push("/equipe"),
@@ -257,6 +332,7 @@ export function ClientShell({
         {
           label: "Gestão Legislativa",
           href: "/legislativo",
+          moduleKey: "legislative",
           icon: <FileSpreadsheet className="h-4 w-4" />,
           active: isRouteActive("/legislativo"),
           onClick: () => router.push("/legislativo"),
@@ -264,6 +340,7 @@ export function ClientShell({
         {
           label: "Fiscalização",
           href: "/fiscalizacao",
+          moduleKey: "inspections",
           icon: <Search className="h-4 w-4" />,
           active: isRouteActive("/fiscalizacao"),
           onClick: () => router.push("/fiscalizacao"),
@@ -271,6 +348,7 @@ export function ClientShell({
         {
           label: "Participação Popular",
           href: "/participacao",
+          moduleKey: "participation",
           icon: <HelpCircle className="h-4 w-4" />,
           active: isRouteActive("/participacao"),
           onClick: () => router.push("/participacao"),
@@ -278,6 +356,7 @@ export function ClientShell({
         {
           label: "Canal de Denúncias",
           href: "/denuncias",
+          moduleKey: "reports_vault",
           icon: <Shield className="h-4 w-4" />,
           active: isRouteActive("/denuncias"),
           onClick: () => router.push("/denuncias"),
@@ -290,6 +369,7 @@ export function ClientShell({
         {
           label: "WhatsApp Inbox",
           href: "/whatsapp",
+          moduleKey: "whatsapp",
           icon: <MessageCircle className="h-4 w-4" />,
           active: isRouteActive("/whatsapp"),
           onClick: () => router.push("/whatsapp"),
@@ -297,6 +377,7 @@ export function ClientShell({
         {
           label: "IA Assistiva",
           href: "/ia",
+          moduleKey: "assistive_ai",
           icon: <Sparkles className="h-4 w-4" />,
           active: isRouteActive("/ia"),
           onClick: () => router.push("/ia"),
@@ -323,6 +404,15 @@ export function ClientShell({
       ],
     },
   ];
+
+  const navGroups: NavGroup[] = rawNavGroups
+    .map((group) => ({
+      label: group.label,
+      items: group.items
+        .filter((item) => !item.moduleKey || isModuleEnabled(item.moduleKey))
+        .map(({ moduleKey: _mk, ...rest }) => rest),
+    }))
+    .filter((group) => group.items.length > 0);
 
   const defaultBreadcrumbs: BreadcrumbCrumb[] = breadcrumbs || [
     { label: "Início", href: "/" },
@@ -418,6 +508,100 @@ export function ClientShell({
       onProfileClick={() => {
         router.push("/configuracoes");
       }}
+      topbarSearch={
+        orgId ? (
+          <div className="relative hidden lg:block w-56">
+            <div className="relative">
+              <Search className="h-3.5 w-3.5 text-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="search"
+                value={globalQuery}
+                onFocus={() => {
+                  if (searchResults) setSearchOpen(true);
+                }}
+                onBlur={() => setTimeout(() => setSearchOpen(false), 180)}
+                onChange={(e) => setGlobalQuery(e.target.value)}
+                placeholder="Buscar demandas, cidadãos..."
+                aria-label="Busca global do gabinete"
+                className="h-8 w-full rounded-full border border-line bg-paper/70 pl-8 pr-3 text-xs text-ink placeholder:text-muted focus:border-green focus:outline-none"
+              />
+            </div>
+            {searchOpen && globalQuery.trim().length >= 2 && (
+              <div className="absolute right-0 mt-1.5 w-80 rounded-xl border border-line bg-card shadow-floating z-50 p-2 text-xs space-y-2 max-h-80 overflow-y-auto">
+                {searching ? (
+                  <div className="p-2 text-muted text-center">Buscando no gabinete...</div>
+                ) : searchResults ? (
+                  <>
+                    {searchResults.demands.length === 0 &&
+                    searchResults.citizens.length === 0 &&
+                    searchResults.legislative.length === 0 ? (
+                      <div className="p-2 text-muted text-center">
+                        Nenhum resultado para &ldquo;{globalQuery}&rdquo;.
+                      </div>
+                    ) : (
+                      <>
+                        {searchResults.demands.length > 0 && (
+                          <div>
+                            <div className="px-2 py-0.5 text-[10px] font-bold uppercase text-muted">
+                              Demandas
+                            </div>
+                            {searchResults.demands.map((d) => (
+                              <button
+                                key={d.id}
+                                type="button"
+                                onMouseDown={() => router.push("/demandas")}
+                                className="w-full text-left px-2 py-1.5 rounded hover:bg-mint/30 text-ink truncate block cursor-pointer"
+                              >
+                                <span className="font-mono text-[10px] text-green mr-1">{d.protocol}</span>
+                                {d.title}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {searchResults.citizens.length > 0 && (
+                          <div>
+                            <div className="px-2 py-0.5 text-[10px] font-bold uppercase text-muted">
+                              Munícipes
+                            </div>
+                            {searchResults.citizens.map((c) => (
+                              <button
+                                key={c.id}
+                                type="button"
+                                onMouseDown={() => router.push("/cidadaos")}
+                                className="w-full text-left px-2 py-1.5 rounded hover:bg-mint/30 text-ink truncate block cursor-pointer"
+                              >
+                                {c.name} {c.neighborhood ? `· ${c.neighborhood}` : ""}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {searchResults.legislative.length > 0 && (
+                          <div>
+                            <div className="px-2 py-0.5 text-[10px] font-bold uppercase text-muted">
+                              Legislativo
+                            </div>
+                            {searchResults.legislative.map((l) => (
+                              <button
+                                key={l.id}
+                                type="button"
+                                onMouseDown={() => router.push("/legislativo")}
+                                className="w-full text-left px-2 py-1.5 rounded hover:bg-mint/30 text-ink truncate block cursor-pointer"
+                              >
+                                <span className="font-mono text-[10px] text-blue mr-1">{l.number}</span>
+                                {l.title}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </>
+                ) : null}
+              </div>
+            )}
+          </div>
+        ) : undefined
+      }
       topbarActions={
         <div className="flex items-center gap-2">
           <OrganizationSwitcher />
@@ -431,7 +615,18 @@ export function ClientShell({
         </div>
       }
     >
-      {children}
+      {isRouteBlocked ? (
+        <div className="rounded-xl border border-line bg-card p-8">
+          <ForbiddenState
+            title="Módulo desativado no Control Plane"
+            message={`O módulo correspondente à rota (${activeRouteModule}) não está habilitado para ${organization?.name || "este gabinete"}. Solicite a ativação no Painel Master.`}
+            backLabel="Voltar ao Início"
+            onBack={() => router.push("/")}
+          />
+        </div>
+      ) : (
+        children
+      )}
     </AppShell>
   );
 }

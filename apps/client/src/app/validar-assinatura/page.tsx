@@ -3,7 +3,36 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from '@gabinete360/ui';
-import { CheckCircle2, FileSearch, ShieldAlert, ShieldCheck, Upload } from 'lucide-react';
+import { CheckCircle2, FileSearch, Printer, ShieldAlert, ShieldCheck, Upload } from 'lucide-react';
+
+const LEVEL_LABELS: Record<string, string> = {
+  simple: 'Eletrônica Simples',
+  advanced_native: 'Eletrônica Avançada Nativa',
+  qualified_icp_brasil: 'Qualificada ICP-Brasil',
+  govbr_advanced: 'Avançada Gov.br',
+};
+
+const VALIDATION_STATUS_LABELS: Record<string, string> = {
+  valid: 'Assinatura Válida e Íntegra',
+  revoked: 'Revogada',
+  expired: 'Expirada',
+  invalid: 'Inválida',
+};
+
+const SIGNER_ROLE_LABELS: Record<string, string> = {
+  parliamentarian: 'Titular / Parlamentar',
+  chief_of_staff: 'Chefia de Gabinete',
+  advisor: 'Assessor(a) Parlamentar',
+  staff: 'Equipe Técnica',
+  intern: 'Estagiário(a)',
+};
+
+const SIGNER_STATUS_LABELS: Record<string, string> = {
+  signed: 'Assinado',
+  declined: 'Recusado',
+  pending: 'Pendente',
+  ready: 'Aguardando',
+};
 
 interface VerificationResult {
   verified: boolean;
@@ -196,9 +225,14 @@ export default function ValidarAssinaturaPage() {
                   )}
                   <span>{result.message}</span>
                 </div>
-                <Badge variant={result.verified ? 'green' : 'amber'}>
-                  {result.verified ? 'Válido' : 'Não Encontrado'}
-                </Badge>
+                <div className="flex items-center gap-2">
+                  <Button type="button" variant="secondary" size="sm" onClick={() => window.print()}>
+                    <Printer className="h-3.5 w-3.5 mr-1" /> Imprimir Comprovante
+                  </Button>
+                  <Badge variant={result.verified ? 'green' : 'amber'}>
+                    {result.verified ? 'Válido' : 'Não Encontrado'}
+                  </Badge>
+                </div>
               </div>
 
               {result.documentSummary && (
@@ -217,9 +251,10 @@ export default function ValidarAssinaturaPage() {
                 <div className="rounded-lg border border-line bg-white p-3 space-y-1 text-[11px] text-[#77847F]">
                   <div>
                     <strong className="text-[#172B27]">Nível Aplicado:</strong>{' '}
-                    <span className="font-mono">{result.level || 'advanced_native'}</span> ·{' '}
+                    <span>{LEVEL_LABELS[result.level || 'advanced_native'] || result.level || 'Eletrônica Avançada Nativa'}</span> ·{' '}
                     <strong className="text-[#172B27]">Status:</strong>{' '}
-                    {result.artifact.signature_validation_status}
+                    {VALIDATION_STATUS_LABELS[result.artifact.signature_validation_status] ||
+                      result.artifact.signature_validation_status}
                   </div>
                   <div>
                     <strong className="text-[#172B27]">Hash do Artefato:</strong>{' '}
@@ -241,9 +276,9 @@ export default function ValidarAssinaturaPage() {
                         key={idx}
                         className="rounded border border-line bg-[#F6F8F5] px-2.5 py-2 flex items-center justify-between text-[11px]"
                       >
-                        <span className="font-medium">{s.signer_role}</span>
+                        <span className="font-medium">{SIGNER_ROLE_LABELS[s.signer_role] || s.signer_role}</span>
                         <Badge variant={s.status === 'signed' ? 'green' : 'neutral'}>
-                          {s.status}
+                          {SIGNER_STATUS_LABELS[s.status] || s.status}
                         </Badge>
                       </div>
                     ))}

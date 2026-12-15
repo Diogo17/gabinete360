@@ -34,6 +34,8 @@ import {
   Power,
   KeyRound,
   CheckCircle2,
+  Globe,
+  ExternalLink,
 } from "lucide-react";
 import { MasterShell } from "../../components/master-shell";
 import { listOrganizationsTopologyAction } from "../../lib/actions/control-plane";
@@ -49,6 +51,8 @@ import {
   updateClientMemberAction,
   removeClientMemberAction,
   sendClientPasswordResetAction,
+  getOrganizationPortalProfileAction,
+  upsertOrganizationPortalProfileAction,
 } from "../../lib/actions/master-organizations";
 
 interface OrganizationTreeItem {
@@ -63,6 +67,10 @@ interface OrganizationTreeItem {
   description?: string;
   avatarUrl?: string;
   agendaSyncUrl?: string;
+  portalSlug?: string;
+  portalEnabled?: boolean;
+  portalConfigured?: boolean;
+  party?: string;
   status: "active" | "provisioning" | "suspended";
   runtimeRef: string;
   cabinetsCount: number;
@@ -168,6 +176,32 @@ export default function OrganizationsManagementPage() {
     newPassword: "",
   });
 
+  // Portal Público Manager Modal
+  const [portalOrg, setPortalOrg] = useState<OrganizationTreeItem | null>(null);
+  const [loadingPortal, setLoadingPortal] = useState(false);
+  const [portalForm, setPortalForm] = useState({
+    portal_slug: "",
+    portal_enabled: true,
+    cabinet_name: "",
+    legislator_name: "",
+    full_name: "",
+    party: "",
+    jurisdiction: "municipal" as "municipal" | "state" | "federal",
+    institution_type: "city_council" as "city_council" | "state_assembly" | "house" | "senate",
+    parliamentary_role: "vereador" as "vereador" | "deputado_estadual" | "deputado_federal" | "senador",
+    municipality: "",
+    state: "MG",
+    district: "",
+    legislature_number: "2025–2028",
+    chamber_name: "",
+    office_address: "",
+    official_email: "",
+    official_phone: "",
+    official_site: "",
+    bio_headline: "",
+    biography: "",
+  });
+
   const loadOrganizations = useCallback(async () => {
     setLoading(true);
     setLoadError(null);
@@ -215,6 +249,66 @@ export default function OrganizationsManagementPage() {
       setMembersList(res.data as OrgMemberRow[]);
     } finally {
       setLoadingMembers(false);
+    }
+  };
+
+  const clientBaseUrl = (process.env.NEXT_PUBLIC_CLIENT_APP_URL || "http://localhost:3000").replace(/\/$/, "");
+
+  const openPortalManager = async (org: OrganizationTreeItem) => {
+    setPortalOrg(org);
+    setModalError(null);
+    setLoadingPortal(true);
+    try {
+      const res = await getOrganizationPortalProfileAction(org.id);
+      if (!res.success) {
+        setModalError(res.error);
+        return;
+      }
+      const p: any = res.profile;
+      const o: any = res.organization;
+      setPortalForm({
+        portal_slug: p?.portal_slug || o.slug || "",
+        portal_enabled: p ? Boolean(p.portal_enabled) : true,
+        cabinet_name: p?.cabinet_name || o.name || "",
+        legislator_name: p?.legislator_name || o.parliamentarian_name || o.name || "",
+        full_name: p?.full_name || p?.legislator_name || o.parliamentarian_name || "",
+        party: p?.party || "",
+        jurisdiction: p?.jurisdiction || "municipal",
+        institution_type: p?.institution_type || "city_council",
+        parliamentary_role: p?.parliamentary_role || "vereador",
+        municipality: p?.municipality || o.municipality || "",
+        state: p?.state || o.state || "MG",
+        district: p?.district || "",
+        legislature_number: p?.legislature_number || "2025–2028",
+        chamber_name: p?.chamber_name || (o.kind === "chamber" ? o.name : `Câmara Municipal de ${o.municipality || ""}`),
+        office_address: p?.office_address || "",
+        official_email: p?.official_email || "",
+        official_phone: p?.official_phone || "",
+        official_site: p?.official_site || "",
+        bio_headline: p?.bio_headline || "",
+        biography: p?.biography || "",
+      });
+    } finally {
+      setLoadingPortal(false);
+    }
+  };
+
+  const handleSavePortalProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!portalOrg) return;
+    setModalError(null);
+    setSaving(true);
+    try {
+      const res = await upsertOrganizationPortalProfileAction(portalOrg.id, portalForm);
+      if (!res.success) {
+        setModalError(res.error);
+        return;
+      }
+      setPortalOrg(null);
+      setActionSuccess(`Portal Público de "${portalForm.cabinet_name}" atualizado e validado.`);
+      await loadOrganizations();
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -550,6 +644,14 @@ export default function OrganizationsManagementPage() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 self-end lg:self-center">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-8 text-xs whitespace-nowrap"
+                      onClick={() => openPortalManager(org)}
+                    >
+                      <Globe className="h-3.5 w-3.5 mr-1 text-blue" /> Portal Público
+                    </Button>
                     <Button
                       variant="outline"
                       size="sm"
@@ -1160,6 +1262,162 @@ export default function OrganizationsManagementPage() {
               </Button>
             </div>
           </div>
+        )}
+      </Modal>
+
+      {/* Modal: Portal Público Editor & Validation */}
+      <Modal
+        isOpen={!!portalOrg}
+        onClose={() => setPortalOrg(null)}
+        title={`Portal Público — ${portalOrg?.name}`}
+        description="Configure e valide as informações públicas exibidas aos cidadãos no Portal da Transparência."
+        size="lg"
+      >
+        {loadingPortal ? (
+          <SkeletonLoader variant="text" count={5} />
+        ) : (
+          <form onSubmit={handleSavePortalProfile} className="space-y-4 text-xs">
+            {modalError && (
+              <div className="p-2.5 rounded border border-red/30 bg-red/5 text-red">{modalError}</div>
+            )}
+            <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-paper/40 p-3">
+              <label className="flex items-center gap-2 font-semibold text-ink cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={portalForm.portal_enabled}
+                  onChange={(e) => setPortalForm({ ...portalForm, portal_enabled: e.target.checked })}
+                  className="h-4 w-4 accent-[#176B52]"
+                />
+                <span>Portal Público publicado e acessível em `/portal/{portalForm.portal_slug || "..."}`</span>
+              </label>
+              {portalForm.portal_slug && (
+                <a
+                  href={`${clientBaseUrl}/portal/${portalForm.portal_slug}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 font-bold text-green hover:underline shrink-0"
+                >
+                  Abrir Portal <ExternalLink className="h-3 w-3" />
+                </a>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <Input
+                label="Slug do Portal Público *"
+                value={portalForm.portal_slug}
+                onChange={(e) => setPortalForm({ ...portalForm, portal_slug: e.target.value })}
+                required
+              />
+              <Input
+                label="Nome do Gabinete / Instituição *"
+                value={portalForm.cabinet_name}
+                onChange={(e) => setPortalForm({ ...portalForm, cabinet_name: e.target.value })}
+                required
+              />
+              <Input
+                label="Nome Público / Urna *"
+                value={portalForm.legislator_name}
+                onChange={(e) => setPortalForm({ ...portalForm, legislator_name: e.target.value })}
+                required
+              />
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+              <Input
+                label="Partido"
+                value={portalForm.party}
+                onChange={(e) => setPortalForm({ ...portalForm, party: e.target.value })}
+              />
+              <Select
+                label="Cargo / Natureza"
+                value={portalForm.parliamentary_role}
+                onChange={(e) =>
+                  setPortalForm({
+                    ...portalForm,
+                    parliamentary_role: e.target.value as any,
+                  })
+                }
+                options={[
+                  { value: "vereador", label: "Vereador(a)" },
+                  { value: "deputado_estadual", label: "Deputado(a) Estadual" },
+                  { value: "deputado_federal", label: "Deputado(a) Federal" },
+                  { value: "senador", label: "Senador(a)" },
+                ]}
+              />
+              <Input
+                label="Município *"
+                value={portalForm.municipality}
+                onChange={(e) => setPortalForm({ ...portalForm, municipality: e.target.value })}
+                required
+              />
+              <Input
+                label="UF *"
+                value={portalForm.state}
+                onChange={(e) => setPortalForm({ ...portalForm, state: e.target.value })}
+                required
+              />
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <Input
+                label="Casa Legislativa *"
+                value={portalForm.chamber_name}
+                onChange={(e) => setPortalForm({ ...portalForm, chamber_name: e.target.value })}
+                required
+              />
+              <Input
+                label="E-mail Oficial"
+                type="email"
+                value={portalForm.official_email}
+                onChange={(e) => setPortalForm({ ...portalForm, official_email: e.target.value })}
+              />
+              <Input
+                label="Telefone / WhatsApp Oficial"
+                value={portalForm.official_phone}
+                onChange={(e) => setPortalForm({ ...portalForm, official_phone: e.target.value })}
+              />
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <Input
+                label="Site Oficial"
+                value={portalForm.official_site}
+                onChange={(e) => setPortalForm({ ...portalForm, official_site: e.target.value })}
+                placeholder="https://..."
+              />
+              <Input
+                label="Endereço do Gabinete"
+                value={portalForm.office_address}
+                onChange={(e) => setPortalForm({ ...portalForm, office_address: e.target.value })}
+              />
+            </div>
+
+            <Input
+              label="Frase de Destaque (Headline)"
+              value={portalForm.bio_headline}
+              onChange={(e) => setPortalForm({ ...portalForm, bio_headline: e.target.value })}
+            />
+
+            <div>
+              <label className="block font-semibold text-ink mb-1">Biografia Oficial</label>
+              <textarea
+                rows={3}
+                value={portalForm.biography}
+                onChange={(e) => setPortalForm({ ...portalForm, biography: e.target.value })}
+                className="w-full rounded-md border border-line bg-surface px-3 py-2 text-xs text-ink"
+              />
+            </div>
+
+            <div className="flex justify-end gap-2 pt-3 border-t border-line">
+              <Button type="button" variant="outline" size="sm" onClick={() => setPortalOrg(null)}>
+                Cancelar
+              </Button>
+              <Button type="submit" variant="primary" size="sm" disabled={saving}>
+                {saving ? "Salvando..." : "Salvar e Validar Portal Público"}
+              </Button>
+            </div>
+          </form>
         )}
       </Modal>
 

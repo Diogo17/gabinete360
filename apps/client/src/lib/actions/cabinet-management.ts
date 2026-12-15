@@ -124,7 +124,9 @@ export async function upsertLegislativeItem(
     year?: number;
     title: string;
     summary: string;
+    content?: string;
     status?: string;
+    protocol_number?: string | null;
     protocol_date?: string | null;
     official_source_url?: string | null;
     authorship?: string | null;
@@ -170,6 +172,8 @@ export async function upsertLegislativeItem(
     year: extractedYear,
     title: item.title.trim(),
     summary: item.summary.trim() || item.title.trim(),
+    ...(item.content !== undefined ? { content: item.content.trim() } : {}),
+    ...(item.protocol_number !== undefined ? { protocol_number: item.protocol_number?.trim() || null } : {}),
     status: item.status || "protocol_submitted",
     protocol_date: item.protocol_date || null,
     official_source_url: safeOfficialUrl,
@@ -194,7 +198,24 @@ export async function upsertLegislativeItem(
         .single();
 
   if (error) return { success: false, error: error.message };
+  if (data?.id && item.content && item.content.trim().length > 0) {
+    const { data: latestVer } = await supabase
+      .from("document_versions")
+      .select("version_number")
+      .eq("document_id", data.id)
+      .order("version_number", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    await supabase.from("document_versions").insert({
+      document_id: data.id,
+      organization_id: organizationId,
+      version_number: Number(latestVer?.version_number || 0) + 1,
+      content: item.content.trim(),
+      created_by: user.id,
+    });
+  }
   revalidatePath("/legislativo");
+  revalidatePath("/legislativo/januaria");
   revalidatePath("/portal");
   revalidatePath("/portal/legislativo");
   return { success: true, data };
@@ -600,6 +621,7 @@ export async function createTaskAction(
     priority?: "low" | "normal" | "medium" | "high" | "urgent";
     due_at?: string | null;
     assigneeMembershipId?: string | null;
+    demandId?: string | null;
   }
 ) {
   if (!input?.title || input.title.trim().length < 3) {
@@ -627,6 +649,7 @@ export async function createTaskAction(
       status: "todo",
       priority: normalizeTaskPriority(input.priority),
       due_at: input.due_at || null,
+      demand_id: input.demandId && UUID_REGEX.test(input.demandId) ? input.demandId : null,
       created_by: auth.user.id,
     })
     .select("*")
@@ -1001,7 +1024,8 @@ export async function supportParticipationProposalAction(
 
 export async function convertParticipationToLegislativeAction(
   organizationId: string,
-  proposalId: string
+  proposalId: string,
+  targetType: DbLegislativeType = "indication"
 ) {
   if (!proposalId || !UUID_REGEX.test(proposalId)) {
     return { success: false, error: "ID de sugestão inválido." };
@@ -1028,18 +1052,29 @@ export async function convertParticipationToLegislativeAction(
   }
 
   const year = new Date().getFullYear();
-  const code = `POP-${String(randomInt(100, 9999)).padStart(4, "0")}/${year}`;
+  const prefixMap: Record<DbLegislativeType, string> = {
+    bill_project: "PL",
+    indication: "IND",
+    requirement: "REQ",
+    motion: "MOC",
+    resolution: "RES",
+    decree: "PDL",
+    amendment: "EM",
+  };
+  const prefix = prefixMap[targetType] || "POP";
+  const code = `${prefix}-${String(randomInt(100, 9999)).padStart(4, "0")}/${year}`;
 
   const { data: legItem, error: legErr } = await supabase
     .from("legislative_items")
     .insert({
       organization_id: organizationId,
       workspace_id: proposal.workspace_id,
-      type: "indication",
+      type: targetType,
       number: code,
       year,
       title: proposal.title,
       summary: proposal.description,
+      content: proposal.description,
       status: "draft",
       is_public: false,
       created_by: auth.user.id,
@@ -1314,5 +1349,507 @@ export async function updateDocumentProtocolStatusAction(
   }
 
   revalidatePath("/legislativo/protocolos");
+  return { success: true, data };
+}
+
+export async function updateCitizenAction(
+  organizationId: string,
+  citizenId: string,
+  input: {
+    name: string;
+    phone: string;
+    email?: string | null;
+    neighborhood: string;
+    preferred_channel: "whatsapp" | "email" | "phone" | "in_person";
+    tags?: string[];
+    notes?: string | null;
+    city?: string | null;
+    state?: string | null;
+  }
+) {
+  if (!citizenId || !UUID_REGEX.test(citizenId)) {
+    return { success: false, error: "ID de munícipe inválido." };
+  }
+  const validation = validateForm(citizenSchema, input);
+  if (!validation.success) {
+    const firstMsg = Object.values(validation.errors)[0] || "Dados inválidos.";
+    return { success: false, error: firstMsg };
+  }
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId);
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const d = validation.data;
+  const { data, error } = await supabase
+    .from("citizens")
+    .update({
+      name: d.name,
+      phone: d.phone,
+      email: d.email || null,
+      neighborhood: d.neighborhood,
+      city: d.city || null,
+      state: d.state || null,
+      preferred_channel: d.preferred_channel,
+      tags: d.tags && d.tags.length > 0 ? d.tags : [],
+      notes: d.notes || null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", citizenId)
+    .eq("organization_id", organizationId)
+    .select("*")
+    .maybeSingle();
+
+  if (error || !data) return { success: false, error: error?.message || "Munícipe não encontrado." };
+  revalidatePath("/cidadaos");
+  return { success: true, data };
+}
+
+export async function updateAgendaEventAction(
+  organizationId: string,
+  eventId: string,
+  event: {
+    title: string;
+    description?: string;
+    event_type: "session" | "hearing" | "meeting" | "visit" | "event" | "deadline";
+    visibility: "internal" | "public" | "confidential";
+    starts_at: string;
+    ends_at: string;
+    location: string;
+    status?: "scheduled" | "completed" | "cancelled";
+  }
+) {
+  if (!eventId || !UUID_REGEX.test(eventId)) {
+    return { success: false, error: "ID de evento inválido." };
+  }
+  if (!event.title || event.title.trim().length < 3) {
+    return { success: false, error: "Informe o título do compromisso." };
+  }
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId);
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const { data, error } = await supabase
+    .from("agenda_events")
+    .update({
+      title: event.title.trim(),
+      description: event.description?.trim() || null,
+      event_type: event.event_type,
+      visibility: event.visibility,
+      starts_at: event.starts_at,
+      ends_at: event.ends_at,
+      location: event.location.trim(),
+      ...(event.status ? { status: event.status } : {}),
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", eventId)
+    .eq("organization_id", organizationId)
+    .select("*")
+    .maybeSingle();
+
+  if (error || !data) return { success: false, error: error?.message || "Compromisso não encontrado." };
+  revalidatePath("/agenda");
+  revalidatePath("/portal");
+  return { success: true, data };
+}
+
+export async function updateTaskAction(
+  organizationId: string,
+  taskId: string,
+  input: {
+    title: string;
+    description?: string | null;
+    priority?: "low" | "normal" | "medium" | "high" | "urgent";
+    status?: string;
+    due_at?: string | null;
+    demand_id?: string | null;
+    assigned_membership_id?: string | null;
+  }
+) {
+  if (!taskId || !UUID_REGEX.test(taskId)) {
+    return { success: false, error: "ID de tarefa inválido." };
+  }
+  if (!input.title || input.title.trim().length < 3) {
+    return { success: false, error: "Título deve ter pelo menos 3 caracteres." };
+  }
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId);
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const dueIso = input.due_at ? new Date(`${input.due_at}T18:00:00`).toISOString() : null;
+  const { data, error } = await supabase
+    .from("tasks")
+    .update({
+      title: input.title.trim(),
+      description: input.description?.trim() || null,
+      priority: normalizeTaskPriority(input.priority),
+      ...(input.status && TaskStatusSchema.safeParse(input.status).success ? { status: input.status } : {}),
+      due_at: dueIso,
+      demand_id: input.demand_id && UUID_REGEX.test(input.demand_id) ? input.demand_id : null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", taskId)
+    .eq("organization_id", organizationId)
+    .select("*")
+    .maybeSingle();
+
+  if (error || !data) return { success: false, error: error?.message || "Tarefa não encontrada." };
+
+  if (input.assigned_membership_id !== undefined) {
+    await supabase.from("task_assignments").delete().eq("task_id", taskId);
+    if (input.assigned_membership_id && UUID_REGEX.test(input.assigned_membership_id)) {
+      await supabase.from("task_assignments").insert({
+        organization_id: organizationId,
+        task_id: taskId,
+        membership_id: input.assigned_membership_id,
+      });
+    }
+  }
+
+  revalidatePath("/tarefas");
+  revalidatePath("/");
+  return { success: true, data };
+}
+
+export async function updateInspectionCaseAction(
+  organizationId: string,
+  caseId: string,
+  input: {
+    title: string;
+    target_entity: string;
+    location_text?: string;
+    scope?: string;
+    priority?: "low" | "normal" | "high" | "urgent";
+    findings?: string;
+    action_taken?: string;
+    status?: string;
+  }
+) {
+  if (!caseId || !UUID_REGEX.test(caseId)) {
+    return { success: false, error: "ID de fiscalização inválido." };
+  }
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId);
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const parsedStatus = input.status ? InspectionStatusSchema.safeParse(input.status) : null;
+  const { data, error } = await supabase
+    .from("inspection_cases")
+    .update({
+      title: input.title.trim(),
+      target_entity: input.target_entity.trim(),
+      location_text: input.location_text?.trim() || null,
+      scope: input.scope?.trim() || null,
+      priority:
+        input.priority === "low" || input.priority === "normal" || input.priority === "high" || input.priority === "urgent"
+          ? input.priority
+          : "normal",
+      findings: input.findings?.trim() || null,
+      action_taken: input.action_taken?.trim() || null,
+      ...(parsedStatus?.success ? { status: parsedStatus.data } : {}),
+      updated_at: new Date().toISOString(),
+    })
+    .eq("id", caseId)
+    .eq("organization_id", organizationId)
+    .select("*")
+    .maybeSingle();
+
+  if (error || !data) return { success: false, error: error?.message || "Caso não encontrado." };
+  revalidatePath("/fiscalizacao");
+  return { success: true, data };
+}
+
+export async function deleteInspectionCaseAction(organizationId: string, caseId: string) {
+  if (!caseId || !UUID_REGEX.test(caseId)) {
+    return { success: false, error: "ID inválido." };
+  }
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId, { adminOnly: true });
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const { error } = await supabase
+    .from("inspection_cases")
+    .delete()
+    .eq("id", caseId)
+    .eq("organization_id", organizationId);
+  if (error) return { success: false, error: error.message };
+  revalidatePath("/fiscalizacao");
+  return { success: true };
+}
+
+export async function updateParticipationProposalAction(
+  organizationId: string,
+  proposalId: string,
+  input: {
+    title: string;
+    description: string;
+    category: string;
+  }
+) {
+  if (!proposalId || !UUID_REGEX.test(proposalId)) {
+    return { success: false, error: "ID inválido." };
+  }
+  const catParsed = ParticipationCategorySchema.safeParse(input.category);
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId);
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const { data, error } = await supabase
+    .from("popular_participation")
+    .update({
+      title: input.title.trim(),
+      description: input.description.trim(),
+      category: catParsed.success ? catParsed.data : "other",
+    })
+    .eq("id", proposalId)
+    .eq("organization_id", organizationId)
+    .select("*")
+    .maybeSingle();
+
+  if (error || !data) return { success: false, error: error?.message || "Sugestão não encontrada." };
+  revalidatePath("/participacao");
+  return { success: true, data };
+}
+
+export async function deleteParticipationProposalAction(organizationId: string, proposalId: string) {
+  if (!proposalId || !UUID_REGEX.test(proposalId)) {
+    return { success: false, error: "ID inválido." };
+  }
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId, { adminOnly: true });
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const { error } = await supabase
+    .from("popular_participation")
+    .delete()
+    .eq("id", proposalId)
+    .eq("organization_id", organizationId);
+  if (error) return { success: false, error: error.message };
+  revalidatePath("/participacao");
+  return { success: true };
+}
+
+export async function updateSmartRecipientAction(
+  organizationId: string,
+  recipientId: string,
+  input: z.input<typeof SmartRecipientSchema>
+) {
+  if (!recipientId || !UUID_REGEX.test(recipientId)) {
+    return { success: false, error: "ID inválido." };
+  }
+  const parsed = SmartRecipientSchema.safeParse(input);
+  if (!parsed.success) {
+    return { success: false, error: parsed.error.issues[0]?.message || "Dados inválidos." };
+  }
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId, { adminOnly: true });
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const rawUrl = parsed.data.officialSourceUrl?.trim() || "";
+  const safeSourceUrl = rawUrl ? safeHttpUrl(rawUrl) : null;
+  if (rawUrl && !safeSourceUrl) {
+    return { success: false, error: "URL oficial inválida." };
+  }
+
+  const { data, error } = await supabase
+    .from("smart_recipients")
+    .update({
+      name: parsed.data.name,
+      role_title: parsed.data.roleTitle,
+      institution: parsed.data.institution,
+      unit: parsed.data.unit || null,
+      email: parsed.data.email || null,
+      protocol_channel: parsed.data.protocolChannel,
+      accepted_signature_level: parsed.data.acceptedSignatureLevel,
+      official_source_url: safeSourceUrl,
+    })
+    .eq("id", recipientId)
+    .eq("organization_id", organizationId)
+    .select("*")
+    .maybeSingle();
+
+  if (error || !data) return { success: false, error: error?.message || "Destinatário não encontrado." };
+  revalidatePath("/legislativo/destinatarios");
+  revalidatePath("/legislativo/protocolos");
+  return { success: true, data };
+}
+
+export async function updateDocumentProtocolAction(
+  organizationId: string,
+  protocolId: string,
+  input: {
+    protocolNumber: string;
+    channel: string;
+    status: string;
+    deadlineType: "legal" | "regimental" | "administrative" | "internal" | "estimated";
+    deadlineAt?: string | null;
+    notes?: string | null;
+  }
+) {
+  if (!protocolId || !UUID_REGEX.test(protocolId)) {
+    return { success: false, error: "ID de protocolo inválido." };
+  }
+  const statusParsed = ProtocolStatusSchema.safeParse(input.status);
+  if (!statusParsed.success) return { success: false, error: "Status inválido." };
+
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId);
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const deadlineIso = input.deadlineAt ? new Date(`${input.deadlineAt}T18:00:00`).toISOString() : null;
+  const { data, error } = await supabase
+    .from("document_protocols")
+    .update({
+      protocol_number: input.protocolNumber.trim(),
+      channel: input.channel.trim(),
+      status: statusParsed.data,
+      deadline_type: input.deadlineType,
+      deadline_at: deadlineIso,
+      notes: input.notes?.trim() || null,
+    })
+    .eq("id", protocolId)
+    .eq("organization_id", organizationId)
+    .select("*")
+    .maybeSingle();
+
+  if (error || !data) return { success: false, error: error?.message || "Protocolo não encontrado." };
+  revalidatePath("/legislativo/protocolos");
+  return { success: true, data };
+}
+
+export async function deleteDocumentProtocolAction(organizationId: string, protocolId: string) {
+  if (!protocolId || !UUID_REGEX.test(protocolId)) {
+    return { success: false, error: "ID inválido." };
+  }
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId, { adminOnly: true });
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const { error } = await supabase
+    .from("document_protocols")
+    .delete()
+    .eq("id", protocolId)
+    .eq("organization_id", organizationId);
+  if (error) return { success: false, error: error.message };
+  revalidatePath("/legislativo/protocolos");
+  return { success: true };
+}
+
+export async function listTeamMembersWithEmailsAction(organizationId: string) {
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId);
+  if (!auth.ok) return { success: false, error: auth.error, data: [] };
+
+  const adminDb = getAdminSupabase();
+  if (!adminDb) return { success: true, data: [] };
+
+  const [{ data: memRows }, usersRes] = await Promise.all([
+    supabase
+      .from("memberships")
+      .select("user_id")
+      .eq("organization_id", organizationId),
+    adminDb.auth.admin.listUsers({ page: 1, perPage: 1000 }),
+  ]);
+
+  const allowedUserIds = new Set((memRows ?? []).map((m: any) => m.user_id));
+  const emailPairs = (usersRes.data?.users ?? [])
+    .filter((u) => allowedUserIds.has(u.id))
+    .map((u) => ({ user_id: u.id, email: u.email || "" }));
+
+  return { success: true, data: emailPairs };
+}
+
+export async function updateTeamMemberProfileAction(
+  organizationId: string,
+  targetUserId: string,
+  input: {
+    display_name: string;
+    institutional_role?: string;
+    phone?: string;
+    membershipId?: string;
+    role?: string;
+    status?: "active" | "suspended";
+  }
+) {
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId, { adminOnly: true });
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const adminDb = getAdminSupabase();
+  const writer = adminDb || supabase;
+
+  if (input.display_name.trim().length >= 2) {
+    await writer
+      .from("profiles")
+      .update({
+        display_name: input.display_name.trim(),
+        institutional_role: input.institutional_role?.trim() || null,
+        phone: input.phone?.trim() || null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq("user_id", targetUserId);
+  }
+
+  if (input.membershipId && UUID_REGEX.test(input.membershipId)) {
+    const patch: Record<string, unknown> = {};
+    if (input.role && ["parliamentarian", "chief_of_staff", "staff", "advisor", "intern"].includes(input.role)) {
+      patch.role = input.role;
+    }
+    if (input.status === "active" || input.status === "suspended") {
+      patch.status = input.status;
+    }
+    if (Object.keys(patch).length > 0) {
+      await writer
+        .from("memberships")
+        .update(patch)
+        .eq("id", input.membershipId)
+        .eq("organization_id", organizationId);
+    }
+  }
+
+  revalidatePath("/equipe");
+  return { success: true };
+}
+
+export async function upsertDemandCategoryAction(
+  organizationId: string,
+  input: {
+    id?: string;
+    name: string;
+    category_key: string;
+    description?: string;
+    sla_hours: number;
+    is_active: boolean;
+  }
+) {
+  if (input.name.trim().length < 2 || !/^[a-z0-9_-]{2,40}$/i.test(input.category_key.trim())) {
+    return { success: false, error: "Informe nome e chave válida (ex: saude_rural)." };
+  }
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId, { adminOnly: true });
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const payload = {
+    organization_id: organizationId,
+    name: input.name.trim(),
+    category_key: input.category_key.trim().toLowerCase(),
+    description: input.description?.trim() || null,
+    sla_hours: Math.max(1, Math.min(720, Math.round(input.sla_hours || 48))),
+    is_active: input.is_active,
+  };
+
+  const { data, error } =
+    input.id && UUID_REGEX.test(input.id)
+      ? await supabase
+          .from("demand_categories")
+          .update(payload)
+          .eq("id", input.id)
+          .eq("organization_id", organizationId)
+          .select("*")
+          .single()
+      : await supabase.from("demand_categories").insert(payload).select("*").single();
+
+  if (error) return { success: false, error: error.message };
+  revalidatePath("/configuracoes");
+  revalidatePath("/demandas");
   return { success: true, data };
 }

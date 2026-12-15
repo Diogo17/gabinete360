@@ -402,3 +402,218 @@ export async function getDemandsAction() {
     return { success: false, error: err.message, data: [] };
   }
 }
+
+export async function updateDemandAction(
+  demandId: string,
+  input: {
+    title: string;
+    description?: string;
+    citizen_name?: string;
+    citizen_phone?: string;
+    citizen_neighborhood?: string;
+    category_key?: string;
+    priority?: "low" | "normal" | "medium" | "high" | "urgent";
+  }
+): Promise<DemandActionResult> {
+  try {
+    if (!demandId || !UUID_REGEX.test(demandId)) {
+      return { success: false, error: "ID de demanda inválido." };
+    }
+    if (!input.title || input.title.trim().length < 3) {
+      return { success: false, error: "Título deve ter pelo menos 3 caracteres." };
+    }
+
+    const supabase = await createClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+    if (authError || !user) {
+      return { success: false, error: "Usuário não autenticado." };
+    }
+
+    const tenant = await resolveUserTenant(supabase, user.id);
+    if (!tenant) {
+      return { success: false, error: "Usuário sem vínculo ativo com nenhuma organização." };
+    }
+
+    let categoryId: string | undefined;
+    if (input.category_key && input.category_key.trim()) {
+      const { data: cat } = await supabase
+        .from("demand_categories")
+        .select("id")
+        .eq("organization_id", tenant.organizationId)
+        .eq("category_key", input.category_key.trim())
+        .maybeSingle();
+      if (cat?.id) categoryId = cat.id;
+    }
+
+    const updatedAt = new Date().toISOString();
+    const { data, error } = await supabase
+      .from("demands")
+      .update({
+        title: input.title.trim(),
+        description: input.description?.trim() || null,
+        priority: normalizePriority(input.priority),
+        location_text: input.citizen_neighborhood?.trim() || null,
+        requester_name: input.citizen_name?.trim() || null,
+        requester_phone: input.citizen_phone?.trim() || null,
+        ...(categoryId ? { category_id: categoryId } : {}),
+        updated_at: updatedAt,
+      })
+      .eq("id", demandId)
+      .eq("organization_id", tenant.organizationId)
+      .select("*")
+      .maybeSingle();
+
+    if (error || !data) {
+      return { success: false, error: error?.message || "Não foi possível atualizar a demanda." };
+    }
+
+    await supabase.from("demand_events").insert({
+      organization_id: tenant.organizationId,
+      demand_id: demandId,
+      event_type: "comment_added",
+      actor_user_id: user.id,
+      note: "Dados da demanda editados no painel operacional.",
+    });
+
+    revalidatePath("/demandas");
+    revalidatePath("/dashboard");
+    return { success: true, data };
+  } catch (err: any) {
+    return { success: false, error: err?.message || "Erro ao editar demanda." };
+  }
+}
+
+export async function deleteDemandAction(demandId: string): Promise<DemandActionResult> {
+  try {
+    if (!demandId || !UUID_REGEX.test(demandId)) {
+      return { success: false, error: "ID de demanda inválido." };
+    }
+    const supabase = await createClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+    if (authError || !user) {
+      return { success: false, error: "Usuário não autenticado." };
+    }
+
+    const tenant = await resolveUserTenant(supabase, user.id);
+    if (!tenant) {
+      return { success: false, error: "Organização ativa não identificada." };
+    }
+
+    const { data: membership } = await supabase
+      .from("memberships")
+      .select("role")
+      .eq("organization_id", tenant.organizationId)
+      .eq("user_id", user.id)
+      .eq("status", "active")
+      .maybeSingle();
+
+    if (!membership || !["parliamentarian", "chief_of_staff", "owner", "admin"].includes(membership.role)) {
+      return { success: false, error: "Apenas o parlamentar ou chefia pode excluir demandas." };
+    }
+
+    const { error } = await supabase
+      .from("demands")
+      .delete()
+      .eq("id", demandId)
+      .eq("organization_id", tenant.organizationId);
+
+    if (error) {
+      return { success: false, error: error.message };
+    }
+
+    revalidatePath("/demandas");
+    revalidatePath("/dashboard");
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || "Erro ao excluir demanda." };
+  }
+}
+
+export async function assignDemandAction(
+  demandId: string,
+  membershipId: string | null
+): Promise<DemandActionResult> {
+  try {
+    if (!demandId || !UUID_REGEX.test(demandId)) {
+      return { success: false, error: "ID de demanda inválido." };
+    }
+    const supabase = await createClient();
+    const {
+      data: { user },
+      error: authError,
+    } = await supabase.auth.getUser();
+    if (authError || !user) {
+      return { success: false, error: "Usuário não autenticado." };
+    }
+    const tenant = await resolveUserTenant(supabase, user.id);
+    if (!tenant) {
+      return { success: false, error: "Organização ativa não identificada." };
+    }
+
+    const nowIso = new Date().toISOString();
+    await supabase
+      .from("demand_assignments")
+      .update({ ended_at: nowIso })
+      .eq("organization_id", tenant.organizationId)
+      .eq("demand_id", demandId)
+      .is("ended_at", null);
+
+    if (membershipId && UUID_REGEX.test(membershipId)) {
+      const { error: insErr } = await supabase.from("demand_assignments").insert({
+        organization_id: tenant.organizationId,
+        demand_id: demandId,
+        membership_id: membershipId,
+        assigned_by: user.id,
+        assigned_at: nowIso,
+      });
+      if (insErr) return { success: false, error: insErr.message };
+    }
+
+    await supabase.from("demand_events").insert({
+      organization_id: tenant.organizationId,
+      demand_id: demandId,
+      event_type: "assigned",
+      actor_user_id: user.id,
+      note: membershipId ? "Demanda atribuída a integrante da equipe." : "Responsável removido.",
+    });
+
+    revalidatePath("/demandas");
+    revalidatePath("/equipe");
+    return { success: true };
+  } catch (err: any) {
+    return { success: false, error: err?.message || "Erro ao atribuir responsável." };
+  }
+}
+
+export async function listDemandEventsAction(demandId: string): Promise<DemandActionResult> {
+  try {
+    if (!demandId || !UUID_REGEX.test(demandId)) {
+      return { success: false, error: "ID inválido.", data: [] };
+    }
+    const supabase = await createClient();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+    const tenant = await resolveUserTenant(supabase, user?.id);
+    if (!tenant) return { success: false, error: "Organização inválida.", data: [] };
+
+    const { data, error } = await supabase
+      .from("demand_events")
+      .select("id, event_type, from_status, to_status, note, created_at")
+      .eq("organization_id", tenant.organizationId)
+      .eq("demand_id", demandId)
+      .order("created_at", { ascending: false })
+      .limit(20);
+
+    if (error) return { success: false, error: error.message, data: [] };
+    return { success: true, data: data ?? [] };
+  } catch (err: any) {
+    return { success: false, error: err?.message || "Erro ao listar eventos.", data: [] };
+  }
+}

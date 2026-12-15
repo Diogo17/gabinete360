@@ -1,16 +1,19 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import Link from "next/link";
 import { ClientShell } from "../../../components/client-shell";
 import { useOrganization } from "../../../lib/tenant/context";
+import { createClient } from "../../../lib/supabase/client";
 import {
   upsertLegislativeItem,
   type DbLegislativeType,
 } from "../../../lib/actions/cabinet-management";
 import { JANUARIA_DOCUMENT_STRUCTURES } from "@/lib/legislative/presets/januaria-document-templates";
+import { JANUARIA_MG_LEGAL_PRESET } from "@/lib/legislative/presets/januaria-mg";
 import { runRedFlagChecker } from "@/lib/legislative/red-flag-checker";
 import { buildConfidencePanel } from "@/lib/legislative/confidence-panel";
+import { openOfficialDocumentPrintView } from "@/lib/legislative/export";
 import {
   Card,
   CardContent,
@@ -19,16 +22,25 @@ import {
   Textarea,
   Badge,
 } from "@gabinete360/ui";
-import { Scale, Save } from "lucide-react";
+import { Scale, Save, Printer, FileText } from "lucide-react";
 
 const DOC_TYPE_TO_DB: Record<string, DbLegislativeType> = {
   projeto_de_lei: "bill_project",
   projeto_de_lei_complementar: "bill_project",
   projeto_de_resolucao: "resolution",
+  proposta_emenda_lom: "amendment",
+  decreto_legislativo: "decree",
   requerimento: "requirement",
   pedido_informacao: "requirement",
   indicacao: "indication",
+  mocao: "motion",
   oficio: "indication",
+};
+
+const QUORUM_LABELS: Record<string, string> = {
+  maioria_simples: "Maioria Simples",
+  maioria_absoluta: "Maioria Absoluta (8 de 15 votos)",
+  dois_tercos: "2/3 dos Membros (10 de 15 votos)",
 };
 
 export default function JanuariaDocumentosPage() {
@@ -36,6 +48,7 @@ export default function JanuariaDocumentosPage() {
   const [selectedType, setSelectedType] = useState(
     JANUARIA_DOCUMENT_STRUCTURES[0]!.documentType
   );
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [docNumber, setDocNumber] = useState("");
   const [docTitle, setDocTitle] = useState("");
   const [content, setContent] = useState("");
@@ -43,6 +56,24 @@ export default function JanuariaDocumentosPage() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<any[]>([]);
+
+  const loadDrafts = useCallback(async () => {
+    if (!organization?.id) return;
+    const supabase = createClient();
+    const { data } = await supabase
+      .from("legislative_items")
+      .select("id, type, number, title, summary, content, status, updated_at")
+      .eq("organization_id", organization.id)
+      .in("status", ["draft", "needs_review", "generated"])
+      .order("updated_at", { ascending: false })
+      .limit(8);
+    setDrafts(data ?? []);
+  }, [organization?.id]);
+
+  useEffect(() => {
+    void loadDrafts();
+  }, [loadDrafts]);
 
   const current =
     JANUARIA_DOCUMENT_STRUCTURES.find((d) => d.documentType === selectedType) ??
@@ -57,10 +88,17 @@ export default function JanuariaDocumentosPage() {
     recipientJurisdiction: "municipal",
   });
 
+  const checksCompleted = [
+    docNumber.trim().length >= 3,
+    docTitle.trim().length >= 8,
+    content.trim().length >= 40,
+    hasJustification,
+  ].filter(Boolean).length;
+
   const confidence = buildConfidencePanel({
-    providedFieldsCount: content.trim().length > 20 ? current.requiredFields.length : 1,
-    requiredFieldsCount: current.requiredFields.length,
-    verifiedSourcesCount: 1,
+    providedFieldsCount: checksCompleted,
+    requiredFieldsCount: 4,
+    verifiedSourcesCount: 2,
     unverifiedReferencesCount: 0,
     redFlagsCount: redFlags.length,
   });
@@ -90,10 +128,12 @@ export default function JanuariaDocumentosPage() {
         organization.name;
 
       const res = await upsertLegislativeItem(organization.id, {
+        id: editingItemId || undefined,
         type: DOC_TYPE_TO_DB[current.documentType] ?? "indication",
         number: docNumber.trim(),
         title: docTitle.trim(),
-        summary: content.trim(),
+        summary: docTitle.trim(),
+        content: content.trim(),
         status: "draft",
         authorship,
         is_public: false,
@@ -104,13 +144,39 @@ export default function JanuariaDocumentosPage() {
         return;
       }
 
+      setEditingItemId(res.data.id);
       setSaveSuccess(
-        `Minuta ${res.data.number} salva como rascunho em Produção Legislativa.`
+        `Minuta ${res.data.number} salva na coluna oficial \`content\` com histórico versionado.`
       );
+      await loadDrafts();
     } finally {
       setSaving(false);
     }
   }
+
+  const handleLoadSkeleton = () => {
+    const titleHeader = docTitle.trim() || "[INSIRA A EMENTA / OBJETO]";
+    const numHeader = docNumber.trim() || "___/2026";
+    const skeleton = `${current.draftSections.join("\n\n")}\n\n— Referência: ${current.label} nº ${numHeader}\n— Ementa: ${titleHeader}`;
+    setContent(skeleton);
+  };
+
+  const handlePrintOfficial = () => {
+    openOfficialDocumentPrintView({
+      title: docTitle.trim() || current.label,
+      number: docNumber.trim() || "S/N",
+      kindLabel: current.label,
+      content: content.trim() || docTitle.trim() || "",
+      legislatorName:
+        parliamentaryProfile?.legislator_name ||
+        profile?.display_name ||
+        organization?.name ||
+        "Vereador(a)",
+      institutionName:
+        parliamentaryProfile?.chamber_name || JANUARIA_MG_LEGAL_PRESET.institutionName,
+      logoUrl: parliamentaryProfile?.logo_url || organization?.avatar_url,
+    });
+  };
 
   return (
     <ClientShell
@@ -152,9 +218,15 @@ export default function JanuariaDocumentosPage() {
                     <strong>Base Legal:</strong> {current.legalBasis}
                   </div>
                   <div>
-                    <strong>Quórum:</strong> {current.quorum} · <strong>Turnos:</strong> {current.turns} ·{" "}
+                    <strong>Quórum:</strong> {QUORUM_LABELS[current.quorum] || current.quorum} · <strong>Turnos:</strong> {current.turns} ·{" "}
                     <strong>Prazo Comissão:</strong> {current.commissionDeadlineDays} dias
                   </div>
+                  {parliamentaryProfile?.municipality &&
+                    parliamentaryProfile.municipality.toLowerCase() !== "januária" && (
+                      <div className="text-[11px] text-amber-700 dark:text-amber-400">
+                        Preset normativo ativo: Câmara Municipal de Januária-MG (adapte numeração/normas se estiver atuando em {parliamentaryProfile.municipality}).
+                      </div>
+                    )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -177,7 +249,12 @@ export default function JanuariaDocumentosPage() {
                 </div>
 
                 <div>
-                  <label className="block font-semibold mb-1">Minuta / Texto Estruturado *</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="font-semibold">Minuta / Texto Estruturado *</label>
+                    <Button type="button" variant="ghost" size="sm" onClick={handleLoadSkeleton} className="h-7 text-[11px]">
+                      <FileText className="h-3 w-3 mr-1" /> Preencher Estrutura Modelo
+                    </Button>
+                  </div>
                   <Textarea
                     rows={10}
                     value={content}
@@ -210,10 +287,30 @@ export default function JanuariaDocumentosPage() {
                   </div>
                 )}
 
-                <div className="flex justify-end pt-2 border-t border-line">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-line">
+                  <div className="flex items-center gap-2">
+                    <Button type="button" variant="outline" size="sm" onClick={handlePrintOfficial} disabled={!content.trim()}>
+                      <Printer className="h-3.5 w-3.5 mr-1" /> Imprimir / PDF Oficial
+                    </Button>
+                    {editingItemId && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setEditingItemId(null);
+                          setDocNumber("");
+                          setDocTitle("");
+                          setContent("");
+                        }}
+                      >
+                        Nova Minuta
+                      </Button>
+                    )}
+                  </div>
                   <Button type="submit" variant="primary" size="sm" disabled={saving}>
                     <Save className="h-3.5 w-3.5 mr-1" />
-                    {saving ? "Salvando Rascunho..." : "Salvar Rascunho no Legislativo"}
+                    {saving ? "Salvando Rascunho..." : editingItemId ? "Atualizar Rascunho" : "Salvar Rascunho no Legislativo"}
                   </Button>
                 </div>
               </CardContent>
@@ -264,7 +361,7 @@ export default function JanuariaDocumentosPage() {
                 ) : (
                   <ul className="mt-2 space-y-2 text-xs">
                     {redFlags.map((flag) => (
-                      <li key={flag.code} className="rounded bg-amber-50 p-2 text-amber-900 border border-amber-200">
+                      <li key={flag.code} className="rounded bg-amber-50 dark:bg-amber-950/30 p-2 text-amber-900 dark:text-amber-200 border border-amber-200 dark:border-amber-800">
                         <strong>{flag.title}:</strong> {flag.suggestion}
                       </li>
                     ))}
@@ -272,6 +369,36 @@ export default function JanuariaDocumentosPage() {
                 )}
               </CardContent>
             </Card>
+
+            {drafts.length > 0 && (
+              <Card>
+                <CardContent className="p-4">
+                  <h2 className="text-xs font-semibold uppercase tracking-wider text-muted mb-2">
+                    Rascunhos Recentes do Gabinete
+                  </h2>
+                  <div className="space-y-2">
+                    {drafts.map((d) => (
+                      <button
+                        key={d.id}
+                        type="button"
+                        onClick={() => {
+                          setEditingItemId(d.id);
+                          setDocNumber(d.number || "");
+                          setDocTitle(d.title || "");
+                          setContent(d.content || d.summary || "");
+                          setSaveError(null);
+                          setSaveSuccess(null);
+                        }}
+                        className="w-full text-left rounded border border-line bg-paper/40 p-2 hover:bg-mint/20 transition-colors cursor-pointer"
+                      >
+                        <div className="font-mono text-[11px] font-bold text-ink">{d.number}</div>
+                        <div className="text-xs text-muted truncate">{d.title}</div>
+                      </button>
+                    ))}
+                  </div>
+                </CardContent>
+              </Card>
+            )}
           </aside>
         </div>
       </div>

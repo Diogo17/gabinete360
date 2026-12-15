@@ -6,6 +6,8 @@ import Image from "next/image";
 import { ClientShell } from "../../components/client-shell";
 import { useOrganization } from "../../lib/tenant/context";
 import { saveParliamentaryPortalProfile } from "../../lib/actions/profile";
+import { upsertDemandCategoryAction } from "../../lib/actions/cabinet-management";
+import { createClient } from "../../lib/supabase/client";
 import { uploadCabinetAsset } from "../../lib/supabase/storage";
 import {
   Card,
@@ -92,6 +94,108 @@ export default function ConfiguracoesPerfilPage() {
   const [saving, setSaving] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
+  // Categorias & SLA, Plano/Módulos e Logs recentes
+  const [categories, setCategories] = useState<
+    Array<{ id: string; name: string; category_key: string; description: string | null; sla_hours: number; is_active: boolean }>
+  >([]);
+  const [catName, setCatName] = useState("");
+  const [catKey, setCatKey] = useState("");
+  const [catSla, setCatSla] = useState(48);
+  const [catSaving, setCatSaving] = useState(false);
+  const [catFeedback, setCatFeedback] = useState<string | null>(null);
+  const [enabledModules, setEnabledModules] = useState<string[]>([]);
+  const [recentEvents, setRecentEvents] = useState<
+    Array<{ id: string; event_type: string; note: string | null; created_at: string }>
+  >([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!organization?.id) return;
+    const orgId = organization.id;
+    const supabase = createClient();
+    Promise.all([
+      supabase
+        .from("demand_categories")
+        .select("id, name, category_key, description, sla_hours, is_active")
+        .eq("organization_id", orgId)
+        .order("name", { ascending: true }),
+      supabase
+        .from("demand_events")
+        .select("id, event_type, note, created_at")
+        .eq("organization_id", orgId)
+        .order("created_at", { ascending: false })
+        .limit(12),
+      fetch(`/api/tenant/entitlements?organizationId=${encodeURIComponent(orgId)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null),
+    ]).then(([catRes, evRes, entData]) => {
+      if (cancelled) return;
+      if (!catRes.error && catRes.data) {
+        setCategories(catRes.data as any[]);
+      }
+      if (!evRes.error && evRes.data) {
+        setRecentEvents(evRes.data as any[]);
+      }
+      if (Array.isArray(entData?.enabledModules)) {
+        setEnabledModules(entData.enabledModules);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [organization?.id]);
+
+  const handleSaveCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!organization?.id || !isLeader) return;
+    setCatSaving(true);
+    setCatFeedback(null);
+    try {
+      const res = await upsertDemandCategoryAction(organization.id, {
+        name: catName,
+        category_key: catKey || catName.toLowerCase().replace(/[^a-z0-9]+/g, "_"),
+        sla_hours: Number(catSla) || 48,
+        is_active: true,
+      });
+      if (!res.success || !res.data) {
+        setCatFeedback(res.error || "Não foi possível salvar a categoria.");
+        return;
+      }
+      setCategories((prev) => {
+        const exists = prev.some((c) => c.id === res.data.id);
+        return exists ? prev.map((c) => (c.id === res.data.id ? res.data : c)) : [...prev, res.data];
+      });
+      setCatName("");
+      setCatKey("");
+      setCatSla(48);
+      setCatFeedback("Categoria de atendimento e prazo SLA atualizados.");
+    } finally {
+      setCatSaving(false);
+    }
+  };
+
+  const handleToggleCategoryActive = async (cat: {
+    id: string;
+    name: string;
+    category_key: string;
+    description: string | null;
+    sla_hours: number;
+    is_active: boolean;
+  }) => {
+    if (!organization?.id || !isLeader) return;
+    const res = await upsertDemandCategoryAction(organization.id, {
+      id: cat.id,
+      name: cat.name,
+      category_key: cat.category_key,
+      description: cat.description || undefined,
+      sla_hours: cat.sla_hours,
+      is_active: !cat.is_active,
+    });
+    if (res.success && res.data) {
+      setCategories((prev) => prev.map((c) => (c.id === cat.id ? res.data : c)));
+    }
+  };
 
   useEffect(() => {
     if (!organization) return;
@@ -321,6 +425,7 @@ export default function ConfiguracoesPerfilPage() {
             </CardContent>
           </Card>
         ) : (
+          <>
           <form onSubmit={handleSubmit} className="space-y-6">
             {/* 1. Foto e Identidade Parlamentar */}
             <Card>
@@ -646,6 +751,129 @@ export default function ConfiguracoesPerfilPage() {
               </Button>
             </div>
           </form>
+
+          {/* 5. Categorias de Atendimento & SLA + Plano Ativo + Segurança */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <Card>
+              <CardHeader className="border-b border-line pb-3">
+                <CardTitle className="text-sm font-bold">
+                  5. Categorias de Demandas e Prazos SLA ({categories.length})
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="p-4 space-y-4 text-xs">
+                {isLeader && (
+                  <form onSubmit={handleSaveCategory} className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                    <Input
+                      value={catName}
+                      onChange={(e) => setCatName(e.target.value)}
+                      placeholder="Nome (ex: Estradas Rurais)"
+                      required
+                    />
+                    <Input
+                      value={catKey}
+                      onChange={(e) => setCatKey(e.target.value.toLowerCase())}
+                      placeholder="Chave (ex: estradas)"
+                    />
+                    <div className="flex gap-1.5">
+                      <Input
+                        type="number"
+                        min={1}
+                        max={720}
+                        value={catSla}
+                        onChange={(e) => setCatSla(Number(e.target.value))}
+                        placeholder="SLA (h)"
+                        className="w-20"
+                      />
+                      <Button type="submit" variant="secondary" size="sm" disabled={catSaving}>
+                        {catSaving ? "..." : "Adicionar"}
+                      </Button>
+                    </div>
+                  </form>
+                )}
+                {catFeedback && (
+                  <div className="p-2 rounded border border-green/20 bg-mint/20 text-green">{catFeedback}</div>
+                )}
+                <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                  {categories.map((cat) => (
+                    <div key={cat.id} className="p-2 rounded border border-line bg-paper flex items-center justify-between gap-2">
+                      <div>
+                        <span className="font-semibold text-ink">{cat.name}</span>
+                        <span className="ml-1.5 font-mono text-[10px] text-muted">({cat.category_key})</span>
+                        <span className="ml-2 text-[10px] text-green font-semibold">{cat.sla_hours}h SLA</span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={!isLeader}
+                        onClick={() => handleToggleCategoryActive(cat)}
+                        className={`px-2 py-0.5 rounded text-[10px] font-semibold border cursor-pointer ${
+                          cat.is_active ? "bg-mint/40 border-green/30 text-green" : "bg-white border-line text-muted"
+                        }`}
+                      >
+                        {cat.is_active ? "Ativa" : "Inativa"}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </CardContent>
+            </Card>
+
+            <div className="space-y-6">
+              <Card>
+                <CardHeader className="border-b border-line pb-3">
+                  <CardTitle className="text-sm font-bold">
+                    6. Plano Ativo, Módulos &amp; Segurança da Conta
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="p-4 space-y-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded bg-paper border border-line">
+                    <div>
+                      <div className="font-semibold text-ink">Gabinete: {organization.name}</div>
+                      <div className="text-[11px] text-muted">
+                        Módulos habilitados no Control Plane: {enabledModules.length > 0 ? enabledModules.length : "padrão ativo"}
+                      </div>
+                    </div>
+                    <Link href="/recuperar-senha">
+                      <Button type="button" variant="outline" size="sm">
+                        Redefinir Senha de Acesso
+                      </Button>
+                    </Link>
+                  </div>
+                  {enabledModules.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {enabledModules.map((mod) => (
+                        <Badge key={mod} variant="green">
+                          {mod}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader className="border-b border-line pb-3">
+                  <CardTitle className="text-sm font-bold">
+                    7. Atividade Recente do Gabinete ({recentEvents.length})
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="p-4 space-y-1.5 text-xs max-h-48 overflow-y-auto">
+                  {recentEvents.length === 0 ? (
+                    <p className="text-muted">Nenhuma movimentação registrada recentemente.</p>
+                  ) : (
+                    recentEvents.map((ev) => (
+                      <div key={ev.id} className="p-2 rounded bg-paper border border-line flex items-center justify-between gap-2">
+                        <span className="truncate text-ink">{ev.note || ev.event_type}</span>
+                        <span className="text-[10px] text-muted shrink-0">
+                          {new Date(ev.created_at).toLocaleString("pt-BR")}
+                        </span>
+                      </div>
+                    ))
+                  )}
+                </CardContent>
+              </Card>
+            </div>
+          </div>
+          </>
         )}
       </div>
     </ClientShell>

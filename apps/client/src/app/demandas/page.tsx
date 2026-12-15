@@ -39,13 +39,81 @@ import {
   FolderOpen,
   RefreshCw,
   FileText,
+  LayoutGrid,
+  List,
+  Download,
+  History,
 } from "lucide-react";
 import { type DemoDemand } from "../../lib/types/domain";
 import { demandSchema, validateForm } from "../../lib/validation/schemas";
-import { createDemandAction, getDemandsAction, updateDemandStatusAction } from "../../lib/actions/demands";
+import {
+  createDemandAction,
+  getDemandsAction,
+  updateDemandStatusAction,
+  updateDemandAction,
+  deleteDemandAction,
+  assignDemandAction,
+  listDemandEventsAction,
+} from "../../lib/actions/demands";
+import { useOrganization } from "../../lib/tenant/context";
+import { createClient } from "../../lib/supabase/client";
+
+const DEMAND_CATEGORY_OPTIONS = [
+  { value: "iluminacao", label: "Iluminação Pública" },
+  { value: "saude", label: "Saúde / UBS" },
+  { value: "educacao", label: "Educação / Escolas" },
+  { value: "zeladoria", label: "Zeladoria / Pavimentação" },
+  { value: "saneamento", label: "Saneamento Básico" },
+  { value: "transporte", label: "Transporte / Trânsito" },
+  { value: "seguranca", label: "Segurança Comunitária" },
+  { value: "infraestrutura", label: "Infraestrutura e Obras" },
+  { value: "assistencia", label: "Assistência Social" },
+  { value: "rural", label: "Desenvolvimento Rural" },
+  { value: "outros", label: "Outros Assuntos" },
+];
+
+const KANBAN_COLUMNS: Array<{
+  key: "received" | "in_progress" | "waiting" | "resolved";
+  title: string;
+  statuses: string[];
+  accent: string;
+}> = [
+  { key: "received", title: "Recebidas / Triagem", statuses: ["received", "triage"], accent: "border-green/30" },
+  { key: "in_progress", title: "Em Andamento", statuses: ["in_progress"], accent: "border-amber-300" },
+  { key: "waiting", title: "Aguardando Órgão", statuses: ["waiting"], accent: "border-blue-300" },
+  { key: "resolved", title: "Concluídas", statuses: ["resolved", "closed"], accent: "border-emerald-300" },
+];
+
+function csvSafeCell(val: unknown): string {
+  const raw = String(val ?? "");
+  const escaped = /^[=+\-@]/.test(raw) && !raw.startsWith("#AT-") ? `'${raw}` : raw;
+  return `"${escaped.replace(/"/g, '""')}"`;
+}
 
 export default function DemandasPage() {
+  const { organization, role } = useOrganization();
+  const isLeader =
+    role === "parliamentarian" || role === "chief_of_staff" || role === "owner" || role === "admin";
+  const [viewMode, setViewMode] = useState<"list" | "kanban">("list");
+  const [editingDemand, setEditingDemand] = useState<DemoDemand | null>(null);
+  const [editTitle, setEditTitle] = useState("");
+  const [editDescription, setEditDescription] = useState("");
+  const [editNeighborhood, setEditNeighborhood] = useState("");
+  const [editCitizen, setEditCitizen] = useState("");
+  const [editCitizenPhone, setEditCitizenPhone] = useState("");
+  const [editCategory, setEditCategory] = useState("outros");
+  const [editPriority, setEditPriority] = useState("medium");
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editSaving, setEditSaving] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<DemoDemand | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [demands, setDemands] = useState<DemoDemand[]>([]);
+  const [teamMembers, setTeamMembers] = useState<Array<{ membershipId: string; label: string }>>([]);
+  const [demandEvents, setDemandEvents] = useState<
+    Array<{ id: string; event_type: string; from_status: string | null; to_status: string | null; note: string | null; created_at: string }>
+  >([]);
+  const [loadingEvents, setLoadingEvents] = useState(false);
+  const [assigning, setAssigning] = useState(false);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
@@ -56,39 +124,72 @@ export default function DemandasPage() {
     setUiState("loading");
     setActionError(null);
     try {
-      const res = await getDemandsAction();
+      const supabase = createClient();
+      const [res, membersRes] = await Promise.all([
+        getDemandsAction(),
+        organization?.id
+          ? supabase
+              .from("memberships")
+              .select("id, user_id")
+              .eq("organization_id", organization.id)
+              .eq("status", "active")
+          : Promise.resolve({ data: [] as any[] }),
+      ]);
+
+      const membershipRows = membersRes.data || [];
+      let memberLookup: Record<string, string> = {};
+      if (membershipRows.length > 0) {
+        const userIds = membershipRows.map((m: any) => m.user_id);
+        const { data: profiles } = await supabase
+          .from("profiles")
+          .select("user_id, display_name, institutional_role")
+          .in("user_id", userIds);
+        const profileMap = new Map((profiles || []).map((p: any) => [p.user_id, p]));
+        const memberOptions = membershipRows.map((m: any) => {
+          const prof = profileMap.get(m.user_id);
+          const label = prof?.display_name || `Membro ${String(m.id).slice(0, 6)}`;
+          memberLookup[m.id] = label;
+          return { membershipId: m.id, label };
+        });
+        setTeamMembers(memberOptions);
+      }
+
       if (!res.success) {
         setUiState("error");
         return;
       }
-      const mapped: DemoDemand[] = (res.data || []).map((d: any) => ({
-        id: d.id,
-        organization_id: d.organization_id,
-        workspace_id: d.workspace_id,
-        protocol: d.protocol || `DEM-${d.id.slice(0, 8).toUpperCase()}`,
-        citizen_name: d.requester_name || d.citizen_name || "Munícipe",
-        preferred_channel: d.source_channel === "portal" ? "in_person" : "whatsapp",
-        title: d.title,
-        description: d.description || "",
-        category: (d.demand_categories?.category_key || d.category_key || "outros") as any,
-        priority: (d.priority || "medium") as any,
-        status: d.status as any,
-        classification: (d.classification || "internal") as any,
-        neighborhood: d.location_text || "Não informado",
-        location_text: d.location_text || "Não informado",
-        assigned_to: d.demand_assignments?.[0]?.membership_id || "",
-        assigned_name: d.demand_assignments?.some((a: any) => !a.ended_at) ? "Atribuída" : "Equipe",
-        due_at: d.due_at || new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString(),
-        events: [],
-        created_at: d.created_at,
-        updated_at: d.updated_at || d.created_at,
-      }));
+      const mapped: DemoDemand[] = (res.data || []).map((d: any) => {
+        const activeAssign = (d.demand_assignments || []).find((a: any) => !a.ended_at);
+        const assignedMembershipId = activeAssign?.membership_id || "";
+        return {
+          id: d.id,
+          organization_id: d.organization_id,
+          workspace_id: d.workspace_id,
+          protocol: d.protocol || `DEM-${d.id.slice(0, 8).toUpperCase()}`,
+          citizen_name: d.requester_name || d.citizen_name || "Munícipe",
+          preferred_channel: d.source_channel === "portal" ? "in_person" : "whatsapp",
+          title: d.title,
+          description: d.description || "",
+          category: (d.demand_categories?.category_key || d.category_key || "outros") as any,
+          priority: (d.priority || "medium") as any,
+          status: d.status as any,
+          classification: (d.classification || "internal") as any,
+          neighborhood: d.location_text || "Não informado",
+          location_text: d.location_text || "Não informado",
+          assigned_to: assignedMembershipId,
+          assigned_name: assignedMembershipId ? memberLookup[assignedMembershipId] || "Atribuída" : "Equipe",
+          due_at: d.due_at || new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString(),
+          events: [],
+          created_at: d.created_at,
+          updated_at: d.updated_at || d.created_at,
+        };
+      });
       setDemands(mapped);
       setUiState(mapped.length === 0 ? "empty" : "normal");
     } catch {
       setUiState("error");
     }
-  }, []);
+  }, [organization?.id]);
 
   useEffect(() => {
     loadDemands();
@@ -96,9 +197,31 @@ export default function DemandasPage() {
   const [selectedDemand, setSelectedDemand] = useState<DemoDemand | null>(null);
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
 
+  useEffect(() => {
+    let cancelled = false;
+    if (!selectedDemand?.id) {
+      setDemandEvents([]);
+      return;
+    }
+    setLoadingEvents(true);
+    listDemandEventsAction(selectedDemand.id)
+      .then((res) => {
+        if (!cancelled && res.success) {
+          setDemandEvents(res.data || []);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingEvents(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedDemand?.id]);
+
   // Form State
   const [title, setTitle] = useState("");
   const [citizenName, setCitizenName] = useState("");
+  const [citizenPhone, setCitizenPhone] = useState("");
   const [neighborhood, setNeighborhood] = useState("");
   const [category, setCategory] = useState("iluminacao");
   const [priority, setPriority] = useState("normal");
@@ -149,6 +272,7 @@ export default function DemandasPage() {
         title,
         description,
         citizen_name: citizenName,
+        citizen_phone: citizenPhone || undefined,
         citizen_neighborhood: neighborhood,
         category_key: category,
         priority: priority === "normal" ? "medium" : (priority as any),
@@ -194,6 +318,7 @@ export default function DemandasPage() {
       setIsNewModalOpen(false);
       setTitle("");
       setCitizenName("");
+      setCitizenPhone("");
       setDescription("");
       setFormErrors({});
     } catch (err) {
@@ -222,6 +347,118 @@ export default function DemandasPage() {
       setDemands(previous);
       setSelectedDemand(previousSelected);
       setActionError(res.error || "Não foi possível atualizar o status da demanda.");
+    } else if (selectedDemand?.id === id) {
+      const ev = await listDemandEventsAction(id);
+      if (ev.success) setDemandEvents(ev.data || []);
+    }
+  };
+
+  const handleAssignDemand = async (demandId: string, membershipId: string) => {
+    setAssigning(true);
+    setActionError(null);
+    try {
+      const targetId = membershipId || null;
+      const res = await assignDemandAction(demandId, targetId);
+      if (!res.success) {
+        setActionError(res.error || "Não foi possível atribuir o responsável.");
+        return;
+      }
+      const memberLabel = teamMembers.find((m) => m.membershipId === membershipId)?.label || "Equipe";
+      setDemands((prev) =>
+        prev.map((d) =>
+          d.id === demandId ? { ...d, assigned_to: membershipId, assigned_name: memberLabel } : d
+        )
+      );
+      setSelectedDemand((prev) =>
+        prev && prev.id === demandId
+          ? { ...prev, assigned_to: membershipId, assigned_name: memberLabel }
+          : prev
+      );
+      const ev = await listDemandEventsAction(demandId);
+      if (ev.success) setDemandEvents(ev.data || []);
+    } finally {
+      setAssigning(false);
+    }
+  };
+
+  const handleExportCsv = () => {
+    const header = ["Protocolo", "Assunto", "Munícipe", "Bairro", "Categoria", "Prioridade", "Status", "Responsável", "Criada em"];
+    const rows = filteredDemands.map((d) => [
+      csvSafeCell(d.protocol),
+      csvSafeCell(d.title),
+      csvSafeCell(d.citizen_name),
+      csvSafeCell(d.neighborhood),
+      csvSafeCell(d.category),
+      csvSafeCell(d.priority),
+      csvSafeCell(d.status),
+      csvSafeCell(d.assigned_name || "Equipe"),
+      csvSafeCell(d.created_at ? new Date(d.created_at).toLocaleDateString("pt-BR") : ""),
+    ]);
+    const csv = `\uFEFF${[header.join(";"), ...rows.map((r) => r.join(";"))].join("\n")}`;
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `demandas-gabinete360-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const openEditDemand = (d: DemoDemand) => {
+    setEditError(null);
+    setEditingDemand(d);
+    setEditTitle(d.title);
+    setEditDescription(d.description || "");
+    setEditNeighborhood(d.neighborhood === "Não informado" ? "" : d.neighborhood);
+    setEditCitizen(d.citizen_name === "Munícipe" ? "" : d.citizen_name);
+    setEditCitizenPhone("");
+    setEditCategory(String(d.category || "outros"));
+    setEditPriority(String(d.priority || "medium"));
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingDemand) return;
+    setEditSaving(true);
+    setEditError(null);
+    try {
+      const res = await updateDemandAction(editingDemand.id, {
+        title: editTitle,
+        description: editDescription,
+        citizen_name: editCitizen,
+        citizen_phone: editCitizenPhone || undefined,
+        citizen_neighborhood: editNeighborhood,
+        category_key: editCategory,
+        priority: editPriority as any,
+      });
+      if (!res.success) {
+        setEditError(res.error || "Não foi possível salvar as alterações.");
+        return;
+      }
+      setEditingDemand(null);
+      setSelectedDemand(null);
+      await loadDemands();
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setActionError(null);
+    try {
+      const res = await deleteDemandAction(deleteTarget.id);
+      if (!res.success) {
+        setActionError(res.error || "Não foi possível excluir a demanda.");
+        setDeleteTarget(null);
+        return;
+      }
+      setDeleteTarget(null);
+      setSelectedDemand(null);
+      await loadDemands();
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -263,9 +500,14 @@ export default function DemandasPage() {
         { label: "Atendimentos e Demandas", current: true },
       ]}
       topbarActions={
-        <Button variant="primary" size="sm" onClick={() => setIsNewModalOpen(true)}>
-          <Plus className="h-4 w-4 mr-1" /> Novo Atendimento
-        </Button>
+        <div className="flex items-center gap-2">
+          <Button variant="secondary" size="sm" onClick={handleExportCsv} disabled={filteredDemands.length === 0}>
+            <Download className="h-3.5 w-3.5 mr-1" /> Exportar CSV
+          </Button>
+          <Button variant="primary" size="sm" onClick={() => setIsNewModalOpen(true)}>
+            <Plus className="h-4 w-4 mr-1" /> Novo Atendimento
+          </Button>
+        </div>
       }
     >
       <div className="space-y-6">
@@ -311,18 +553,28 @@ export default function DemandasPage() {
                   value={categoryFilter}
                   onChange={(e) => setCategoryFilter(e.target.value)}
                   className="min-w-[200px]"
-                  options={[
-                    { value: "all", label: "Todas as Categorias" },
-                    { value: "iluminacao", label: "Iluminação Pública" },
-                    { value: "saude", label: "Saúde / UBS" },
-                    { value: "educacao", label: "Educação / Escolas" },
-                    { value: "zeladoria", label: "Zeladoria / Pavimentação" },
-                    { value: "saneamento", label: "Saneamento Básico" },
-                    { value: "transporte", label: "Transporte / Trânsito" },
-                    { value: "seguranca", label: "Segurança" },
-                    { value: "outros", label: "Outros Assuntos" },
-                  ]}
+                  options={[{ value: "all", label: "Todas as Categorias" }, ...DEMAND_CATEGORY_OPTIONS]}
                 />
+                <div className="inline-flex rounded-lg border border-line bg-paper p-0.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setViewMode("list")}
+                    className={`px-2.5 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1 cursor-pointer ${
+                      viewMode === "list" ? "bg-white text-ink shadow-sm" : "text-muted hover:text-ink"
+                    }`}
+                  >
+                    <List className="h-3.5 w-3.5" /> Lista
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setViewMode("kanban")}
+                    className={`px-2.5 py-1.5 rounded-md text-xs font-medium inline-flex items-center gap-1 cursor-pointer ${
+                      viewMode === "kanban" ? "bg-white text-ink shadow-sm" : "text-muted hover:text-ink"
+                    }`}
+                  >
+                    <LayoutGrid className="h-3.5 w-3.5" /> Kanban
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -382,10 +634,50 @@ export default function DemandasPage() {
           />
         )}
 
-        {/* Tabela Principal */}
+        {/* Tabela Principal ou Quadro Kanban */}
         {uiState === "normal" && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div className={selectedDemand ? "lg:col-span-2" : "lg:col-span-3"}>
+              {viewMode === "kanban" ? (
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+                  {KANBAN_COLUMNS.map((col) => {
+                    const colDemands = filteredDemands.filter((d) => col.statuses.includes(d.status));
+                    return (
+                      <div key={col.key} className={`bg-paper/70 border ${col.accent} rounded-xl p-3 space-y-3`}>
+                        <div className="flex items-center justify-between border-b border-line pb-2">
+                          <span className="text-xs font-semibold text-ink">{col.title}</span>
+                          <Badge variant="neutral">{colDemands.length}</Badge>
+                        </div>
+                        <div className="space-y-2.5 max-h-[520px] overflow-y-auto pr-0.5">
+                          {colDemands.length === 0 ? (
+                            <p className="text-[11px] text-muted text-center py-6">Sem atendimentos</p>
+                          ) : (
+                            colDemands.map((demand) => (
+                              <div
+                                key={demand.id}
+                                onClick={() => setSelectedDemand(demand)}
+                                className={`p-3 rounded-lg bg-white border cursor-pointer transition-all hover:shadow-sm ${
+                                  selectedDemand?.id === demand.id ? "border-green ring-1 ring-green" : "border-line"
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-1 mb-1">
+                                  <span className="text-[10px] font-mono font-bold text-green">{demand.protocol}</span>
+                                  {getPriorityBadge(demand.priority)}
+                                </div>
+                                <div className="text-xs font-semibold text-ink line-clamp-2">{demand.title}</div>
+                                <div className="mt-2 flex items-center justify-between text-[11px] text-muted">
+                                  <span className="truncate">{demand.citizen_name}</span>
+                                  <span className="truncate max-w-[90px]">{demand.assigned_name || "Equipe"}</span>
+                                </div>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
               <Card>
                 <CardHeader className="py-3 px-4 border-b border-line flex flex-row items-center justify-between">
                   <CardTitle className="text-sm font-semibold">
@@ -427,8 +719,8 @@ export default function DemandasPage() {
                           <Td>{getPriorityBadge(demand.priority)}</Td>
                           <Td>
                             <div className="flex items-center gap-1.5 text-xs">
-                              <Avatar name={demand.assigned_name || "Ana Souza"} size="xs" />
-                              <span>{demand.assigned_name || "Ana Souza"}</span>
+                              <Avatar name={demand.assigned_name || "Equipe"} size="xs" />
+                              <span>{demand.assigned_name || "Equipe"}</span>
                             </div>
                           </Td>
                           <Td>{getStatusBadge(demand.status)}</Td>
@@ -493,6 +785,7 @@ export default function DemandasPage() {
                   )}
                 </div>
               </Card>
+              )}
             </div>
 
             {/* Painel Lateral de Detalhes da Demanda Selecionada */}
@@ -533,14 +826,48 @@ export default function DemandasPage() {
                         <span className="text-muted block text-[10px]">Localidade:</span>
                         <strong className="text-ink">{selectedDemand.neighborhood}</strong>
                       </div>
-                      <div className="p-2 bg-paper rounded border border-line">
-                        <span className="text-muted block text-[10px]">Responsável:</span>
-                        <strong className="text-ink">{selectedDemand.assigned_name || "Equipe"}</strong>
+                      <div className="p-2 bg-paper rounded border border-line col-span-2">
+                        <span className="text-muted block text-[10px] mb-1">Responsável pela Execução:</span>
+                        <Select
+                          aria-label="Responsável pela demanda"
+                          value={selectedDemand.assigned_to || ""}
+                          disabled={assigning}
+                          onChange={(e) => handleAssignDemand(selectedDemand.id, e.target.value)}
+                          options={[
+                            { value: "", label: "Sem atribuição (Equipe geral)" },
+                            ...teamMembers.map((m) => ({ value: m.membershipId, label: m.label })),
+                          ]}
+                        />
                       </div>
-                      <div className="p-2 bg-paper rounded border border-line">
+                      <div className="p-2 bg-paper rounded border border-line col-span-2">
                         <span className="text-muted block text-[10px]">Categoria:</span>
                         <strong className="text-ink capitalize">{selectedDemand.category}</strong>
                       </div>
+                    </div>
+
+                    <div className="pt-2 border-t border-line space-y-2">
+                      <div className="text-muted font-medium text-[11px] flex items-center gap-1">
+                        <History className="h-3.5 w-3.5" /> Histórico de Eventos ({demandEvents.length})
+                      </div>
+                      {loadingEvents ? (
+                        <p className="text-[11px] text-muted">Carregando histórico...</p>
+                      ) : demandEvents.length === 0 ? (
+                        <p className="text-[11px] text-muted">Nenhum evento registrado até o momento.</p>
+                      ) : (
+                        <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                          {demandEvents.map((ev) => (
+                            <div key={ev.id} className="p-2 rounded bg-paper border border-line text-[11px]">
+                              <div className="flex items-center justify-between gap-2 font-medium text-ink">
+                                <span className="capitalize">{ev.event_type.replace("_", " ")}</span>
+                                <span className="text-[10px] text-muted">
+                                  {new Date(ev.created_at).toLocaleString("pt-BR")}
+                                </span>
+                              </div>
+                              {ev.note && <p className="text-muted mt-0.5">{ev.note}</p>}
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
 
                     <div className="pt-2 border-t border-line space-y-2">
@@ -568,6 +895,23 @@ export default function DemandasPage() {
                         >
                           Marcar como Concluída
                         </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => openEditDemand(selectedDemand)}
+                        >
+                          Editar
+                        </Button>
+                        {isLeader && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-red hover:bg-red/10"
+                            onClick={() => setDeleteTarget(selectedDemand)}
+                          >
+                            Excluir
+                          </Button>
+                        )}
                       </div>
                     </div>
                   </CardContent>
@@ -577,6 +921,102 @@ export default function DemandasPage() {
           </div>
         )}
       </div>
+
+      {/* Modal de Edição de Atendimento */}
+      <Modal
+        isOpen={!!editingDemand}
+        onClose={() => setEditingDemand(null)}
+        title={`Editar Atendimento ${editingDemand?.protocol ?? ""}`}
+      >
+        <form onSubmit={handleSaveEdit} className="space-y-4 text-xs">
+          {editError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-red">{editError}</div>
+          )}
+          <div>
+            <label className="font-semibold block mb-1">Assunto / Título *</label>
+            <Input value={editTitle} onChange={(e) => setEditTitle(e.target.value)} />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="font-semibold block mb-1">Munícipe</label>
+              <Input value={editCitizen} onChange={(e) => setEditCitizen(e.target.value)} />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Bairro / Região</label>
+              <Input value={editNeighborhood} onChange={(e) => setEditNeighborhood(e.target.value)} />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="font-semibold block mb-1">Telefone / WhatsApp</label>
+              <Input
+                value={editCitizenPhone}
+                onChange={(e) => setEditCitizenPhone(e.target.value)}
+                placeholder="Ex.: (38) 99999-0000"
+              />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Categoria</label>
+              <Select
+                value={editCategory}
+                onChange={(e) => setEditCategory(e.target.value)}
+                options={DEMAND_CATEGORY_OPTIONS}
+              />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Prioridade</label>
+              <Select
+                value={editPriority}
+                onChange={(e) => setEditPriority(e.target.value)}
+                options={[
+                  { value: "low", label: "Baixa" },
+                  { value: "medium", label: "Média" },
+                  { value: "high", label: "Alta" },
+                  { value: "urgent", label: "Urgente" },
+                ]}
+              />
+            </div>
+          </div>
+          <div>
+            <label className="font-semibold block mb-1">Descrição</label>
+            <Textarea rows={3} value={editDescription} onChange={(e) => setEditDescription(e.target.value)} />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            <Button variant="ghost" type="button" onClick={() => setEditingDemand(null)}>
+              Cancelar
+            </Button>
+            <Button variant="primary" type="submit" disabled={editSaving}>
+              {editSaving ? "Salvando..." : "Salvar Alterações"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal de Confirmação de Exclusão */}
+      <Modal
+        isOpen={!!deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        title="Excluir atendimento"
+      >
+        <div className="space-y-4 text-xs">
+          <p className="text-ink">
+            Confirma a exclusão permanente de <strong>{deleteTarget?.protocol}</strong> — {deleteTarget?.title}? A trilha de eventos associada também será removida.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" onClick={() => setDeleteTarget(null)}>
+              Cancelar
+            </Button>
+            <Button
+              variant="primary"
+              className="bg-red text-white hover:bg-red/90"
+              onClick={handleConfirmDelete}
+              disabled={deleting}
+            >
+              {deleting ? "Excluindo..." : "Excluir Definitivamente"}
+            </Button>
+          </div>
+        </div>
+      </Modal>
 
       {/* Modal de Criação de Atendimento */}
       <Modal
@@ -611,6 +1051,17 @@ export default function DemandasPage() {
               />
             </div>
             <div>
+              <label className="font-semibold block mb-1">Telefone / WhatsApp</label>
+              <Input
+                value={citizenPhone}
+                onChange={(e) => setCitizenPhone(e.target.value)}
+                placeholder="Ex.: (38) 99999-0000"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div>
               <label className="font-semibold block mb-1">Bairro / Região *</label>
               <Input
                 value={neighborhood}
@@ -619,40 +1070,29 @@ export default function DemandasPage() {
                 error={formErrors.neighborhood}
               />
             </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="font-semibold block mb-1">Categoria *</label>
               <Select
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
-                options={[
-                  { value: "iluminacao", label: "Iluminação Pública" },
-                  { value: "saude", label: "Saúde / Posto" },
-                  { value: "educacao", label: "Educação / Creche" },
-                  { value: "zeladoria", label: "Zeladoria / Limpeza" },
-                  { value: "saneamento", label: "Saneamento / Esgoto" },
-                  { value: "transporte", label: "Transporte / Trânsito" },
-                  { value: "seguranca", label: "Segurança Comunitária" },
-                  { value: "outros", label: "Outros" },
-                ]}
+                options={DEMAND_CATEGORY_OPTIONS}
               />
             </div>
-            <div>
-              <label className="font-semibold block mb-1">Prioridade *</label>
-              <Select
-                value={priority}
-                onChange={(e) => setPriority(e.target.value)}
-                options={[
-                  { value: "low", label: "Baixa" },
-                  { value: "normal", label: "Normal" },
-                  { value: "medium", label: "Média" },
-                  { value: "high", label: "Alta" },
-                  { value: "urgent", label: "Urgente" },
-                ]}
-              />
-            </div>
+          </div>
+
+          <div>
+            <label className="font-semibold block mb-1">Prioridade *</label>
+            <Select
+              value={priority}
+              onChange={(e) => setPriority(e.target.value)}
+              options={[
+                { value: "low", label: "Baixa" },
+                { value: "normal", label: "Normal" },
+                { value: "medium", label: "Média" },
+                { value: "high", label: "Alta" },
+                { value: "urgent", label: "Urgente" },
+              ]}
+            />
           </div>
 
           <div>

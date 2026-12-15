@@ -367,3 +367,77 @@ assert.equal(
 );
 
 console.log("✔ Security regression checks passed (SEC-001..SEC-023)");
+
+// SEC-024: Server-side module entitlements enforcement in client routes and Control Plane helper
+const entHelper = read("apps/client/src/lib/tenant/entitlements.ts");
+const entRoute = read("apps/client/src/app/api/tenant/entitlements/route.ts");
+const whatsappInstanceRoute = read("apps/client/src/app/api/whatsapp/instance/route.ts");
+const whatsappSend = read("apps/client/src/app/api/whatsapp/send/route.ts");
+const clientShell = read("apps/client/src/components/client-shell.tsx");
+assert.equal(
+  entHelper.includes("tenant_module_entitlements") &&
+    entHelper.includes("isModuleEnabledForOrganization") &&
+    entRoute.includes("memberships") &&
+    whatsappInstanceRoute.includes("isModuleEnabledForOrganization") &&
+    whatsappSend.includes("isModuleEnabledForOrganization") &&
+    iaAssist.includes("isModuleEnabledForOrganization") &&
+    clientShell.includes("isModuleEnabled"),
+  true,
+  "SEC-024 regression: Control Plane entitlements must be verified via active membership and enforced in server APIs & ClientShell"
+);
+
+// SEC-025: Delegated OP-05 vault access & report status transitions must enforce active org leadership
+const reportsIdRoute = read("apps/client/src/app/api/reports/[id]/route.ts");
+assert.equal(
+  reportsIdRoute.includes("ADMIN_ROLES") &&
+    reportsIdRoute.includes("memberships") &&
+    reportsIdRoute.includes("expires_at") &&
+    reportsIdRoute.includes("report_access_grants"),
+  true,
+  "SEC-025 regression: /api/reports/[id] must enforce leadership RBAC, target membership, and expiring grants"
+);
+
+// SEC-026: Januária LOM/RI legislative preset and Red Flag Checker guardrails
+const januariaPreset = read("apps/client/src/lib/legislative/presets/januaria-mg.ts");
+const redFlagChecker = read("apps/client/src/lib/legislative/red-flag-checker.ts");
+assert.equal(
+  januariaPreset.includes("Lei Orgânica Municipal nº 1/1990") &&
+    januariaPreset.includes("mandatoryComplementaryMatters") &&
+    redFlagChecker.includes("RESERVED_INITIATIVE_RISK") &&
+    redFlagChecker.includes("COMPLEMENTARY_LAW_MATTER") &&
+    redFlagChecker.includes("LIVING_PERSON_NAMING_RISK"),
+  true,
+  "SEC-026 regression: Januária legislative preset & Red Flag Checker must enforce LOM Arts. 48/49/178 rules"
+);
+
+// SEC-027: Multi-tenant scoping in operational routes & zero PII leak on public protocol lookup
+const territorialRoute = read("apps/client/src/app/api/territorial/summary/route.ts");
+const crmCitizenRoute = read("apps/client/src/app/api/crm/citizen/[id]/route.ts");
+const publicIntakeRoute = read("apps/client/src/app/api/public/intake/route.ts");
+const intakeGetSection = publicIntakeRoute.split("export async function POST")[0] || "";
+assert.equal(
+  territorialRoute.includes("gabinete360_org_id") &&
+    territorialRoute.includes("memberships") &&
+    crmCitizenRoute.includes("gabinete360_org_id") &&
+    crmCitizenRoute.includes("organization_id") &&
+    intakeGetSection.includes("protocol, status, created_at, updated_at") &&
+    !intakeGetSection.includes("citizens") &&
+    !intakeGetSection.includes("requester_name") &&
+    !intakeGetSection.includes("requester_phone"),
+  true,
+  "SEC-027 regression: Territorial/CRM endpoints must enforce active org membership and GET /api/public/intake must never leak PII"
+);
+
+// SEC-028: Master provisioning role normalization & RBAC permission checks
+const masterOrgsActions = read("apps/master/src/lib/actions/master-organizations.ts");
+const masterConnActions = read("apps/master/src/lib/actions/connections.ts");
+assert.equal(
+  masterOrgsActions.includes("normalizeClientRole") &&
+    masterOrgsActions.includes('"parliamentarian"') &&
+    masterOrgsActions.includes('"chief_of_staff"') &&
+    masterConnActions.includes("MASTER_PERMISSIONS.ORGANIZATIONS_MANAGE"),
+  true,
+  "SEC-028 regression: Master actions must normalize client roles to valid DB CHECK values and enforce ORGANIZATIONS_MANAGE"
+);
+
+console.log("✔ Security regression checks passed (SEC-001..SEC-028)");

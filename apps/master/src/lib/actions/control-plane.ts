@@ -4,6 +4,10 @@ import { randomUUID } from "crypto";
 import { revalidatePath } from "next/cache";
 import { cpQuery, requireVerifiedMasterContext } from "../supabase/control-plane";
 import { MASTER_PERMISSIONS, logPlatformAuditEvent } from "../rbac";
+import {
+  ensureOrganizationOperationalDefaults,
+  syncDefaultEntitlementsForTenant,
+} from "./provision-helpers";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -255,6 +259,14 @@ type CreateTenantInput = {
   contact_name?: string;
   contact_email?: string;
   contact_phone?: string;
+  parliamentarian_name?: string;
+  party?: string;
+  chamber_name?: string;
+  portal_enabled?: boolean;
+  owner_email?: string;
+  owner_name?: string;
+  owner_role?: "parliamentarian" | "chief_of_staff";
+  owner_password?: string;
 };
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -363,7 +375,9 @@ export async function createTenantAction(input: CreateTenantInput) {
   const orgKind = parsed.data.customer_type === "municipal_chamber" ? "chamber" : "individual";
   const newTenantId = randomUUID();
 
-  // 1. Cria organização + workspace padrão no Operational Plane
+  // 1. Cria organização + defaults operacionais (workspace, categorias e portal público)
+  const cleanLegislatorName =
+    input.parliamentarian_name?.trim() || parsed.data.contact_name || parsed.data.name;
   const { data: orgRow, error: orgErr } = await adminClient
     .from("organizations")
     .insert({
@@ -374,6 +388,7 @@ export async function createTenantAction(input: CreateTenantInput) {
       status: "active",
       municipality: parsed.data.city || null,
       state: parsed.data.state ? parsed.data.state.toUpperCase() : null,
+      parliamentarian_name: cleanLegislatorName,
     })
     .select("id")
     .single();
@@ -385,11 +400,18 @@ export async function createTenantAction(input: CreateTenantInput) {
     };
   }
 
-  await adminClient.from("workspaces").insert({
-    organization_id: orgRow.id,
-    name: orgKind === "chamber" ? "Presidência da Câmara" : "Gabinete Principal",
-    kind: orgKind === "chamber" ? "presidency" : "cabinet",
-    status: "active",
+  await ensureOrganizationOperationalDefaults(adminClient, {
+    organizationId: orgRow.id,
+    name: parsed.data.name,
+    slug: cleanSlug,
+    kind: orgKind,
+    municipality: parsed.data.city || null,
+    state: parsed.data.state || null,
+    parliamentarianName: cleanLegislatorName,
+    party: input.party || null,
+    chamberName: input.chamber_name || null,
+    portalEnabled: input.portal_enabled ?? true,
+    portalSlug: cleanSlug,
   });
 
   // 2. Registra tenant no Control Plane
@@ -433,7 +455,7 @@ export async function createTenantAction(input: CreateTenantInput) {
     );
   }
 
-  // 4. Assinatura do plano + job inicial idempotente
+  // 4. Assinatura do plano + entitlements + conta inicial do titular (opcional) + job idempotente
   const planId = await ensurePlanIdByKey(adminClient, parsed.data.plan_key);
   if (planId) {
     await cpQuery(adminClient, "tenant_subscriptions", (t) =>
@@ -444,6 +466,59 @@ export async function createTenantAction(input: CreateTenantInput) {
         starts_at: new Date().toISOString(),
       })
     );
+  }
+
+  await syncDefaultEntitlementsForTenant(adminClient, newTenantId, planId, admin.id);
+
+  const ownerEmail = input.owner_email?.trim().toLowerCase();
+  if (ownerEmail && EMAIL_REGEX.test(ownerEmail)) {
+    const ownerName = input.owner_name?.trim() || cleanLegislatorName;
+    const ownerRole = input.owner_role === "chief_of_staff" ? "chief_of_staff" : "parliamentarian";
+    const ownerPass = input.owner_password?.trim() || "";
+    const usersList = await adminClient.auth.admin.listUsers({ page: 1, perPage: 1000 });
+    const existingAuth = usersList.data?.users?.find(
+      (u) => (u.email || "").toLowerCase() === ownerEmail
+    );
+    let targetUserId = existingAuth?.id || null;
+    let memStatus: "active" | "invited" = "active";
+
+    if (!targetUserId) {
+      if (ownerPass.length >= 8) {
+        const createdUser = await adminClient.auth.admin.createUser({
+          email: ownerEmail,
+          password: ownerPass,
+          email_confirm: true,
+          user_metadata: { display_name: ownerName, institutional_role: ownerRole },
+        });
+        targetUserId = createdUser.data?.user?.id || null;
+        memStatus = "active";
+      } else {
+        const invitedUser = await adminClient.auth.admin.inviteUserByEmail(ownerEmail, {
+          data: { display_name: ownerName, institutional_role: ownerRole },
+        });
+        targetUserId = invitedUser.data?.user?.id || null;
+        memStatus = "invited";
+      }
+    }
+
+    if (targetUserId) {
+      await adminClient.from("profiles").upsert({
+        user_id: targetUserId,
+        display_name: ownerName,
+        institutional_role: ownerRole === "chief_of_staff" ? "Chefe de Gabinete" : "Parlamentar",
+        updated_at: new Date().toISOString(),
+      });
+      await adminClient.from("memberships").upsert(
+        {
+          organization_id: orgRow.id,
+          user_id: targetUserId,
+          role: ownerRole,
+          status: memStatus,
+          joined_at: memStatus === "active" ? new Date().toISOString() : null,
+        },
+        { onConflict: "organization_id,user_id" }
+      );
+    }
   }
 
   const jobRes = await cpQuery<any>(adminClient, "tenant_provisioning_jobs", (t) =>
@@ -614,13 +689,19 @@ export async function listOrganizationsTopologyAction() {
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient } = auth.ctx;
-  const [orgsRes, workspacesRes, deptsRes, membershipsRes, tenantsRes] = await Promise.all([
+  const [orgsRes, workspacesRes, deptsRes, membershipsRes, tenantsRes, profilesRes, entRes] = await Promise.all([
     adminClient.from("organizations").select("*").order("created_at", { ascending: false }),
     adminClient.from("workspaces").select("*").order("created_at", { ascending: true }),
     adminClient.from("departments").select("*").order("created_at", { ascending: true }),
     adminClient.from("memberships").select("organization_id, status").eq("status", "active"),
     cpQuery<any[]>(adminClient, "platform_tenants", (t) =>
       t.select("id, name, external_runtime_org_id, runtime_project_ref, lifecycle_state")
+    ),
+    adminClient
+      .from("parliamentary_profiles")
+      .select("organization_id, portal_slug, portal_enabled, party, chamber_name"),
+    cpQuery<any[]>(adminClient, "tenant_module_entitlements", (t) =>
+      t.select("tenant_id, status").eq("status", "enabled")
     ),
   ]);
 
@@ -631,6 +712,13 @@ export async function listOrganizationsTopologyAction() {
   const tenantByOrg = new Map(
     (tenantsRes.data ?? []).map((t: any) => [t.external_runtime_org_id, t])
   );
+  const portalByOrg = new Map(
+    ((profilesRes.data ?? []) as any[]).map((p: any) => [p.organization_id, p])
+  );
+  const entCountByTenant = new Map<string, number>();
+  for (const e of (entRes.data ?? []) as any[]) {
+    entCountByTenant.set(e.tenant_id, (entCountByTenant.get(e.tenant_id) ?? 0) + 1);
+  }
   const memberCountByOrg = new Map<string, number>();
   for (const m of (membershipsRes.data ?? []) as any[]) {
     memberCountByOrg.set(m.organization_id, (memberCountByOrg.get(m.organization_id) ?? 0) + 1);
@@ -652,13 +740,18 @@ export async function listOrganizationsTopologyAction() {
 
   const items = ((orgsRes.data ?? []) as any[]).map((org) => {
     const linkedTenant = tenantByOrg.get(org.id);
+    const resolvedTenantId = org.platform_tenant_id || linkedTenant?.id || null;
+    const portalRow = portalByOrg.get(org.id);
     const orgWorkspaces = wsByOrg.get(org.id) ?? [];
     const orgDepartments = deptByOrg.get(org.id) ?? [];
     const totalMembers = memberCountByOrg.get(org.id) ?? 0;
+    const enabledEntsCount = resolvedTenantId
+      ? entCountByTenant.get(resolvedTenantId) ?? DEFAULT_MODULES.length
+      : DEFAULT_MODULES.length;
 
     return {
       id: org.id,
-      platformTenantId: org.platform_tenant_id || linkedTenant?.id || null,
+      platformTenantId: resolvedTenantId,
       name: org.name,
       kind: org.kind === "chamber" ? "chamber" : "individual",
       slug: String(org.slug || ""),
@@ -668,6 +761,10 @@ export async function listOrganizationsTopologyAction() {
       description: org.description || "",
       avatarUrl: org.avatar_url || "",
       agendaSyncUrl: org.agenda_sync_url || "",
+      portalSlug: portalRow?.portal_slug || String(org.slug || ""),
+      portalEnabled: portalRow ? Boolean(portalRow.portal_enabled) : false,
+      portalConfigured: Boolean(portalRow),
+      party: portalRow?.party || "",
       status:
         org.status === "active"
           ? "active"
@@ -675,7 +772,7 @@ export async function listOrganizationsTopologyAction() {
             ? "suspended"
             : "provisioning",
       runtimeRef: linkedTenant?.runtime_project_ref || "supabase-operational",
-      cabinetsCount: Math.max(orgWorkspaces.length, 1),
+      cabinetsCount: orgWorkspaces.length,
       membersTotal: totalMembers,
       departments: orgDepartments.map((d: any) => ({
         id: d.id,
@@ -693,7 +790,7 @@ export async function listOrganizationsTopologyAction() {
             : "cabinet",
         parliamentarian: org.parliamentarian_name || org.name,
         membersCount: totalMembers,
-        activeModulesCount: DEFAULT_MODULES.length,
+        activeModulesCount: enabledEntsCount,
         status: ws.status === "active" ? "active" : "setup",
       })),
     };

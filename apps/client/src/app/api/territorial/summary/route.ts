@@ -1,11 +1,13 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Inteligência Territorial: agregação de demandas por bairro/região no tenant ativo.
  * Sem segmentação política, eleitoral ou perfilamento sensível.
  */
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const supabase = await createClient();
     const {
@@ -17,13 +19,27 @@ export async function GET() {
       return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
     }
 
-    const { data: membership } = await supabase
+    const queryOrgId = req.nextUrl.searchParams.get("organizationId") || "";
+    const cookieOrgId = req.cookies.get("gabinete360_org_id")?.value || "";
+    const preferredOrgId = UUID_REGEX.test(queryOrgId)
+      ? queryOrgId
+      : UUID_REGEX.test(cookieOrgId)
+        ? cookieOrgId
+        : null;
+
+    let membershipQuery = supabase
       .from("memberships")
       .select("organization_id")
       .eq("user_id", user.id)
-      .eq("status", "active")
-      .limit(1)
-      .maybeSingle();
+      .eq("status", "active");
+
+    if (preferredOrgId) {
+      membershipQuery = membershipQuery.eq("organization_id", preferredOrgId);
+    } else {
+      membershipQuery = membershipQuery.order("created_at", { ascending: true });
+    }
+
+    const { data: membership } = await membershipQuery.limit(1).maybeSingle();
 
     if (!membership) {
       return NextResponse.json({ error: "Acesso negado." }, { status: 403 });
