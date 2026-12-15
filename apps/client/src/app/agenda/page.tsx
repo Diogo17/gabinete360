@@ -4,7 +4,7 @@ import React, { useState, useEffect, useCallback } from "react";
 import { ClientShell } from "../../components/client-shell";
 import { useOrganization } from "../../lib/tenant/context";
 import { createClient } from "../../lib/supabase/client";
-import { createAgendaEventAction } from "../../lib/actions/cabinet-management";
+import { createAgendaEventAction, deleteAgendaEvent } from "../../lib/actions/cabinet-management";
 import {
   Card,
   CardHeader,
@@ -28,27 +28,35 @@ import {
   List,
   Grid3X3,
   CalendarRange,
+  Trash2,
 } from "lucide-react";
 import { type DemoAgendaEvent } from "../../lib/types/domain";
 
 export default function AgendaPage() {
-  const { organization, parliamentaryProfile } = useOrganization();
+  const { organization, parliamentaryProfile, role } = useOrganization();
+  const isLeader = role === "parliamentarian" || role === "chief_of_staff" || role === "owner" || role === "admin";
   const [events, setEvents] = useState<DemoAgendaEvent[]>([]);
   const [typeFilter, setTypeFilter] = useState("all");
   const [viewMode, setViewMode] = useState<"month" | "week" | "list">("month");
+  const [viewMonthDate, setViewMonthDate] = useState<Date>(() => {
+    const d = new Date();
+    return new Date(d.getFullYear(), d.getMonth(), 1);
+  });
   const [selectedDay, setSelectedDay] = useState<number>(() => new Date().getDate());
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
-  const todayIso = new Date().toISOString().split("T")[0] || "2026-11-26";
+  const todayIso = new Date().toISOString().split("T")[0] || "2026-12-15";
   const municipalityLabel =
     parliamentaryProfile?.municipality && parliamentaryProfile?.state
       ? `${parliamentaryProfile.municipality} / ${parliamentaryProfile.state}`
       : organization?.municipality
       ? `${organization.municipality}${organization.state ? ` / ${organization.state}` : ""}`
       : "Mandato Parlamentar";
-  const currentMonthLabel = new Date().toLocaleDateString("pt-BR", {
+  const currentMonthLabel = viewMonthDate.toLocaleDateString("pt-BR", {
     month: "long",
     year: "numeric",
   });
@@ -90,8 +98,14 @@ export default function AgendaPage() {
     setFormError(null);
 
     try {
-      const startsAt = new Date(`${eventDate}T${startTime}:00`).toISOString();
-      const endsAt = new Date(`${eventDate}T${endTime}:00`).toISOString();
+      const startsDate = new Date(`${eventDate}T${startTime}:00`);
+      const endsDate = new Date(`${eventDate}T${endTime}:00`);
+      if (endsDate.getTime() <= startsDate.getTime()) {
+        setFormError("O horário de término deve ser posterior ao horário de início.");
+        return;
+      }
+      const startsAt = startsDate.toISOString();
+      const endsAt = endsDate.toISOString();
       const res = await createAgendaEventAction(organization.id, {
         title,
         description,
@@ -148,15 +162,39 @@ export default function AgendaPage() {
     }
   };
 
-  const now = new Date();
-  const totalDays = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+  const viewYear = viewMonthDate.getFullYear();
+  const viewMonth = viewMonthDate.getMonth();
+  const totalDays = new Date(viewYear, viewMonth + 1, 0).getDate();
+  const firstDayOffset = new Date(viewYear, viewMonth, 1).getDay();
   const daysInMonth = Array.from({ length: totalDays }, (_, i) => i + 1);
   const weekDays = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
+  const todayDate = new Date();
 
-  const selectedDayEvents = filteredEvents.filter((ev) => {
-    const day = new Date(ev.starts_at).getDate();
-    return day === selectedDay;
-  });
+  const matchesCalendarDate = (isoDate: string, targetYear: number, targetMonth: number, targetDay: number) => {
+    const d = new Date(isoDate);
+    return d.getFullYear() === targetYear && d.getMonth() === targetMonth && d.getDate() === targetDay;
+  };
+
+  const selectedDayEvents = filteredEvents.filter((ev) =>
+    matchesCalendarDate(ev.starts_at, viewYear, viewMonth, selectedDay)
+  );
+
+  const handleDeleteEvent = async (ev: DemoAgendaEvent) => {
+    if (!organization?.id || !isLeader) return;
+    if (!confirm(`Remover o compromisso "${ev.title}" da agenda?`)) return;
+    setActionError(null);
+    setDeletingId(ev.id);
+    try {
+      const res = await deleteAgendaEvent(organization.id, ev.id);
+      if (!res.success) {
+        setActionError(res.error || "Não foi possível excluir o compromisso.");
+        return;
+      }
+      setEvents((prev) => prev.filter((item) => item.id !== ev.id));
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   return (
     <ClientShell
@@ -179,56 +217,85 @@ export default function AgendaPage() {
               <strong>Pública</strong> aparecem automaticamente no Portal da Transparência.
             </span>
           </div>
-          <div className="flex items-center gap-1 bg-white border border-line rounded-lg p-1 self-end sm:self-auto">
+          <div className="flex items-center gap-1 bg-card border border-line rounded-lg p-1 self-end sm:self-auto shrink-0">
             <button
+              type="button"
               onClick={() => setViewMode("month")}
-              className={`px-2.5 py-1 text-xs rounded font-medium flex items-center gap-1 ${
+              className={`px-2.5 py-1 text-xs rounded font-medium flex items-center gap-1 whitespace-nowrap ${
                 viewMode === "month" ? "bg-green text-white" : "text-muted hover:text-ink"
               }`}
             >
-              <Grid3X3 className="h-3.5 w-3.5" /> Mês
+              <Grid3X3 className="h-3.5 w-3.5 shrink-0" /> Mês
             </button>
             <button
+              type="button"
               onClick={() => setViewMode("week")}
-              className={`px-2.5 py-1 text-xs rounded font-medium flex items-center gap-1 ${
+              className={`px-2.5 py-1 text-xs rounded font-medium flex items-center gap-1 whitespace-nowrap ${
                 viewMode === "week" ? "bg-green text-white" : "text-muted hover:text-ink"
               }`}
             >
-              <CalendarRange className="h-3.5 w-3.5" /> Semana
+              <CalendarRange className="h-3.5 w-3.5 shrink-0" /> Semana
             </button>
             <button
+              type="button"
               onClick={() => setViewMode("list")}
-              className={`px-2.5 py-1 text-xs rounded font-medium flex items-center gap-1 ${
+              className={`px-2.5 py-1 text-xs rounded font-medium flex items-center gap-1 whitespace-nowrap ${
                 viewMode === "list" ? "bg-green text-white" : "text-muted hover:text-ink"
               }`}
             >
-              <List className="h-3.5 w-3.5" /> Lista
+              <List className="h-3.5 w-3.5 shrink-0" /> Lista
             </button>
           </div>
         </div>
+
+        {actionError && (
+          <div className="p-3 rounded-lg border border-red/30 bg-red/5 text-xs text-red flex items-center justify-between gap-2">
+            <span>{actionError}</span>
+            <button type="button" onClick={() => setActionError(null)} className="underline font-semibold cursor-pointer">
+              Fechar
+            </button>
+          </div>
+        )}
 
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Button
               variant="secondary"
               size="sm"
-              onClick={() => setSelectedDay(new Date().getDate())}
+              className="whitespace-nowrap"
+              onClick={() => {
+                const t = new Date();
+                setViewMonthDate(new Date(t.getFullYear(), t.getMonth(), 1));
+                setSelectedDay(t.getDate());
+              }}
             >
               Hoje ({new Date().toLocaleDateString("pt-BR", { day: "2-digit", month: "short" })})
             </Button>
-            <div className="flex items-center border border-line rounded-lg bg-white">
+            <div className="flex items-center border border-line rounded-lg bg-card">
               <button
+                type="button"
+                aria-label="Mês anterior"
                 className="p-1.5 hover:bg-paper text-muted"
-                onClick={() => setSelectedDay((prev) => Math.max(1, prev - 1))}
+                onClick={() => {
+                  const nextDate = new Date(viewYear, viewMonth - 1, 1);
+                  setViewMonthDate(nextDate);
+                  setSelectedDay(1);
+                }}
               >
                 <ChevronLeft className="h-4 w-4" />
               </button>
-              <span className="font-heading font-bold text-sm text-ink px-3 capitalize">
+              <span className="font-heading font-bold text-sm text-ink px-3 capitalize whitespace-nowrap">
                 {currentMonthLabel}
               </span>
               <button
+                type="button"
+                aria-label="Próximo mês"
                 className="p-1.5 hover:bg-paper text-muted"
-                onClick={() => setSelectedDay((prev) => Math.min(totalDays, prev + 1))}
+                onClick={() => {
+                  const nextDate = new Date(viewYear, viewMonth + 1, 1);
+                  setViewMonthDate(nextDate);
+                  setSelectedDay(1);
+                }}
               >
                 <ChevronRight className="h-4 w-4" />
               </button>
@@ -264,11 +331,17 @@ export default function AgendaPage() {
                   </div>
 
                   <div className="grid grid-cols-7 gap-1.5">
+                    {Array.from({ length: firstDayOffset }, (_, idx) => (
+                      <div key={`pad-${idx}`} className="min-h-[72px] rounded-lg border border-transparent" />
+                    ))}
                     {daysInMonth.map((day) => {
-                      const dayEvents = filteredEvents.filter(
-                        (ev) => new Date(ev.starts_at).getDate() === day
+                      const dayEvents = filteredEvents.filter((ev) =>
+                        matchesCalendarDate(ev.starts_at, viewYear, viewMonth, day)
                       );
-                      const isToday = day === now.getDate();
+                      const isToday =
+                        viewYear === todayDate.getFullYear() &&
+                        viewMonth === todayDate.getMonth() &&
+                        day === todayDate.getDate();
                       const isSelected = day === selectedDay;
 
                       return (
@@ -280,7 +353,7 @@ export default function AgendaPage() {
                               ? "border-green ring-2 ring-green/20 bg-mint/30 shadow-xs"
                               : isToday
                               ? "border-green/40 bg-mint/10"
-                              : "border-line bg-white hover:bg-paper/50"
+                              : "border-line bg-card hover:bg-paper/60"
                           }`}
                         >
                           <div className="flex items-center justify-between">
@@ -374,9 +447,22 @@ export default function AgendaPage() {
                           <p className="text-muted leading-relaxed text-[11px]">{ev.description}</p>
                         )}
 
-                        <div className="pt-2 border-t border-line text-muted flex items-center gap-1 text-[11px]">
-                          <MapPin className="h-3 w-3 text-muted shrink-0" />
-                          <span className="truncate">{ev.location}</span>
+                        <div className="pt-2 border-t border-line text-muted flex items-center justify-between gap-2 text-[11px]">
+                          <div className="flex items-center gap-1 min-w-0">
+                            <MapPin className="h-3 w-3 text-muted shrink-0" />
+                            <span className="truncate">{ev.location}</span>
+                          </div>
+                          {isLeader && (
+                            <button
+                              type="button"
+                              disabled={deletingId === ev.id}
+                              onClick={() => handleDeleteEvent(ev)}
+                              className="text-muted hover:text-red p-1 cursor-pointer shrink-0"
+                              title="Remover compromisso"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     ))
@@ -397,23 +483,31 @@ export default function AgendaPage() {
             <CardContent className="p-4 overflow-x-auto">
               <div className="grid grid-cols-7 gap-2 min-w-[700px]">
                 {Array.from({ length: 7 }, (_, idx) => {
-                  const dayNumber = Math.min(totalDays, Math.max(1, selectedDay - 3 + idx));
-                  const dayEvents = filteredEvents.filter(
-                    (ev) => new Date(ev.starts_at).getDate() === dayNumber
+                  const colDate = new Date(viewYear, viewMonth, selectedDay - 3 + idx);
+                  const colYear = colDate.getFullYear();
+                  const colMonth = colDate.getMonth();
+                  const dayNumber = colDate.getDate();
+                  const dayEvents = filteredEvents.filter((ev) =>
+                    matchesCalendarDate(ev.starts_at, colYear, colMonth, dayNumber)
                   );
                   return (
                     <div
                       key={idx}
-                      className="border border-line rounded-lg p-2 bg-paper/10 min-h-[260px]"
+                      className="border border-line rounded-lg p-2 bg-card/50 min-h-[260px]"
                     >
                       <div className="text-center pb-2 border-b border-line mb-2">
-                        <div className="text-base font-bold text-ink">{dayNumber}</div>
+                        <div className="text-[10px] uppercase text-muted">
+                          {weekDays[colDate.getDay()]}
+                        </div>
+                        <div className="text-base font-bold text-ink">
+                          {dayNumber}/{String(colMonth + 1).padStart(2, "0")}
+                        </div>
                       </div>
                       <div className="space-y-2">
                         {dayEvents.map((ev) => (
                           <div
                             key={ev.id}
-                            className="p-2 bg-white rounded border border-line text-[11px] space-y-1 shadow-xs"
+                            className="p-2 bg-card rounded border border-line text-[11px] space-y-1 shadow-xs"
                           >
                             <div className="font-bold text-ink leading-tight">{ev.title}</div>
                             <div className="text-[10px] text-muted font-mono">

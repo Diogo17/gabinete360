@@ -16,27 +16,31 @@ export function SkeletonLoader({
 
   if (variant === "table-row") {
     return (
-      <>
-        {items.map((_, i) => (
-          <tr key={i} className="animate-pulse">
-            <td className="px-3.5 py-3">
-              <div className="h-3 w-16 bg-line rounded-sm" />
-            </td>
-            <td className="px-3.5 py-3">
-              <div className="h-3 w-40 bg-line rounded-sm" />
-            </td>
-            <td className="px-3.5 py-3">
-              <div className="h-3 w-24 bg-line rounded-sm" />
-            </td>
-            <td className="px-3.5 py-3">
-              <div className="h-4 w-20 bg-line rounded-pill" />
-            </td>
-            <td className="px-3.5 py-3">
-              <div className="h-3 w-12 bg-line rounded-sm" />
-            </td>
-          </tr>
-        ))}
-      </>
+      <div className="w-full overflow-x-auto">
+        <table className="w-full border-collapse">
+          <tbody>
+            {items.map((_, i) => (
+              <tr key={i} className="animate-pulse">
+                <td className="px-3.5 py-3">
+                  <div className="h-3 w-16 bg-line rounded-sm" />
+                </td>
+                <td className="px-3.5 py-3">
+                  <div className="h-3 w-40 bg-line rounded-sm" />
+                </td>
+                <td className="px-3.5 py-3">
+                  <div className="h-3 w-24 bg-line rounded-sm" />
+                </td>
+                <td className="px-3.5 py-3">
+                  <div className="h-4 w-20 bg-line rounded-pill" />
+                </td>
+                <td className="px-3.5 py-3">
+                  <div className="h-3 w-12 bg-line rounded-sm" />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     );
   }
 
@@ -46,7 +50,7 @@ export function SkeletonLoader({
         {items.map((_, i) => (
           <div
             key={i}
-            className="rounded-xl border border-line bg-white p-4 shadow-card animate-pulse space-y-3"
+            className="rounded-xl border border-line bg-card p-4 shadow-card animate-pulse space-y-3"
           >
             <div className="flex justify-between items-center">
               <div className="h-8 w-8 rounded-sm bg-line" />

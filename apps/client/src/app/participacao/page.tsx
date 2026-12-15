@@ -209,6 +209,9 @@ export default function ParticipacaoPage() {
 
   const filteredProposals = proposals.filter((p) => {
     if (statusFilter === "all") return true;
+    if (statusFilter === "in_analysis") {
+      return p.status === "in_analysis" || p.status === "accepted";
+    }
     return p.status === statusFilter;
   });
 
@@ -421,7 +424,7 @@ export default function ParticipacaoPage() {
                       value={p.status}
                       disabled={busyId === p.id || Boolean(p.converted_legislative_id)}
                       onChange={(e) => handleStatusChange(p.id, e.target.value as DbParticipationStatus)}
-                      className="text-[11px] border border-line rounded px-1.5 py-1 bg-paper text-ink flex-1"
+                      className="appearance-none text-[11px] border border-line rounded px-2 py-1 bg-paper text-ink flex-1 cursor-pointer"
                     >
                       <option value="submitted">Enviada / Aberta</option>
                       <option value="in_analysis">Em Análise Técnica</option>

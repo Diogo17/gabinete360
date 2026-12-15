@@ -350,7 +350,7 @@ export default function FiscalizacaoPage() {
                     value={c.status}
                     disabled={busyCaseId === c.id}
                     onChange={(e) => handleUpdateStatus(c, e.target.value as DbInspectionStatus)}
-                    className="text-[11px] border border-line rounded px-1.5 py-0.5 bg-paper text-ink"
+                    className="appearance-none text-[11px] border border-line rounded px-2.5 py-1 bg-paper text-ink cursor-pointer"
                   >
                     <option value="draft">Rascunho</option>
                     <option value="planned">Planejada</option>

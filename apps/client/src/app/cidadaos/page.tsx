@@ -42,6 +42,7 @@ import {
   Download,
   ShieldAlert,
   Trash2,
+  RefreshCw,
 } from "lucide-react";
 import { type DemoCitizen } from "../../lib/types/domain";
 import { citizenSchema, validateForm } from "../../lib/validation/schemas";
@@ -226,6 +227,9 @@ export default function CidadaosPage() {
 
   const handleDeleteCitizen = async (citizen: DemoCitizen) => {
     if (!organization?.id || !isPersistedUuid(citizen.id)) return;
+    if (!confirm(`Tem certeza que deseja excluir permanentemente o cadastro de ${citizen.name}?`)) {
+      return;
+    }
     setLgpdBusy(true);
     setLgpdFeedback(null);
     try {
@@ -343,29 +347,17 @@ export default function CidadaosPage() {
       }
     >
       <div className="space-y-6">
-        {/* Banner de Demonstração */}
-        <div className="bg-mint/40 border border-green/20 rounded-lg p-3 text-xs text-green flex items-center justify-between">
+        {/* Cabeçalho do CRM */}
+        <div className="bg-mint/40 border border-green/20 rounded-lg p-3 text-xs text-green flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <Users className="h-4 w-4" />
+            <Users className="h-4 w-4 shrink-0" />
             <span>
               <strong>CRM Parlamentar</strong> — Base de relacionamento comunitário, histórico de lideranças e perfil de munícipes.
             </span>
           </div>
-          <div className="flex items-center gap-1">
-            <span className="text-[10px] text-muted">Alternar estado UI:</span>
-            <Button size="sm" variant={uiState === "normal" ? "secondary" : "ghost"} onClick={() => setUiState("normal")}>
-              Normal
-            </Button>
-            <Button size="sm" variant={uiState === "loading" ? "secondary" : "ghost"} onClick={() => setUiState("loading")}>
-              Carregando
-            </Button>
-            <Button size="sm" variant={uiState === "empty" ? "secondary" : "ghost"} onClick={() => setUiState("empty")}>
-              Vazio
-            </Button>
-            <Button size="sm" variant={uiState === "error" ? "secondary" : "ghost"} onClick={() => setUiState("error")}>
-              Erro
-            </Button>
-          </div>
+          <Button size="sm" variant="ghost" onClick={loadCitizens} className="whitespace-nowrap shrink-0">
+            <RefreshCw className="h-3.5 w-3.5 mr-1" /> Atualizar
+          </Button>
         </div>
 
         {/* Resumo de Indicadores do CRM */}

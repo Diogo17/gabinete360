@@ -68,6 +68,7 @@ export default function EquipePage() {
   const loadMembers = useCallback(async () => {
     if (!organization?.id) return;
     const supabase = createClient();
+    setActionError(null);
     const [membershipsRes, demandAssignRes, taskAssignRes] = await Promise.all([
       supabase
         .from("memberships")
@@ -76,14 +77,19 @@ export default function EquipePage() {
         .in("status", ["active", "invited"]),
       supabase
         .from("demand_assignments")
-        .select("assigned_to_membership_id")
+        .select("membership_id")
         .eq("organization_id", organization.id)
-        .eq("is_current", true),
+        .is("ended_at", null),
       supabase
         .from("task_assignments")
         .select("membership_id")
         .eq("organization_id", organization.id),
     ]);
+
+    if (membershipsRes.error) {
+      setActionError(membershipsRes.error.message || "Falha ao carregar integrantes do gabinete.");
+      return;
+    }
 
     const memberships = membershipsRes.data;
     if (!memberships) return;
@@ -96,7 +102,7 @@ export default function EquipePage() {
     const profileMap = new Map((profiles || []).map((p: any) => [p.user_id, p]));
     const demandsByMember = new Map<string, number>();
     for (const da of demandAssignRes.data ?? []) {
-      const mid = (da as { assigned_to_membership_id?: string }).assigned_to_membership_id;
+      const mid = (da as { membership_id?: string }).membership_id;
       if (mid) demandsByMember.set(mid, (demandsByMember.get(mid) ?? 0) + 1);
     }
     const tasksByMember = new Map<string, number>();

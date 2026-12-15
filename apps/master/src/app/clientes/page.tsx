@@ -30,6 +30,11 @@ import {
   Edit2,
   Mail,
   Phone,
+  Globe,
+  Trash2,
+  Archive,
+  Send,
+  CheckCircle2,
 } from "lucide-react";
 import { MasterShell } from "../../components/master-shell";
 import {
@@ -38,22 +43,58 @@ import {
   updateTenantAction,
   toggleTenantStatusAction,
 } from "../../lib/actions/control-plane";
+import {
+  archiveOrDeleteTenantAction,
+  upsertTenantContactAction,
+  deleteTenantContactAction,
+  addTenantDomainAction,
+  verifyTenantDomainAction,
+  deleteTenantDomainAction,
+  resendTenantOwnerInviteAction,
+} from "../../lib/actions/master-tenants";
+
+interface TenantDomainRow {
+  id: string;
+  tenant_id: string;
+  hostname: string;
+  verification_status: string;
+  certificate_status: string;
+  is_primary: boolean;
+}
+
+interface TenantRow extends PlatformTenant {
+  domains?: TenantDomainRow[];
+}
 
 export default function ClientsManagementPage() {
-  const [clients, setClients] = useState<PlatformTenant[]>([]);
+  const [clients, setClients] = useState<TenantRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [typeFilter, setTypeFilter] = useState<string>("all");
 
-  // Modal State
+  // Modals
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
-  const [selectedClient, setSelectedClient] = useState<PlatformTenant | null>(null);
-  const [viewContactsClient, setViewContactsClient] = useState<PlatformTenant | null>(null);
+  const [selectedClient, setSelectedClient] = useState<TenantRow | null>(null);
+  const [viewContactsClient, setViewContactsClient] = useState<TenantRow | null>(null);
+  const [domainsClient, setDomainsClient] = useState<TenantRow | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<TenantRow | null>(null);
+  const [confirmSlug, setConfirmSlug] = useState("");
+
+  // Contacts form inside Contacts modal
+  const [contactName, setContactName] = useState("");
+  const [contactEmail, setContactEmail] = useState("");
+  const [contactPhone, setContactPhone] = useState("");
+  const [contactType, setContactType] = useState<"administrative" | "technical" | "billing" | "legal">("administrative");
+
+  // Domains form
+  const [newHostname, setNewHostname] = useState("");
 
   // Form State
   const [formData, setFormData] = useState({
@@ -80,7 +121,10 @@ export default function ClientsManagementPage() {
         setLoading(false);
         return;
       }
-      setClients(res.data as PlatformTenant[]);
+      const rows = res.data as TenantRow[];
+      setClients(rows);
+      setViewContactsClient((prev) => (prev ? rows.find((r) => r.id === prev.id) || null : null));
+      setDomainsClient((prev) => (prev ? rows.find((r) => r.id === prev.id) || null : null));
     } catch {
       setLoadError("Erro ao carregar inquilinos do Control Plane.");
     } finally {
@@ -98,8 +142,8 @@ export default function ClientsManagementPage() {
       !q ||
       c.name.toLowerCase().includes(q) ||
       c.slug.toLowerCase().includes(q) ||
-      Boolean(c.city && c.city.toLowerCase().includes(q)) ||
-      Boolean(c.cnpj && c.cnpj.includes(searchTerm));
+      Boolean(c.legal_name && c.legal_name.toLowerCase().includes(q)) ||
+      Boolean(c.city && c.city.toLowerCase().includes(q));
 
     const matchesStatus = statusFilter === "all" || c.status === statusFilter;
     const matchesType = typeFilter === "all" || c.customer_type === typeFilter;
@@ -123,19 +167,56 @@ export default function ClientsManagementPage() {
     });
   };
 
-  const handleToggleStatus = async (tenant: PlatformTenant) => {
+  const handleToggleStatus = async (tenant: TenantRow) => {
     setActionError(null);
+    setActionSuccess(null);
     const nextStatus = tenant.status === "active" ? "suspended" : "active";
     const res = await toggleTenantStatusAction(tenant.id, nextStatus);
     if (!res.success) {
       setActionError(res.error);
       return;
     }
+    setActionSuccess(`Cliente "${tenant.name}" ${nextStatus === "active" ? "ativado" : "suspenso"} com sucesso.`);
     await loadClients();
   };
 
-  const handleOpenEdit = (tenant: PlatformTenant) => {
+  const handleArchiveTenant = async (tenant: TenantRow) => {
+    if (!confirm(`Deseja arquivar o cliente "${tenant.name}"? O gabinete vinculado será suspenso mantendo o histórico.`)) {
+      return;
+    }
     setActionError(null);
+    setActionSuccess(null);
+    const res = await archiveOrDeleteTenantAction(tenant.id, "archive");
+    if (!res.success) {
+      setActionError(res.error);
+      return;
+    }
+    setActionSuccess(`Cliente "${tenant.name}" arquivado.`);
+    await loadClients();
+  };
+
+  const handleHardDeleteTenant = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deleteTarget) return;
+    setModalError(null);
+    setSaving(true);
+    try {
+      const res = await archiveOrDeleteTenantAction(deleteTarget.id, "hard_delete", confirmSlug);
+      if (!res.success) {
+        setModalError(res.error);
+        return;
+      }
+      setDeleteTarget(null);
+      setConfirmSlug("");
+      setActionSuccess(`Inquilino "${deleteTarget.name}" excluído definitivamente do Control Plane.`);
+      await loadClients();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleOpenEdit = (tenant: TenantRow) => {
+    setModalError(null);
     setSelectedClient(tenant);
     setFormData({
       name: tenant.name,
@@ -155,15 +236,18 @@ export default function ClientsManagementPage() {
 
   const handleCreateClient = async (e: React.FormEvent) => {
     e.preventDefault();
-    setActionError(null);
+    setModalError(null);
     if (!formData.name || !formData.slug) return;
     setSaving(true);
     try {
+      const legalLabel = formData.cnpj.trim()
+        ? `${formData.legal_name || formData.name} · CNPJ: ${formData.cnpj.trim()}`
+        : formData.legal_name || formData.name;
       const res = await createTenantAction({
         name: formData.name,
         slug: formData.slug,
         customer_type: formData.customer_type,
-        legal_name: formData.legal_name || formData.name,
+        legal_name: legalLabel,
         city: formData.city,
         state: formData.state,
         plan_key: formData.plan_key,
@@ -172,11 +256,12 @@ export default function ClientsManagementPage() {
         contact_phone: formData.contact_phone,
       });
       if (!res.success) {
-        setActionError(res.error);
+        setModalError(res.error);
         return;
       }
       setIsCreateModalOpen(false);
       resetForm();
+      setActionSuccess(`Inquilino "${formData.name}" provisionado com sucesso.`);
       await loadClients();
     } finally {
       setSaving(false);
@@ -185,23 +270,95 @@ export default function ClientsManagementPage() {
 
   const handleUpdateClient = async (e: React.FormEvent) => {
     e.preventDefault();
-    setActionError(null);
+    setModalError(null);
     if (!selectedClient) return;
     setSaving(true);
     try {
       const res = await updateTenantAction(selectedClient.id, {
         name: formData.name,
         slug: formData.slug,
+        legal_name: formData.legal_name,
         city: formData.city,
         state: formData.state,
         plan_key: formData.plan_key,
       });
       if (!res.success) {
-        setActionError(res.error);
+        setModalError(res.error);
         return;
       }
       setIsEditModalOpen(false);
       setSelectedClient(null);
+      setActionSuccess(`Dados de "${formData.name}" atualizados.`);
+      await loadClients();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAddContact = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!viewContactsClient) return;
+    setModalError(null);
+    setSaving(true);
+    try {
+      const res = await upsertTenantContactAction({
+        tenantId: viewContactsClient.id,
+        contactType,
+        name: contactName,
+        email: contactEmail,
+        phone: contactPhone,
+        isPrimary: (viewContactsClient.contacts?.length || 0) === 0,
+      });
+      if (!res.success) {
+        setModalError(res.error);
+        return;
+      }
+      setContactName("");
+      setContactEmail("");
+      setContactPhone("");
+      await loadClients();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteContact = async (tenantId: string, contactId: string) => {
+    setModalError(null);
+    const res = await deleteTenantContactAction(tenantId, contactId);
+    if (!res.success) {
+      setModalError(res.error);
+      return;
+    }
+    await loadClients();
+  };
+
+  const handleResendInvite = async (tenantId: string, email: string) => {
+    setModalError(null);
+    setActionSuccess(null);
+    const res = await resendTenantOwnerInviteAction(tenantId, email);
+    if (!res.success) {
+      setModalError(res.error);
+      return;
+    }
+    setActionSuccess(res.message);
+  };
+
+  const handleAddDomain = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!domainsClient) return;
+    setModalError(null);
+    setSaving(true);
+    try {
+      const res = await addTenantDomainAction({
+        tenantId: domainsClient.id,
+        hostname: newHostname,
+        isPrimary: (domainsClient.domains?.length || 0) === 0,
+      });
+      if (!res.success) {
+        setModalError(res.error);
+        return;
+      }
+      setNewHostname("");
       await loadClients();
     } finally {
       setSaving(false);
@@ -211,7 +368,7 @@ export default function ClientsManagementPage() {
   return (
     <MasterShell
       title="Gestão de Clientes & Contratantes"
-      subtitle="Administração centralizada do ciclo de vida dos inquilinos (tenants) no Control Plane"
+      subtitle="Administração centralizada do ciclo de vida dos inquilinos (tenants), contatos e domínios no Control Plane"
       badgeText="Control Plane Tenant Registry"
       actions={
         <Button
@@ -219,10 +376,10 @@ export default function ClientsManagementPage() {
           size="sm"
           onClick={() => {
             resetForm();
-            setActionError(null);
+            setModalError(null);
             setIsCreateModalOpen(true);
           }}
-          className="text-xs"
+          className="text-xs whitespace-nowrap"
         >
           <Plus className="h-3.5 w-3.5 mr-1" />
           Novo Inquilino
@@ -230,14 +387,26 @@ export default function ClientsManagementPage() {
       }
     >
       <NoticeBanner variant="institutional">
-        <strong>Registro Oficial do Control Plane:</strong> Cadastros, planos e suspensões alteram diretamente
-        o estado em <code>platform_tenants</code>, criam a organização operacional vinculada e gravam trilha em <code>platform_audit_events</code>.
+        <strong>Registro Oficial do Control Plane:</strong> Cadastros, planos, suspensões, domínios e arquivamentos alteram diretamente{" "}
+        <code>platform_tenants</code>, sincronizam a organização vinculada e gravam trilha em <code>platform_audit_events</code>.
       </NoticeBanner>
 
       {actionError && (
-        <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-red-700 flex items-center justify-between">
+        <div className="p-3 rounded-lg border border-red/30 bg-red/5 text-xs text-red flex items-center justify-between gap-2">
           <span>{actionError}</span>
           <button type="button" onClick={() => setActionError(null)} className="underline font-semibold cursor-pointer">
+            Fechar
+          </button>
+        </div>
+      )}
+
+      {actionSuccess && (
+        <div className="p-3 rounded-lg border border-green/30 bg-mint/40 text-xs text-green font-semibold flex items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            {actionSuccess}
+          </span>
+          <button type="button" onClick={() => setActionSuccess(null)} className="underline cursor-pointer">
             Fechar
           </button>
         </div>
@@ -251,33 +420,38 @@ export default function ClientsManagementPage() {
               <Search className="absolute left-3 top-2.5 h-4 w-4 text-muted" />
               <input
                 type="text"
-                placeholder="Buscar por nome, slug, cidade ou CNPJ..."
+                placeholder="Buscar por nome, slug, razão social, CNPJ ou cidade..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="h-10 w-full pl-9 pr-4 rounded-md border border-line bg-white text-xs text-ink placeholder:text-muted/60 focus:outline-none focus:ring-2 focus:ring-green"
+                className="h-10 w-full pl-9 pr-4 rounded-md border border-line bg-surface text-xs text-ink placeholder:text-muted/60 focus:outline-none focus:ring-2 focus:ring-green"
               />
             </div>
             <div className="flex items-center gap-2 w-full md:w-auto">
-              <select
+              <Select
+                aria-label="Filtrar por tipo de cliente"
                 value={typeFilter}
                 onChange={(e) => setTypeFilter(e.target.value)}
-                className="h-10 rounded-md border border-line bg-white px-3 text-xs text-ink focus:outline-none focus:ring-2 focus:ring-green"
-              >
-                <option value="all">Todos os Tipos</option>
-                <option value="municipal_chamber">Câmara Municipal</option>
-                <option value="individual_cabinet">Gabinete Individual</option>
-              </select>
+                className="min-w-[175px]"
+                options={[
+                  { value: "all", label: "Todos os Tipos" },
+                  { value: "municipal_chamber", label: "Câmara Municipal" },
+                  { value: "individual_cabinet", label: "Gabinete Individual" },
+                ]}
+              />
 
-              <select
+              <Select
+                aria-label="Filtrar por status"
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
-                className="h-10 rounded-md border border-line bg-white px-3 text-xs text-ink focus:outline-none focus:ring-2 focus:ring-green"
-              >
-                <option value="all">Todos os Status</option>
-                <option value="active">Ativo</option>
-                <option value="pending">Pendente</option>
-                <option value="suspended">Suspenso</option>
-              </select>
+                className="min-w-[155px]"
+                options={[
+                  { value: "all", label: "Todos os Status" },
+                  { value: "active", label: "Ativo" },
+                  { value: "pending", label: "Pendente" },
+                  { value: "suspended", label: "Suspenso" },
+                  { value: "archived", label: "Arquivado" },
+                ]}
+              />
             </div>
           </div>
         </CardContent>
@@ -308,7 +482,7 @@ export default function ClientsManagementPage() {
             </div>
             <Badge variant="green" dot>Control Plane Ativo</Badge>
           </CardHeader>
-          <CardContent className="p-0">
+          <CardContent className="p-0 overflow-x-auto">
             <Table>
               <Thead>
                 <Tr>
@@ -316,7 +490,7 @@ export default function ClientsManagementPage() {
                   <Th>Tipo</Th>
                   <Th>Plano</Th>
                   <Th>Localidade</Th>
-                  <Th>Contatos</Th>
+                  <Th>Contatos &amp; Domínios</Th>
                   <Th>Status</Th>
                   <Th className="text-right">Ações</Th>
                 </Tr>
@@ -327,7 +501,7 @@ export default function ClientsManagementPage() {
                     <Td>
                       <div className="font-semibold text-ink text-xs">{client.name}</div>
                       <div className="text-[10px] text-muted font-mono">
-                        {client.slug} {client.cnpj ? `· CNPJ: ${client.cnpj}` : ""}
+                        {client.slug} {client.legal_name && client.legal_name !== client.name ? `· ${client.legal_name}` : ""}
                       </div>
                     </Td>
                     <Td>
@@ -350,32 +524,44 @@ export default function ClientsManagementPage() {
                       {client.city ? `${client.city} / ${client.state || ""}` : "Não informada"}
                     </Td>
                     <Td>
-                      <button
-                        type="button"
-                        onClick={() => setViewContactsClient(client)}
-                        className="text-xs text-green hover:underline font-medium flex items-center gap-1"
-                      >
-                        <Users className="h-3.5 w-3.5" />
-                        {client.contacts?.length || 0} contato(s)
-                      </button>
+                      <div className="flex flex-col gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setModalError(null);
+                            setViewContactsClient(client);
+                          }}
+                          className="text-xs text-green hover:underline font-medium flex items-center gap-1"
+                        >
+                          <Users className="h-3.5 w-3.5" />
+                          {client.contacts?.length || 0} contato(s)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setModalError(null);
+                            setDomainsClient(client);
+                          }}
+                          className="text-[11px] text-blue hover:underline font-medium flex items-center gap-1"
+                        >
+                          <Globe className="h-3 w-3" />
+                          {client.domains?.length || 0} domínio(s)
+                        </button>
+                      </div>
                     </Td>
                     <Td>
                       {client.status === "active" ? (
-                        <Badge variant="green" dot>
-                          Ativo
-                        </Badge>
+                        <Badge variant="green" dot>Ativo</Badge>
                       ) : client.status === "suspended" ? (
-                        <Badge variant="red" dot>
-                          Suspenso
-                        </Badge>
+                        <Badge variant="red" dot>Suspenso</Badge>
+                      ) : client.status === "archived" || client.status === "closing" ? (
+                        <Badge variant="neutral" dot>Arquivado</Badge>
                       ) : (
-                        <Badge variant="amber" dot>
-                          Pendente
-                        </Badge>
+                        <Badge variant="amber" dot>Pendente</Badge>
                       )}
                     </Td>
                     <Td className="text-right">
-                      <div className="flex items-center justify-end gap-1.5">
+                      <div className="flex items-center justify-end gap-1">
                         <Button
                           variant="ghost"
                           size="sm"
@@ -386,19 +572,45 @@ export default function ClientsManagementPage() {
                           <Edit2 className="h-3.5 w-3.5 text-muted hover:text-ink" />
                         </Button>
 
+                        {client.status !== "archived" && (
+                          <Button
+                            variant={client.status === "active" ? "ghost" : "secondary"}
+                            size="sm"
+                            onClick={() => handleToggleStatus(client)}
+                            title={client.status === "active" ? "Suspender Acesso" : "Reativar Cliente"}
+                            className={`h-8 px-2 text-xs whitespace-nowrap ${
+                              client.status === "active" ? "text-amber-700 hover:bg-amber-50" : "text-green"
+                            }`}
+                          >
+                            <Power className="h-3.5 w-3.5 mr-1" />
+                            {client.status === "active" ? "Suspender" : "Ativar"}
+                          </Button>
+                        )}
+
+                        {client.status !== "archived" && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => handleArchiveTenant(client)}
+                            title="Arquivar Cliente"
+                            className="h-8 w-8 p-0 text-muted hover:text-ink"
+                          >
+                            <Archive className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+
                         <Button
-                          variant={client.status === "active" ? "ghost" : "secondary"}
+                          variant="ghost"
                           size="sm"
-                          onClick={() => handleToggleStatus(client)}
-                          title={client.status === "active" ? "Suspender Acesso" : "Reativar Cliente"}
-                          className={`h-8 px-2 text-xs ${
-                            client.status === "active"
-                              ? "text-red hover:bg-red/10"
-                              : "text-green"
-                          }`}
+                          onClick={() => {
+                            setModalError(null);
+                            setConfirmSlug("");
+                            setDeleteTarget(client);
+                          }}
+                          title="Excluir Definitivamente"
+                          className="h-8 w-8 p-0 text-red hover:bg-red/10"
                         >
-                          <Power className="h-3.5 w-3.5 mr-1" />
-                          {client.status === "active" ? "Suspender" : "Ativar"}
+                          <Trash2 className="h-3.5 w-3.5" />
                         </Button>
                       </div>
                     </Td>
@@ -426,6 +638,9 @@ export default function ClientsManagementPage() {
         size="lg"
       >
         <form onSubmit={handleCreateClient} className="space-y-4">
+          {modalError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-xs text-red">{modalError}</div>
+          )}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <Input
               label="Nome do Cliente / Gabinete *"
@@ -460,13 +675,14 @@ export default function ClientsManagementPage() {
             >
               <option value="basic">Essencial (R$ 490/mês)</option>
               <option value="pro">Profissional (R$ 990/mês)</option>
+              <option value="premium">Premium 360° (R$ 2.490/mês)</option>
               <option value="chamber">Enterprise 360° (R$ 3.900/mês)</option>
             </Select>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <Input
-              label="CNPJ"
+              label="Razão Social / CNPJ"
               placeholder="00.000.000/0001-00"
               value={formData.cnpj}
               onChange={(e) => setFormData({ ...formData, cnpj: e.target.value })}
@@ -532,17 +748,25 @@ export default function ClientsManagementPage() {
         size="md"
       >
         <form onSubmit={handleUpdateClient} className="space-y-4">
+          {modalError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-xs text-red">{modalError}</div>
+          )}
           <Input
-            label="Nome do Cliente"
+            label="Nome do Cliente *"
             value={formData.name}
             onChange={(e) => setFormData({ ...formData, name: e.target.value })}
             required
           />
           <Input
-            label="Slug Identificador"
+            label="Slug Identificador *"
             value={formData.slug}
             onChange={(e) => setFormData({ ...formData, slug: e.target.value })}
             required
+          />
+          <Input
+            label="Razão Social / Documento (CNPJ)"
+            value={formData.legal_name}
+            onChange={(e) => setFormData({ ...formData, legal_name: e.target.value })}
           />
           <Select
             label="Plano de Assinatura"
@@ -551,6 +775,7 @@ export default function ClientsManagementPage() {
           >
             <option value="basic">Essencial</option>
             <option value="pro">Profissional</option>
+            <option value="premium">Premium 360°</option>
             <option value="chamber">Enterprise 360°</option>
           </Select>
           <div className="grid grid-cols-2 gap-3">
@@ -576,49 +801,243 @@ export default function ClientsManagementPage() {
         </form>
       </Modal>
 
-      {/* Modal: View Contacts */}
+      {/* Modal: Contacts CRUD */}
       <Modal
         isOpen={!!viewContactsClient}
         onClose={() => setViewContactsClient(null)}
         title={`Contatos — ${viewContactsClient?.name}`}
-        description="Pontos focais técnicos, administrativos e faturamento cadastrados"
+        description="Gerenciar pontos focais técnicos, administrativos e faturamento"
+        size="lg"
+      >
+        <div className="space-y-4">
+          {modalError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-xs text-red">{modalError}</div>
+          )}
+
+          <div className="space-y-2.5 max-h-60 overflow-y-auto">
+            {viewContactsClient?.contacts && viewContactsClient.contacts.length > 0 ? (
+              viewContactsClient.contacts.map((contact) => (
+                <div
+                  key={contact.id}
+                  className="rounded-lg border border-line bg-paper/30 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-semibold text-xs text-ink">{contact.name}</span>
+                      <Badge variant="neutral" className="text-[9px]">
+                        {contact.contact_type}
+                      </Badge>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-muted">
+                      {contact.email && (
+                        <span className="flex items-center gap-1">
+                          <Mail className="h-3 w-3 text-green" /> {contact.email}
+                        </span>
+                      )}
+                      {contact.phone && (
+                        <span className="flex items-center gap-1">
+                          <Phone className="h-3 w-3 text-green" /> {contact.phone}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {contact.email && viewContactsClient && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="text-[11px] h-7 px-2"
+                        onClick={() => handleResendInvite(viewContactsClient.id, contact.email)}
+                      >
+                        <Send className="h-3 w-3 mr-1" /> Reenviar Convite
+                      </Button>
+                    )}
+                    {viewContactsClient && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="text-red hover:bg-red/10 h-7 w-7 p-0"
+                        onClick={() => handleDeleteContact(viewContactsClient.id, contact.id)}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))
+            ) : (
+              <div className="py-4 text-center text-xs text-muted">
+                Nenhum contato cadastrado para este inquilino.
+              </div>
+            )}
+          </div>
+
+          <form onSubmit={handleAddContact} className="border-t border-line pt-4 space-y-3">
+            <h4 className="text-xs font-bold text-ink">Adicionar Novo Contato</h4>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <Input
+                label="Nome *"
+                value={contactName}
+                onChange={(e) => setContactName(e.target.value)}
+                required
+              />
+              <Select
+                label="Tipo *"
+                value={contactType}
+                onChange={(e) => setContactType(e.target.value as any)}
+                options={[
+                  { value: "administrative", label: "Administrativo / Titular" },
+                  { value: "technical", label: "Técnico / TI" },
+                  { value: "billing", label: "Financeiro / Faturamento" },
+                  { value: "legal", label: "Jurídico" },
+                ]}
+              />
+              <Input
+                label="E-mail"
+                type="email"
+                value={contactEmail}
+                onChange={(e) => setContactEmail(e.target.value)}
+              />
+              <Input
+                label="Telefone / WhatsApp"
+                value={contactPhone}
+                onChange={(e) => setContactPhone(e.target.value)}
+              />
+            </div>
+            <div className="flex justify-end">
+              <Button type="submit" variant="primary" size="sm" disabled={saving}>
+                <Plus className="h-3.5 w-3.5 mr-1" /> Salvar Contato
+              </Button>
+            </div>
+          </form>
+        </div>
+      </Modal>
+
+      {/* Modal: Domains CRUD */}
+      <Modal
+        isOpen={!!domainsClient}
+        onClose={() => setDomainsClient(null)}
+        title={`Domínios Customizados — ${domainsClient?.name}`}
+        description="Gerenciar hostnames públicos e status de certificado TLS"
         size="md"
       >
-        <div className="space-y-3">
-          {viewContactsClient?.contacts && viewContactsClient.contacts.length > 0 ? (
-            viewContactsClient.contacts.map((contact) => (
-              <div
-                key={contact.id}
-                className="rounded-lg border border-line bg-paper/30 p-3.5 space-y-1.5"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="font-semibold text-xs text-ink">{contact.name}</span>
-                  <Badge variant="neutral" className="text-[9px]">
-                    {contact.contact_type === "primary"
-                      ? "Principal"
-                      : contact.contact_type === "technical"
-                      ? "TI / Técnico"
-                      : "Faturamento"}
-                  </Badge>
-                </div>
-                <div className="flex items-center gap-2 text-xs text-muted">
-                  <Mail className="h-3 w-3 text-green" />
-                  <span>{contact.email}</span>
-                </div>
-                {contact.phone && (
-                  <div className="flex items-center gap-2 text-xs text-muted">
-                    <Phone className="h-3 w-3 text-green" />
-                    <span>{contact.phone}</span>
-                  </div>
-                )}
-              </div>
-            ))
-          ) : (
-            <div className="py-6 text-center text-xs text-muted">
-              Nenhum contato cadastrado para este inquilino.
-            </div>
+        <div className="space-y-4">
+          {modalError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-xs text-red">{modalError}</div>
           )}
+
+          <div className="space-y-2 max-h-56 overflow-y-auto">
+            {(domainsClient?.domains ?? []).length === 0 ? (
+              <div className="text-xs text-muted text-center py-4">Nenhum domínio customizado vinculado.</div>
+            ) : (
+              (domainsClient?.domains ?? []).map((dom) => (
+                <div
+                  key={dom.id}
+                  className="rounded border border-line p-2.5 flex items-center justify-between gap-2 text-xs"
+                >
+                  <div>
+                    <div className="font-mono font-bold text-ink">{dom.hostname}</div>
+                    <div className="text-[10px] text-muted">
+                      Verificação: {dom.verification_status} · TLS: {dom.certificate_status}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {dom.verification_status !== "verified" && domainsClient && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-[11px]"
+                        onClick={async () => {
+                          const r = await verifyTenantDomainAction(domainsClient.id, dom.id);
+                          if (!r.success) setModalError(r.error);
+                          else await loadClients();
+                        }}
+                      >
+                        Verificar
+                      </Button>
+                    )}
+                    {domainsClient && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 w-7 p-0 text-red hover:bg-red/10"
+                        onClick={async () => {
+                          const r = await deleteTenantDomainAction(domainsClient.id, dom.id);
+                          if (!r.success) setModalError(r.error);
+                          else await loadClients();
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+
+          <form onSubmit={handleAddDomain} className="border-t border-line pt-3 flex items-end gap-2">
+            <div className="flex-1">
+              <Input
+                label="Novo Hostname"
+                placeholder="ex: gabinete.camaramanhua.mg.gov.br"
+                value={newHostname}
+                onChange={(e) => setNewHostname(e.target.value)}
+                required
+              />
+            </div>
+            <Button type="submit" variant="primary" size="sm" disabled={saving}>
+              Adicionar
+            </Button>
+          </form>
         </div>
+      </Modal>
+
+      {/* Modal: Hard Delete Confirmation */}
+      <Modal
+        isOpen={!!deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        title="Excluir Inquilino Definitivamente"
+        description="Esta operação remove permanentemente o tenant e a organização operacional vinculada."
+        size="md"
+      >
+        <form onSubmit={handleHardDeleteTenant} className="space-y-4 text-xs">
+          {modalError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-red">{modalError}</div>
+          )}
+          <div className="p-3 rounded border border-red/30 bg-red/5 text-ink space-y-1">
+            <p className="font-bold text-red">Ação Irreversível!</p>
+            <p>
+              Para confirmar a exclusão de <strong>{deleteTarget?.name}</strong>, digite o slug exato:{" "}
+              <code className="font-mono font-bold">{deleteTarget?.slug}</code>
+            </p>
+          </div>
+          <Input
+            label="Confirme o slug do inquilino *"
+            placeholder={deleteTarget?.slug}
+            value={confirmSlug}
+            onChange={(e) => setConfirmSlug(e.target.value)}
+            required
+          />
+          <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            <Button type="button" variant="outline" size="sm" onClick={() => setDeleteTarget(null)}>
+              Cancelar
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled={saving || confirmSlug.trim().toLowerCase() !== (deleteTarget?.slug || "").toLowerCase()}
+              className="bg-red hover:bg-red/90 text-white"
+            >
+              {saving ? "Excluindo..." : "Confirmar Exclusão Definitiva"}
+            </Button>
+          </div>
+        </form>
       </Modal>
     </MasterShell>
   );

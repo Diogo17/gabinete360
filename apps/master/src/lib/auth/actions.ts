@@ -2,8 +2,55 @@
 
 import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
-import { createClient } from "../supabase/server";
-import { findActiveMasterAdmin, type ActiveMasterAdmin } from "./master-admin";
+import { randomUUID } from "crypto";
+import { createAdminClient, createClient } from "../supabase/server";
+import { cpQuery } from "../supabase/control-plane";
+import {
+  findActiveMasterAdmin,
+  updateMasterAdminLastLogin,
+  type ActiveMasterAdmin,
+} from "./master-admin";
+
+function sanitizeMasterRedirectPath(nextPath?: string | null): string {
+  if (!nextPath) return "/";
+  const trimmed = nextPath.trim();
+  if (
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//") ||
+    trimmed.startsWith("/login") ||
+    trimmed.startsWith("/mfa") ||
+    trimmed.startsWith("/auth")
+  ) {
+    return "/";
+  }
+  return trimmed;
+}
+
+async function auditAuthEvent(params: {
+  actorAdminId?: string | null;
+  action: string;
+  result: "success" | "denied" | "failure";
+  reason?: string;
+  metadata?: Record<string, unknown>;
+}) {
+  try {
+    if (!process.env.SUPABASE_SERVICE_ROLE_KEY) return;
+    const adminClient = await createAdminClient();
+    await cpQuery(adminClient, "platform_audit_events", (t) =>
+      t.insert({
+        actor_admin_id: params.actorAdminId || null,
+        action: params.action,
+        resource_type: "master_auth",
+        request_id: `req_${randomUUID().slice(0, 12)}`,
+        result: params.result,
+        reason: params.reason || null,
+        metadata_minimized: params.metadata || {},
+      })
+    );
+  } catch {
+    // Auditoria best-effort no fluxo de autenticação
+  }
+}
 
 export interface MasterAuthResult {
   success: boolean;
@@ -21,6 +68,7 @@ export async function enrollMasterMfa(): Promise<{
   qrCode?: string;
   secret?: string;
   factorId?: string;
+  alreadyEnrolled?: boolean;
   error?: string;
 }> {
   const supabase = await createClient();
@@ -29,9 +77,25 @@ export async function enrollMasterMfa(): Promise<{
     return { success: false, error: "Sessão expirada. Faça login novamente." };
   }
 
+  const { data: factors } = await supabase.auth.mfa.listFactors();
+  const verifiedFactor = factors?.totp?.find((f) => f.status === "verified");
+  if (verifiedFactor) {
+    return {
+      success: false,
+      alreadyEnrolled: true,
+      error: "Seu autenticador TOTP já está ativo. Insira o código de 6 dígitos ou solicite o reset MFA a um Super Admin.",
+    };
+  }
+
+  for (const unverified of factors?.totp ?? []) {
+    if (unverified.status !== "verified") {
+      await supabase.auth.mfa.unenroll({ factorId: unverified.id }).catch(() => {});
+    }
+  }
+
   const { data, error } = await supabase.auth.mfa.enroll({
     factorType: "totp",
-    friendlyName: "Gabinete 360 Master",
+    friendlyName: `Gabinete 360 Master (${Date.now()})`,
   });
 
   if (error || !data) {
@@ -52,6 +116,7 @@ export async function enrollMasterMfa(): Promise<{
 export async function adminLogin(formData: FormData): Promise<MasterAuthResult> {
   const email = formData.get("email")?.toString().trim();
   const password = formData.get("password")?.toString();
+  const redirectedFrom = sanitizeMasterRedirectPath(formData.get("redirectedFrom")?.toString());
 
   if (!email || !password) {
     return { success: false, error: "Informe credenciais de administrador." };
@@ -64,6 +129,12 @@ export async function adminLogin(formData: FormData): Promise<MasterAuthResult> 
   });
 
   if (error || !data?.user) {
+    await auditAuthEvent({
+      action: "admin.login_step1_password",
+      result: "failure",
+      reason: error?.message || "Credenciais inválidas",
+      metadata: { email },
+    });
     return {
       success: false,
       error: error?.message || "Acesso administrativo negado.",
@@ -80,6 +151,12 @@ export async function adminLogin(formData: FormData): Promise<MasterAuthResult> 
   }
 
   if (!adminCheck.admin) {
+    await auditAuthEvent({
+      action: "admin.login_step1_password",
+      result: "denied",
+      reason: "Usuário não possui perfil ativo em platform_admins",
+      metadata: { email, auth_user_id: data.user.id },
+    });
     await supabase.auth.signOut();
     return {
       success: false,
@@ -87,14 +164,24 @@ export async function adminLogin(formData: FormData): Promise<MasterAuthResult> 
     };
   }
 
+  await auditAuthEvent({
+    actorAdminId: adminCheck.admin.id,
+    action: "admin.login_step1_password",
+    result: "success",
+    metadata: { email: adminCheck.admin.email },
+  });
+
   // Redirect to MFA step 2 challenge (verificação real via Supabase AAL2)
+  if (redirectedFrom && redirectedFrom !== "/") {
+    redirect(`/mfa?redirectedFrom=${encodeURIComponent(redirectedFrom)}`);
+  }
   redirect("/mfa");
 }
 
 /**
  * Verify TOTP 6-digit MFA challenge code.
  */
-export async function verifyMfa(code: string): Promise<MasterAuthResult> {
+export async function verifyMfa(code: string, redirectedFrom?: string | null): Promise<MasterAuthResult> {
   const sanitizedCode = code.trim().replace(/\s+/g, "");
 
   if (!sanitizedCode || sanitizedCode.length !== 6 || !/^\d{6}$/.test(sanitizedCode)) {
@@ -108,6 +195,7 @@ export async function verifyMfa(code: string): Promise<MasterAuthResult> {
 
   // Try verifying with Supabase MFA if factors exist
   if (user) {
+    const adminCheck = await findActiveMasterAdmin(user.id);
     const { data: factors, error: listErr } = await supabase.auth.mfa.listFactors();
     if (listErr) {
       return { success: false, error: "Erro ao consultar fatores MFA do usuário." };
@@ -133,7 +221,23 @@ export async function verifyMfa(code: string): Promise<MasterAuthResult> {
       });
 
       if (verifyRes.error) {
+        await auditAuthEvent({
+          actorAdminId: adminCheck.admin?.id,
+          action: "admin.mfa_verify",
+          result: "failure",
+          reason: "Código TOTP inválido ou expirado",
+        });
         return { success: false, error: "Código TOTP inválido ou expirado." };
+      }
+
+      if (adminCheck.admin) {
+        await updateMasterAdminLastLogin(adminCheck.admin.id);
+        await auditAuthEvent({
+          actorAdminId: adminCheck.admin.id,
+          action: "admin.mfa_verified",
+          result: "success",
+          metadata: { factor_id: totpFactor.id },
+        });
       }
     } else {
       // Usuário autenticado sem fator TOTP cadastrado — precisa configurar QR Code
@@ -158,7 +262,7 @@ export async function verifyMfa(code: string): Promise<MasterAuthResult> {
     maxAge: 3600 * 8,
   });
 
-  redirect("/");
+  redirect(sanitizeMasterRedirectPath(redirectedFrom));
 }
 
 /**
@@ -166,6 +270,19 @@ export async function verifyMfa(code: string): Promise<MasterAuthResult> {
  */
 export async function adminSignOut(): Promise<void> {
   const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (user) {
+    const adminCheck = await findActiveMasterAdmin(user.id);
+    if (adminCheck.admin) {
+      await auditAuthEvent({
+        actorAdminId: adminCheck.admin.id,
+        action: "admin.logout",
+        result: "success",
+      });
+    }
+  }
   await supabase.auth.signOut();
 
   const cookieStore = await cookies();

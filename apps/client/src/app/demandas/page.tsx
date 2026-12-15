@@ -50,9 +50,11 @@ export default function DemandasPage() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [uiState, setUiState] = useState<"normal" | "loading" | "empty" | "error">("loading");
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const loadDemands = useCallback(async () => {
     setUiState("loading");
+    setActionError(null);
     try {
       const res = await getDemandsAction();
       if (!res.success) {
@@ -68,14 +70,14 @@ export default function DemandasPage() {
         preferred_channel: d.source_channel === "portal" ? "in_person" : "whatsapp",
         title: d.title,
         description: d.description || "",
-        category: "outros",
+        category: (d.demand_categories?.category_key || d.category_key || "outros") as any,
         priority: (d.priority || "medium") as any,
         status: d.status as any,
         classification: (d.classification || "internal") as any,
         neighborhood: d.location_text || "Não informado",
         location_text: d.location_text || "Não informado",
-        assigned_to: "",
-        assigned_name: "Equipe",
+        assigned_to: d.demand_assignments?.[0]?.membership_id || "",
+        assigned_name: d.demand_assignments?.some((a: any) => !a.ended_at) ? "Atribuída" : "Equipe",
         due_at: d.due_at || new Date(Date.now() + 5 * 24 * 60 * 60 * 1000).toISOString(),
         events: [],
         created_at: d.created_at,
@@ -204,6 +206,7 @@ export default function DemandasPage() {
   };
 
   const handleStatusChange = async (id: string, newStatus: DemoDemand["status"]) => {
+    setActionError(null);
     const previous = demands;
     const previousSelected = selectedDemand;
 
@@ -218,6 +221,7 @@ export default function DemandasPage() {
     if (!res.success) {
       setDemands(previous);
       setSelectedDemand(previousSelected);
+      setActionError(res.error || "Não foi possível atualizar o status da demanda.");
     }
   };
 
@@ -265,30 +269,27 @@ export default function DemandasPage() {
       }
     >
       <div className="space-y-6">
-        {/* Banner de Demonstração */}
-        <div className="bg-mint/40 border border-green/20 rounded-lg p-3 text-xs text-green flex items-center justify-between">
+        {/* Cabeçalho do Módulo */}
+        <div className="bg-mint/40 border border-green/20 rounded-lg p-3 text-xs text-green flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <Inbox className="h-4 w-4" />
+            <Inbox className="h-4 w-4 shrink-0" />
             <span>
               <strong>Módulo de Demandas e Atendimentos</strong> — Gestão centralizada de solicitações de munícipes com protocolos auditáveis.
             </span>
           </div>
-          <div className="flex items-center gap-1">
-            <span className="text-[10px] text-muted">Alternar estado UI:</span>
-            <Button size="sm" variant={uiState === "normal" ? "secondary" : "ghost"} onClick={() => setUiState("normal")}>
-              Normal
-            </Button>
-            <Button size="sm" variant={uiState === "loading" ? "secondary" : "ghost"} onClick={() => setUiState("loading")}>
-              Carregando
-            </Button>
-            <Button size="sm" variant={uiState === "empty" ? "secondary" : "ghost"} onClick={() => setUiState("empty")}>
-              Vazio
-            </Button>
-            <Button size="sm" variant={uiState === "error" ? "secondary" : "ghost"} onClick={() => setUiState("error")}>
-              Erro
-            </Button>
-          </div>
+          <Button size="sm" variant="ghost" onClick={loadDemands} className="whitespace-nowrap shrink-0">
+            <RefreshCw className="h-3.5 w-3.5 mr-1" /> Atualizar
+          </Button>
         </div>
+
+        {actionError && (
+          <div className="p-3 rounded-lg border border-red/30 bg-red/5 text-xs text-red flex items-center justify-between gap-2">
+            <span>{actionError}</span>
+            <button type="button" onClick={() => setActionError(null)} className="underline font-semibold cursor-pointer">
+              Fechar
+            </button>
+          </div>
+        )}
 
         {/* Barra de Filtros e Busca */}
         <Card>
@@ -305,20 +306,23 @@ export default function DemandasPage() {
                 />
               </div>
               <div className="flex items-center gap-2">
-                <select
+                <Select
+                  aria-label="Filtrar por categoria"
                   value={categoryFilter}
                   onChange={(e) => setCategoryFilter(e.target.value)}
-                  className="border border-line rounded-lg px-3 py-2 text-sm bg-white focus:outline-none focus:ring-1 focus:ring-green"
-                >
-                  <option value="all">Todas as Categorias</option>
-                  <option value="iluminacao">Iluminação Pública</option>
-                  <option value="saude">Saúde / UBS</option>
-                  <option value="educacao">Educação / Escolas</option>
-                  <option value="zeladoria">Zeladoria / Pavimentação</option>
-                  <option value="saneamento">Saneamento Básico</option>
-                  <option value="transporte">Transporte / Trânsito</option>
-                  <option value="seguranca">Segurança</option>
-                </select>
+                  className="min-w-[200px]"
+                  options={[
+                    { value: "all", label: "Todas as Categorias" },
+                    { value: "iluminacao", label: "Iluminação Pública" },
+                    { value: "saude", label: "Saúde / UBS" },
+                    { value: "educacao", label: "Educação / Escolas" },
+                    { value: "zeladoria", label: "Zeladoria / Pavimentação" },
+                    { value: "saneamento", label: "Saneamento Básico" },
+                    { value: "transporte", label: "Transporte / Trânsito" },
+                    { value: "seguranca", label: "Segurança" },
+                    { value: "outros", label: "Outros Assuntos" },
+                  ]}
+                />
               </div>
             </div>
 
@@ -374,7 +378,7 @@ export default function DemandasPage() {
             title="Falha ao carregar atendimentos"
             message="Ocorreu um erro ao sincronizar com a base operacional. Tente novamente."
             retryLabel="Tentar Novamente"
-            onRetry={() => setUiState("normal")}
+            onRetry={loadDemands}
           />
         )}
 
@@ -531,7 +535,7 @@ export default function DemandasPage() {
                       </div>
                       <div className="p-2 bg-paper rounded border border-line">
                         <span className="text-muted block text-[10px]">Responsável:</span>
-                        <strong className="text-ink">{selectedDemand.assigned_name || "Ana Souza"}</strong>
+                        <strong className="text-ink">{selectedDemand.assigned_name || "Equipe"}</strong>
                       </div>
                       <div className="p-2 bg-paper rounded border border-line">
                         <span className="text-muted block text-[10px]">Categoria:</span>

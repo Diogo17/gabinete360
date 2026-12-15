@@ -36,6 +36,7 @@ export interface TopbarProps extends React.HTMLAttributes<HTMLElement> {
   onMobileMenuClick?: () => void;
   onLogoutClick?: () => void;
   onProfileClick?: () => void;
+  onBreadcrumbClick?: (crumb: BreadcrumbCrumb) => void;
   actions?: React.ReactNode;
   showDemoWatermark?: boolean;
 }
@@ -57,6 +58,7 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
       onMobileMenuClick,
       onLogoutClick,
       onProfileClick,
+      onBreadcrumbClick,
       actions,
       showDemoWatermark = true,
       ...props
@@ -156,16 +158,30 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
               {breadcrumbs.map((crumb, idx) => (
                 <React.Fragment key={idx}>
                   {idx > 0 && <span className="text-muted/60">/</span>}
-                  <span
-                    className={cn(
-                      "truncate font-medium text-[11px] sm:text-xs",
-                      crumb.current
-                        ? "font-bold text-foreground"
-                        : "text-muted hover:text-foreground transition-colors cursor-pointer"
-                    )}
-                  >
-                    {crumb.label}
-                  </span>
+                  {crumb.href && !crumb.current ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onBreadcrumbClick) {
+                          onBreadcrumbClick(crumb);
+                        } else if (crumb.href) {
+                          window.location.assign(crumb.href);
+                        }
+                      }}
+                      className="truncate font-medium text-[11px] sm:text-xs text-muted hover:text-foreground transition-colors cursor-pointer"
+                    >
+                      {crumb.label}
+                    </button>
+                  ) : (
+                    <span
+                      className={cn(
+                        "truncate font-medium text-[11px] sm:text-xs",
+                        crumb.current ? "font-bold text-foreground" : "text-muted"
+                      )}
+                    >
+                      {crumb.label}
+                    </span>
+                  )}
                 </React.Fragment>
               ))}
             </nav>

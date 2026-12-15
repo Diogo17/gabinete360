@@ -1,7 +1,40 @@
 import { randomUUID } from "crypto";
 import { getMasterAdminSession } from "../auth/actions";
+import { type ActiveMasterAdmin } from "../auth/master-admin";
 import { createAdminClient } from "../supabase/server";
 import { cpQuery } from "../supabase/control-plane";
+
+export const MASTER_PERMISSIONS = {
+  READ: "control_plane.read",
+  TENANTS_MANAGE: "tenants.manage",
+  ORGANIZATIONS_MANAGE: "organizations.manage",
+  PLANS_MANAGE: "plans.manage",
+  ADMINS_MANAGE: "admins.manage",
+  PROVISIONING_EXECUTE: "provisioning.execute",
+  MONITORING_MANAGE: "monitoring.manage",
+  AUDIT_READ: "audit.read",
+  SUPPORT_JIT_REQUEST: "support.jit.request",
+  SUPPORT_JIT_APPROVE: "support.jit.approve",
+  SETTINGS_MANAGE: "settings.manage",
+} as const;
+
+export type MasterPermissionKey = (typeof MASTER_PERMISSIONS)[keyof typeof MASTER_PERMISSIONS];
+
+export function hasMasterPermission(
+  admin: Pick<ActiveMasterAdmin, "roleKeys" | "permissions"> | null | undefined,
+  requiredPermission?: string
+): boolean {
+  if (!admin) return false;
+  if (!requiredPermission) return true;
+  if (
+    admin.roleKeys?.includes("super_admin") ||
+    admin.roleKeys?.includes("platform_super_admin") ||
+    admin.permissions?.includes("*")
+  ) {
+    return true;
+  }
+  return Boolean(admin.permissions?.includes(requiredPermission));
+}
 
 export interface AdminCriticalCheckParams {
   email: string;
@@ -26,7 +59,7 @@ export function executeAdminCriticalAction(admin: AdminCriticalCheckParams) {
 /**
  * Server-side guard to verify current caller is an authenticated, active Master Admin with AAL2 MFA verified.
  */
-export async function requireMasterAdmin() {
+export async function requireMasterAdmin(requiredPermission?: MasterPermissionKey) {
   const { user, admin, mfaVerified } = await getMasterAdminSession();
 
   if (!user) {
@@ -39,6 +72,10 @@ export async function requireMasterAdmin() {
 
   if (!mfaVerified) {
     throw new Error("AAL2_REQUIRED: Operação crítica requer step-up MFA TOTP");
+  }
+
+  if (requiredPermission && !hasMasterPermission(admin, requiredPermission)) {
+    throw new Error(`FORBIDDEN: Permissão insuficiente (${requiredPermission}).`);
   }
 
   return {

@@ -48,7 +48,7 @@ export function ClientShell({
 }: ClientShellProps) {
   const router = useRouter();
   const pathname = usePathname();
-  const { organization, profile, parliamentaryProfile, role, isLoading } = useOrganization();
+  const { organization, profile, parliamentaryProfile, role, isLoading, loadError } = useOrganization();
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [readIds, setReadIds] = useState<string[]>([]);
 
@@ -329,11 +329,13 @@ export function ClientShell({
     { label: "Gabinete Operacional", current: true },
   ];
 
+  const waitingForInitialOrg = isLoading || (!organization && !loadError);
+
   const resolvedUserName =
     profile?.display_name ||
     parliamentaryProfile?.legislator_name ||
     organization?.parliamentarian_name ||
-    (isLoading ? "Carregando..." : "Usuário");
+    (waitingForInitialOrg ? "Carregando..." : "Usuário");
 
   const resolvedUserRole =
     profile?.institutional_role ||
@@ -342,7 +344,7 @@ export function ClientShell({
       ? `Vereador (${parliamentaryProfile.legislature_number})`
       : role
         ? MEMBERSHIP_ROLE_LABELS[role] || "Membro da Equipe"
-        : isLoading
+        : waitingForInitialOrg
           ? "Sincronizando perfil..."
           : "Membro da Equipe");
 
@@ -398,6 +400,9 @@ export function ClientShell({
       }
       navGroups={navGroups}
       breadcrumbs={defaultBreadcrumbs}
+      onBreadcrumbClick={(crumb) => {
+        if (crumb.href) router.push(crumb.href);
+      }}
       notifications={notifications}
       onNotificationItemClick={(item) => {
         markNotificationsAsRead([item.id]);

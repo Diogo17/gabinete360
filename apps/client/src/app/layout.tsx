@@ -99,7 +99,7 @@ export default function RootLayout({
         <OrganizationProvider>
           {children}
         </OrganizationProvider>
-        <Analytics />
+        {process.env.VERCEL === "1" && <Analytics />}
       </body>
     </html>
   );

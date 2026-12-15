@@ -457,7 +457,7 @@ export default function TarefasPage() {
                       value={t.status}
                       disabled={busyTaskId === t.id}
                       onChange={(e) => handleStatusChange(t, e.target.value as DbTaskStatus)}
-                      className="text-[11px] border border-line rounded px-1.5 py-0.5 bg-paper text-ink"
+                      className="appearance-none text-[11px] border border-line rounded px-2 py-1 bg-paper text-ink cursor-pointer"
                     >
                       <option value="todo">A fazer</option>
                       <option value="in_progress">Em andamento</option>

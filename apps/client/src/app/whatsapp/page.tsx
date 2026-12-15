@@ -75,7 +75,7 @@ export default function WhatsAppPage() {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  const loadInbox = useCallback(async (targetGabineteId: string, syncRemote = false) => {
+    const loadInbox = useCallback(async (targetGabineteId: string, syncRemote = false) => {
     setSyncing(true);
     try {
       const res = await fetch(
@@ -84,7 +84,11 @@ export default function WhatsAppPage() {
         }`,
         { cache: "no-store" }
       );
-      if (!res.ok) return;
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        if (errData?.error) setError(errData.error);
+        return;
+      }
       const data = await res.json();
       if (Array.isArray(data.contacts)) {
         setContacts(data.contacts);
@@ -116,7 +120,11 @@ export default function WhatsAppPage() {
           }`,
           { cache: "no-store" }
         );
-        if (!res.ok) return;
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          if (withPing && errData?.error) setError(errData.error);
+          return;
+        }
         const data = await res.json();
         if (data.ping) setPingResult(data.ping as PingInfo);
         if (data.phoneNumber) setConnectedPhone(data.phoneNumber);
@@ -137,7 +145,7 @@ export default function WhatsAppPage() {
           setStatus("disconnected");
         }
       } catch {
-        // Ignora erro transitório de polling
+        if (withPing) setError("Falha de conexão ao testar status do WhatsApp.");
       } finally {
         if (withPing) setPinging(false);
       }
@@ -145,12 +153,12 @@ export default function WhatsAppPage() {
     [loadInbox]
   );
 
-  // Resolve gabineteId (do contexto ou da membership) e carrega estado inicial + Realtime
+  // 1. Resolve gabineteId a partir do contexto ativo ou membership
   useEffect(() => {
     const supabase = createClient();
     let active = true;
 
-    async function init() {
+    async function resolveGabinete() {
       let gabId = organization?.id ?? null;
       if (!gabId) {
         const {
@@ -170,21 +178,35 @@ export default function WhatsAppPage() {
           gabId = membership?.organization_id ?? null;
         }
       }
-
-      if (!active || !gabId) return;
-      setGabineteId(gabId);
-
-      await checkStatus(gabId, true);
-      await loadInbox(gabId, true);
+      if (active && gabId) {
+        setGabineteId(gabId);
+      }
     }
 
-    init();
+    resolveGabinete();
+    return () => {
+      active = false;
+    };
+  }, [organization?.id]);
+
+  // 2. Carrega status inicial + inbox + Realtime filtrado estritamente por gabineteId
+  useEffect(() => {
+    if (!gabineteId) return;
+    const supabase = createClient();
+
+    void checkStatus(gabineteId, true);
+    void loadInbox(gabineteId, true);
 
     const channel = supabase
-      .channel("whatsapp-realtime")
+      .channel(`whatsapp-realtime-${gabineteId}`)
       .on(
         "postgres_changes",
-        { event: "*", schema: "public", table: "whatsapp_instances" },
+        {
+          event: "*",
+          schema: "public",
+          table: "whatsapp_instances",
+          filter: `gabinete_id=eq.${gabineteId}`,
+        },
         (payload) => {
           const row = payload.new as {
             gabinete_id?: string;
@@ -194,7 +216,7 @@ export default function WhatsAppPage() {
             pairing_code?: string | null;
           };
           if (row.gabinete_id && row.gabinete_id !== gabineteId) return;
-          if (row.phone_number) setConnectedPhone(row.phone_number);
+          if (row.phone_number !== undefined) setConnectedPhone(row.phone_number);
           if (row.status) {
             setStatus(row.status as "disconnected" | "connecting" | "connected");
           }
@@ -204,10 +226,15 @@ export default function WhatsAppPage() {
       )
       .on(
         "postgres_changes",
-        { event: "*", schema: "public", table: "whatsapp_contacts" },
+        {
+          event: "*",
+          schema: "public",
+          table: "whatsapp_contacts",
+          filter: `gabinete_id=eq.${gabineteId}`,
+        },
         (payload) => {
           const c = payload.new as Contact & { gabinete_id?: string };
-          if (!c?.id) return;
+          if (!c?.id || (c.gabinete_id && c.gabinete_id !== gabineteId)) return;
           setContacts((prev) => {
             const exists = prev.some((item) => item.id === c.id);
             const next = exists
@@ -219,9 +246,15 @@ export default function WhatsAppPage() {
       )
       .on(
         "postgres_changes",
-        { event: "INSERT", schema: "public", table: "whatsapp_messages" },
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "whatsapp_messages",
+          filter: `gabinete_id=eq.${gabineteId}`,
+        },
         (payload) => {
-          const msg = payload.new as Message;
+          const msg = payload.new as Message & { gabinete_id?: string };
+          if (msg.gabinete_id && msg.gabinete_id !== gabineteId) return;
           if (selectedContactRef.current?.id === msg.contact_id) {
             setMessages((prev) =>
               prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]
@@ -232,10 +265,9 @@ export default function WhatsAppPage() {
       .subscribe();
 
     return () => {
-      active = false;
       supabase.removeChannel(channel);
     };
-  }, [organization?.id, gabineteId, checkStatus, loadInbox]);
+  }, [gabineteId, checkStatus, loadInbox]);
 
   // Polling frequente enquanto estiver pareando (2.5s) e heartbeat leve quando conectado (25s)
   useEffect(() => {
@@ -379,29 +411,37 @@ export default function WhatsAppPage() {
         { label: "WhatsApp Inbox", current: true },
       ]}
       topbarActions={
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             disabled={!gabineteId || pinging}
             onClick={() => gabineteId && checkStatus(gabineteId, true)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-line bg-white px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-paper disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-md border border-line bg-card px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-paper disabled:opacity-50 whitespace-nowrap"
           >
-            {pinging ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wifi className="h-3.5 w-3.5 text-green" />}
+            {pinging ? <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" /> : <Wifi className="h-3.5 w-3.5 text-green shrink-0" />}
             Testar Ping
           </button>
           <button
             type="button"
             disabled={!gabineteId || syncing}
             onClick={() => gabineteId && loadInbox(gabineteId, true)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-line bg-white px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-paper disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-md border border-line bg-card px-2.5 py-1.5 text-xs font-medium text-ink hover:bg-paper disabled:opacity-50 whitespace-nowrap"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+            <RefreshCw className={`h-3.5 w-3.5 shrink-0 ${syncing ? "animate-spin" : ""}`} />
             Sincronizar
           </button>
         </div>
       }
     >
       <div className="mx-auto max-w-6xl space-y-5">
+        {error && (
+          <div className="p-3 rounded-lg border border-red/30 bg-red/5 text-xs text-red flex items-center justify-between gap-2">
+            <span>{error}</span>
+            <button type="button" onClick={() => setError(null)} className="underline font-semibold cursor-pointer">
+              Fechar
+            </button>
+          </div>
+        )}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h1 className="font-heading text-2xl font-extrabold tracking-tight text-ink">

@@ -78,8 +78,20 @@ export default function ClientDashboardPage() {
   const [demandsList, setDemandsList] = useState<DashboardDemand[]>([]);
   const [agendaEvents, setAgendaEvents] = useState<DashboardAgendaEvent[]>([]);
   const [activeTasksCount, setActiveTasksCount] = useState(0);
+  const [openDemandsTotal, setOpenDemandsTotal] = useState(0);
+  const [urgentDemandsTotal, setUrgentDemandsTotal] = useState(0);
+  const [todayEventsCount, setTodayEventsCount] = useState(0);
   const [dailySummary, setDailySummary] = useState<string | null>(null);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
   const [loadingSummary, setLoadingSummary] = useState(false);
+  const [todayLabel, setTodayLabel] = useState<string>("Agenda do Dia");
+  const [isSubmittingDemand, setIsSubmittingDemand] = useState(false);
+
+  useEffect(() => {
+    setTodayLabel(
+      new Date().toLocaleDateString("pt-BR", { day: "numeric", month: "long", weekday: "long" })
+    );
+  }, []);
 
   const territorialStats = React.useMemo(() => {
     const counts = new Map<string, number>();
@@ -101,20 +113,29 @@ export default function ClientDashboardPage() {
 
   const handleGenerateSummary = async () => {
     setLoadingSummary(true);
+    setSummaryError(null);
     setDailySummary("");
     try {
       const res = await fetch("/api/ia/assist", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          organizationId: organization?.id,
           action: "daily_summary",
-          content: `Demandas abertas: ${demandsList.length}. Compromissos próximos: ${agendaEvents.length}.`,
+          content: `Demandas abertas: ${openDemandsTotal}. Urgentes: ${urgentDemandsTotal}. Compromissos de hoje: ${todayEventsCount}. Próximos eventos: ${agendaEvents.length}.`,
           stream: true,
         }),
       });
 
+      if (!res.ok) {
+        const errPayload = await res.json().catch(() => ({}));
+        setDailySummary(null);
+        setSummaryError(errPayload?.error || "Não foi possível gerar o resumo com IA agora.");
+        return;
+      }
+
       const contentType = res.headers.get("content-type") || "";
-      if (res.ok && contentType.includes("text/event-stream") && res.body) {
+      if (contentType.includes("text/event-stream") && res.body) {
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
         let buffer = "";
@@ -143,13 +164,23 @@ export default function ClientDashboardPage() {
             }
           }
         }
+        if (!accumulated.trim()) {
+          setDailySummary(null);
+          setSummaryError("O provedor de IA não retornou conteúdo para o resumo.");
+        }
         return;
       }
 
       const data = await res.json();
-      if (res.ok && data.result) {
+      if (data.result) {
         setDailySummary(data.result);
+      } else {
+        setDailySummary(null);
+        setSummaryError("O provedor de IA não retornou conteúdo para o resumo.");
       }
+    } catch {
+      setDailySummary(null);
+      setSummaryError("Erro de comunicação ao acionar o Assistente IA.");
     } finally {
       setLoadingSummary(false);
     }
@@ -165,6 +196,9 @@ export default function ClientDashboardPage() {
       setDemandsList([]);
       setAgendaEvents([]);
       setActiveTasksCount(0);
+      setOpenDemandsTotal(0);
+      setUrgentDemandsTotal(0);
+      setTodayEventsCount(0);
       setUiState("normal");
       return;
     }
@@ -172,20 +206,41 @@ export default function ClientDashboardPage() {
     setUiState("loading");
     try {
       const supabase = createClient();
-      const [demandsRes, agendaRes, tasksRes] = await Promise.all([
+      const now = new Date();
+      const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).toISOString();
+      const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).toISOString();
+
+      const [demandsRes, openCountRes, urgentCountRes, agendaRes, todayAgendaCountRes, tasksRes] = await Promise.all([
         supabase
           .from("demands")
-          .select("id, protocol, title, status, priority, location_text")
+          .select("id, protocol, title, status, priority, location_text, source_channel, demand_assignments(membership_id, ended_at)")
           .eq("organization_id", organization.id)
           .order("created_at", { ascending: false })
           .limit(20),
         supabase
+          .from("demands")
+          .select("id", { count: "exact", head: true })
+          .eq("organization_id", organization.id)
+          .in("status", ["received", "triage", "in_progress", "waiting"]),
+        supabase
+          .from("demands")
+          .select("id", { count: "exact", head: true })
+          .eq("organization_id", organization.id)
+          .eq("priority", "urgent")
+          .in("status", ["received", "triage", "in_progress", "waiting"]),
+        supabase
           .from("agenda_events")
           .select("id, title, starts_at, location, visibility")
           .eq("organization_id", organization.id)
-          .gte("starts_at", new Date().toISOString())
+          .gte("starts_at", startOfToday)
           .order("starts_at", { ascending: true })
-          .limit(3),
+          .limit(4),
+        supabase
+          .from("agenda_events")
+          .select("id", { count: "exact", head: true })
+          .eq("organization_id", organization.id)
+          .gte("starts_at", startOfToday)
+          .lte("starts_at", endOfToday),
         supabase
           .from("tasks")
           .select("id, status")
@@ -199,6 +254,9 @@ export default function ClientDashboardPage() {
         setDemandsList([]);
         setAgendaEvents((agendaRes.data || []) as DashboardAgendaEvent[]);
         setActiveTasksCount(tasksRes.error ? 0 : (tasksRes.data || []).length);
+        setOpenDemandsTotal(0);
+        setUrgentDemandsTotal(0);
+        setTodayEventsCount(todayAgendaCountRes.count ?? 0);
         setUiState("normal");
         return;
       }
@@ -210,19 +268,25 @@ export default function ClientDashboardPage() {
         status: d.status || "received",
         priority: d.priority || "normal",
         neighborhood: d.location_text || "Não informado",
-        preferred_channel: "presencial",
-        assigned_name: "Equipe",
+        preferred_channel: d.source_channel === "portal" ? "portal" : d.source_channel === "whatsapp" ? "whatsapp" : "presencial",
+        assigned_name: d.demand_assignments?.some((a: any) => !a.ended_at) ? "Atribuída" : "Equipe",
       }));
 
       setDemandsList(mappedDemands);
       setAgendaEvents((agendaRes.data || []) as DashboardAgendaEvent[]);
       setActiveTasksCount(tasksRes.error ? 0 : (tasksRes.data || []).length);
+      setOpenDemandsTotal(openCountRes.count ?? mappedDemands.filter((d) => ["received", "triage", "in_progress", "waiting"].includes(d.status)).length);
+      setUrgentDemandsTotal(urgentCountRes.count ?? mappedDemands.filter((d) => d.priority === "urgent").length);
+      setTodayEventsCount(todayAgendaCountRes.count ?? (agendaRes.data || []).length);
       setUiState("normal");
     } catch {
       // Fallback resiliente: nunca trava a página inteira em tela de erro
       setDemandsList([]);
       setAgendaEvents([]);
       setActiveTasksCount(0);
+      setOpenDemandsTotal(0);
+      setUrgentDemandsTotal(0);
+      setTodayEventsCount(0);
       setUiState("normal");
     }
   }, [organization?.id, isOrgLoading]);
@@ -242,6 +306,7 @@ export default function ClientDashboardPage() {
 
   const handleCreateDemand = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmittingDemand) return;
     const result = validateForm(demandSchema, {
       title: formTitle,
       category: formCategory,
@@ -257,26 +322,32 @@ export default function ClientDashboardPage() {
       return;
     }
 
-    const actionRes = await createDemandAction({
-      title: formTitle,
-      description: formDescription,
-      citizen_name: formCitizenName || "Munícipe Geral",
-      citizen_neighborhood: formNeighborhood,
-      category_key: formCategory,
-      priority: formPriority === "normal" ? "medium" : formPriority,
-    });
+    setIsSubmittingDemand(true);
+    try {
+      const actionRes = await createDemandAction({
+        title: formTitle,
+        description: formDescription,
+        citizen_name: formCitizenName || "Munícipe Geral",
+        citizen_neighborhood: formNeighborhood,
+        category_key: formCategory,
+        priority: formPriority === "normal" ? "medium" : formPriority,
+      });
 
-    if (!actionRes.success) {
-      setFormErrors({ title: actionRes.error || "Erro ao salvar atendimento." });
-      return;
+      if (!actionRes.success) {
+        setFormErrors({ title: actionRes.error || "Erro ao salvar atendimento." });
+        return;
+      }
+
+      setIsModalOpen(false);
+      setFormTitle("");
+      setFormDescription("");
+      setFormCitizenName("");
+      setFormNeighborhood("");
+      setFormErrors({});
+      await loadDashboardData();
+    } finally {
+      setIsSubmittingDemand(false);
     }
-
-    setIsModalOpen(false);
-    setFormTitle("");
-    setFormDescription("");
-    setFormCitizenName("");
-    setFormErrors({});
-    await loadDashboardData();
   };
 
   const filteredDemands = demandsList.filter((d) => {
@@ -335,6 +406,17 @@ export default function ClientDashboardPage() {
           </div>
         </div>
 
+        {summaryError && (
+          <NoticeBanner variant="warning" className="border-red/30 bg-red/5 text-red text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span>{summaryError}</span>
+              <button type="button" onClick={() => setSummaryError(null)} className="underline font-semibold cursor-pointer">
+                Fechar
+              </button>
+            </div>
+          </NoticeBanner>
+        )}
+
         {dailySummary !== null && (
           <Card className="border-green/30 bg-mint/20">
             <CardHeader className="py-2.5 px-4 border-b border-green/15 flex-row items-center justify-between">
@@ -361,7 +443,7 @@ export default function ClientDashboardPage() {
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
               <SkeletonLoader variant="card" count={4} />
             </div>
-            <div className="rounded-xl border border-line bg-white p-6 space-y-4">
+            <div className="rounded-xl border border-line bg-card p-6 space-y-4">
               <SkeletonLoader variant="text" count={2} />
               <SkeletonLoader variant="table-row" count={5} />
             </div>
@@ -369,7 +451,7 @@ export default function ClientDashboardPage() {
         )}
 
         {uiState === "empty" && (
-          <div className="rounded-xl border border-line bg-white p-8">
+          <div className="rounded-xl border border-line bg-card p-8">
             <EmptyState
               icon={<FolderOpen className="h-10 w-10 text-muted" />}
               title="Nenhum atendimento registrado"
@@ -384,7 +466,7 @@ export default function ClientDashboardPage() {
         )}
 
         {uiState === "error" && (
-          <div className="rounded-xl border border-line bg-white p-8">
+          <div className="rounded-xl border border-line bg-card p-8">
             <ErrorState
               title="Falha ao carregar indicadores do gabinete"
               message="Ocorreu um erro ao conectar com o serviço de atendimentos. Tente atualizar a página."
@@ -401,8 +483,8 @@ export default function ClientDashboardPage() {
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
               <StatCard
                 label="Atendimentos em aberto"
-                value={String(demandsList.filter((d) => d.status !== "resolved" && d.status !== "closed").length)}
-                caption="Base real do gabinete"
+                value={String(openDemandsTotal)}
+                caption={urgentDemandsTotal > 0 ? `${urgentDemandsTotal} urgentes no gabinete` : "Base real do gabinete"}
                 icon={<Inbox className="h-4 w-4" />}
               />
               <StatCard
@@ -413,8 +495,8 @@ export default function ClientDashboardPage() {
               />
               <StatCard
                 label="Agenda de hoje"
-                value={String(agendaEvents.length)}
-                caption={agendaEvents.length > 0 ? "Compromissos carregados" : "Nenhum compromisso"}
+                value={String(todayEventsCount)}
+                caption={todayEventsCount > 0 ? "Compromissos para hoje" : agendaEvents.length > 0 ? `${agendaEvents.length} próximos eventos` : "Nenhum compromisso"}
                 icon={<Calendar className="h-4 w-4" />}
               />
               <StatCard
@@ -612,9 +694,7 @@ export default function ClientDashboardPage() {
                   <CardHeader className="flex-row items-center justify-between pb-3">
                     <div>
                       <CardTitle>Agenda de Hoje</CardTitle>
-                      <p className="text-xs text-muted capitalize">
-                        {new Date().toLocaleDateString("pt-BR", { day: "numeric", month: "long", weekday: "long" })}
-                      </p>
+                      <p className="text-xs text-muted capitalize">{todayLabel}</p>
                     </div>
                     <button
                       type="button"
@@ -822,8 +902,8 @@ export default function ClientDashboardPage() {
             >
               Cancelar
             </Button>
-            <Button type="submit" variant="primary">
-              Salvar Atendimento
+            <Button type="submit" variant="primary" disabled={isSubmittingDemand}>
+              {isSubmittingDemand ? "Salvando..." : "Salvar Atendimento"}
             </Button>
           </div>
         </form>

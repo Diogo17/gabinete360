@@ -70,34 +70,54 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const geminiModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
-    const aiRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${geminiModel}:generateContent?key=${apiKey}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          systemInstruction: {
-            parts: [
-              {
-                text: "Você é o Meeting Assistant do Gabinete Digital 360°. Gere uma ata preliminar objetiva com: 1) Resumo, 2) Decisões, 3) Próximos passos e responsáveis.",
-              },
-            ],
-          },
-          contents: [{ role: "user", parts: [{ text: `Título: ${title}\n\nNotas:\n${notes}` }] }],
-          generationConfig: { temperature: 0.3, maxOutputTokens: 900 },
-        }),
-      }
+    const primaryModel = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+    const modelCandidates = Array.from(
+      new Set([
+        primaryModel,
+        "gemini-3.5-flash-lite",
+        "gemini-4-hydrogen",
+        "gemini-3.5-flash",
+      ])
     );
 
-    if (!aiRes.ok) {
+    let aiJson: any = null;
+    let lastStatus = 502;
+    for (const model of modelCandidates) {
+      const aiRes = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            systemInstruction: {
+              parts: [
+                {
+                  text: "Você é o Meeting Assistant do Gabinete Digital 360°. Gere uma ata preliminar objetiva com: 1) Resumo, 2) Decisões, 3) Próximos passos e responsáveis.",
+                },
+              ],
+            },
+            contents: [{ role: "user", parts: [{ text: `Título: ${title}\n\nNotas:\n${notes}` }] }],
+            generationConfig: { temperature: 0.3, maxOutputTokens: 900 },
+          }),
+        }
+      );
+      lastStatus = aiRes.status;
+      if (aiRes.ok) {
+        aiJson = await aiRes.json();
+        break;
+      }
+      if (![404, 429, 500, 502, 503, 504].includes(aiRes.status)) {
+        break;
+      }
+    }
+
+    if (!aiJson) {
       return NextResponse.json(
-        { error: "Falha ao gerar ata preliminar no provedor de IA." },
+        { error: `Falha ao gerar ata preliminar no provedor de IA (HTTP ${lastStatus}).` },
         { status: 502 }
       );
     }
 
-    const aiJson = await aiRes.json();
     const draftMinutes = aiJson?.candidates?.[0]?.content?.parts?.[0]?.text || "";
 
     return NextResponse.json({

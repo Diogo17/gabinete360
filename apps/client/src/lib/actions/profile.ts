@@ -181,8 +181,8 @@ export async function saveParliamentaryPortalProfile(
       return { success: false, error: saveErr.message };
     }
 
-    // Sincroniza campos públicos/identitários em organizations (melhor esforço sem bloquear caso policy restrita)
-    await supabase
+    // Sincroniza campos públicos/identitários em organizations
+    const { error: orgErr } = await supabase
       .from("organizations")
       .update({
         name: `${input.cabinetName} - ${input.municipality}/${input.state.toUpperCase()}`,
@@ -195,12 +195,19 @@ export async function saveParliamentaryPortalProfile(
       })
       .eq("id", input.organizationId);
 
+    if (orgErr) {
+      return {
+        success: false,
+        error: orgErr.message || "Falha ao sincronizar organização com o portal público.",
+      };
+    }
+
     // Sincroniza perfil pessoal quando o usuário logado é o titular
     if (membership.role === "parliamentarian" || membership.role === "owner") {
       const displayName = input.fullName
         ? `${input.fullName} (${input.legislatorName})`
         : input.legislatorName;
-      await supabase.from("profiles").upsert({
+      const { error: profErr } = await supabase.from("profiles").upsert({
         user_id: user.id,
         display_name: displayName,
         avatar_path: safeHttpUrl(input.avatarUrl, { allowRelative: true }),
@@ -210,6 +217,12 @@ export async function saveParliamentaryPortalProfile(
           : "Parlamentar",
         updated_at: nowIso,
       });
+      if (profErr) {
+        return {
+          success: false,
+          error: profErr.message || "Perfil parlamentar salvo, mas houve erro ao atualizar seu perfil pessoal.",
+        };
+      }
     }
 
     revalidatePath("/");

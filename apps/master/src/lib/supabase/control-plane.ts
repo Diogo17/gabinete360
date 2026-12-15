@@ -1,6 +1,6 @@
-import { createAdminClient } from "./server";
+import { randomUUID } from "crypto";
+import { createAdminClient, createClient } from "./server";
 import { findActiveMasterAdmin, type ActiveMasterAdmin } from "../auth/master-admin";
-import { createClient } from "./server";
 
 export function isMissingSchemaOrRelation(err: { code?: string; message?: string } | null): boolean {
   if (!err) return false;
@@ -53,7 +53,19 @@ export interface VerifiedMasterContext {
   adminClient: Awaited<ReturnType<typeof createAdminClient>>;
 }
 
-export async function requireVerifiedMasterContext(): Promise<
+function hasPerm(admin: ActiveMasterAdmin, requiredPermission?: string): boolean {
+  if (!requiredPermission) return true;
+  if (
+    admin.roleKeys?.includes("super_admin") ||
+    admin.roleKeys?.includes("platform_super_admin") ||
+    admin.permissions?.includes("*")
+  ) {
+    return true;
+  }
+  return Boolean(admin.permissions?.includes(requiredPermission));
+}
+
+export async function requireVerifiedMasterContext(requiredPermission?: string): Promise<
   { ok: true; ctx: VerifiedMasterContext } | { ok: false; error: string }
 > {
   const userClient = await createClient();
@@ -83,6 +95,29 @@ export async function requireVerifiedMasterContext(): Promise<
   }
 
   const adminClient = await createAdminClient();
+
+  if (requiredPermission && !hasPerm(adminCheck.admin, requiredPermission)) {
+    await cpQuery(adminClient, "platform_audit_events", (t) =>
+      t.insert({
+        actor_admin_id: adminCheck.admin!.id,
+        action: "rbac.permission_denied",
+        resource_type: "control_plane_action",
+        request_id: `req_${randomUUID().slice(0, 12)}`,
+        result: "denied",
+        reason: `Permissão ausente: ${requiredPermission}`,
+        metadata_minimized: {
+          primary_role: adminCheck.admin!.primaryRole,
+          required_permission: requiredPermission,
+        },
+      })
+    ).catch(() => {});
+
+    return {
+      ok: false,
+      error: `Acesso negado: seu perfil (${adminCheck.admin.primaryRole}) não possui permissão (${requiredPermission}).`,
+    };
+  }
+
   return {
     ok: true,
     ctx: {

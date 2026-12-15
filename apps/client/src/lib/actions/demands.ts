@@ -378,9 +378,14 @@ export async function getDemandsAction() {
       .select(
         `
         *,
+        demand_categories (
+          category_key,
+          name
+        ),
         demand_assignments (
           id,
           assigned_at,
+          ended_at,
           membership_id
         )
       `

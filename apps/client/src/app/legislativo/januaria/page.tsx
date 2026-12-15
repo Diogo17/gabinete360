@@ -137,7 +137,7 @@ export default function JanuariaDocumentosPage() {
                   <select
                     value={selectedType}
                     onChange={(e) => setSelectedType(e.target.value)}
-                    className="w-full rounded-md border border-line bg-white px-3 py-2 text-xs text-ink"
+                    className="w-full appearance-none rounded-md border border-line bg-card px-3 py-2 text-xs text-ink"
                   >
                     {JANUARIA_DOCUMENT_STRUCTURES.map((doc) => (
                       <option key={doc.documentType} value={doc.documentType}>

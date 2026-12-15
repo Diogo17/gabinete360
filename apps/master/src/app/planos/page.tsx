@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   Card,
   CardHeader,
@@ -8,6 +8,9 @@ import {
   CardContent,
   Badge,
   Button,
+  Input,
+  Select,
+  Modal,
   Table,
   Thead,
   Tbody,
@@ -18,12 +21,19 @@ import {
   SkeletonLoader,
   ErrorState,
 } from "@gabinete360/ui";
-import { CheckCircle2 } from "lucide-react";
+import { CheckCircle2, Plus, Edit2, Trash2 } from "lucide-react";
 import { MasterShell } from "../../components/master-shell";
 import {
   listPlansAndEntitlementsAction,
   toggleTenantModuleEntitlementAction,
 } from "../../lib/actions/control-plane";
+import {
+  upsertPlatformPlanAction,
+  deletePlatformPlanAction,
+  upsertPlatformModuleAction,
+  deletePlatformModuleAction,
+  togglePlanModuleDefaultAction,
+} from "../../lib/actions/master-catalog";
 
 interface DbPlan {
   id: string;
@@ -63,17 +73,57 @@ interface DbEntitlement {
   status: string;
 }
 
+interface DbPlanModule {
+  plan_id: string;
+  module_id: string;
+  default_enabled: boolean;
+}
+
 export default function PlansAndModulesPage() {
-  const [activeTab, setActiveTab] = useState<"plans" | "modules" | "entitlements">("plans");
+  const [activeTab, setActiveTab] = useState<"plans" | "modules" | "entitlements" | "matrix">("plans");
   const [plans, setPlans] = useState<DbPlan[]>([]);
   const [modules, setModules] = useState<DbModule[]>([]);
   const [tenants, setTenants] = useState<DbTenantRef[]>([]);
   const [entitlements, setEntitlements] = useState<DbEntitlement[]>([]);
+  const [planModules, setPlanModules] = useState<DbPlanModule[]>([]);
   const [selectedTenantId, setSelectedTenantId] = useState<string>("");
+  const selectedTenantIdRef = useRef("");
+  selectedTenantIdRef.current = selectedTenantId;
+
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [feedbackMessage, setFeedbackMessage] = useState<string | null>(null);
   const [busyModuleId, setBusyModuleId] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  // Plan Modal
+  const [planModalOpen, setPlanModalOpen] = useState(false);
+  const [planForm, setPlanForm] = useState({
+    id: "",
+    plan_key: "",
+    name: "",
+    billing_period: "monthly" as "monthly" | "annual" | "custom",
+    status: "active" as "active" | "retired",
+    description: "",
+    price_reais: 990,
+    max_members: 15,
+    max_citizens: 10000,
+    max_demands_month: 1000,
+    storage_gb: 25,
+  });
+
+  // Module Modal
+  const [moduleModalOpen, setModuleModalOpen] = useState(false);
+  const [moduleForm, setModuleForm] = useState({
+    id: "",
+    module_key: "",
+    name: "",
+    description: "",
+    status: "active" as "active" | "inactive" | "retired",
+    release_channel: "stable" as "stable" | "beta" | "internal",
+  });
 
   const loadCatalog = useCallback(async () => {
     setLoading(true);
@@ -89,7 +139,8 @@ export default function PlansAndModulesPage() {
       const tenantList = res.data.tenants as DbTenantRef[];
       setTenants(tenantList);
       setEntitlements(res.data.entitlements as DbEntitlement[]);
-      if (!selectedTenantId && tenantList[0]?.id) {
+      setPlanModules((res.data.planModules ?? []) as DbPlanModule[]);
+      if (!selectedTenantIdRef.current && tenantList[0]?.id) {
         setSelectedTenantId(tenantList[0].id);
       }
     } catch {
@@ -97,48 +148,92 @@ export default function PlansAndModulesPage() {
     } finally {
       setLoading(false);
     }
-  }, [selectedTenantId]);
+  }, []);
 
   useEffect(() => {
     void loadCatalog();
   }, [loadCatalog]);
 
   const formatPrice = (cents: number) =>
-    new Intl.NumberFormat("pt-BR", {
-      style: "currency",
-      currency: "BRL",
-    }).format(cents / 100);
+    new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" }).format(cents / 100);
 
   const isModuleEnabledForTenant = (tenantId: string, moduleId: string) => {
-    const match = entitlements.find(
-      (e) => e.tenant_id === tenantId && e.module_id === moduleId
-    );
+    const match = entitlements.find((e) => e.tenant_id === tenantId && e.module_id === moduleId);
     return match?.status === "enabled";
   };
 
   const handleToggleModule = async (mod: DbModule) => {
     if (!selectedTenantId) return;
+    setActionError(null);
     const current = isModuleEnabledForTenant(selectedTenantId, mod.id);
     const next = !current;
     setBusyModuleId(mod.id);
     try {
-      const res = await toggleTenantModuleEntitlementAction(
-        selectedTenantId,
-        mod.id,
-        mod.module_key,
-        next
-      );
+      const res = await toggleTenantModuleEntitlementAction(selectedTenantId, mod.id, mod.module_key, next);
       if (!res.success) {
-        setLoadError(res.error);
+        setActionError(res.error);
         return;
       }
       await loadCatalog();
-      setFeedbackMessage(
-        `Módulo "${mod.module_key}" ${next ? "habilitado" : "desativado"} no banco Control Plane!`
-      );
+      setFeedbackMessage(`Módulo "${mod.module_key}" ${next ? "habilitado" : "desativado"} no Control Plane!`);
       setTimeout(() => setFeedbackMessage(null), 3500);
     } finally {
       setBusyModuleId(null);
+    }
+  };
+
+  const handleSavePlan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setModalError(null);
+    setSaving(true);
+    try {
+      const res = await upsertPlatformPlanAction({
+        id: planForm.id || undefined,
+        plan_key: planForm.plan_key,
+        name: planForm.name,
+        billing_period: planForm.billing_period,
+        status: planForm.status,
+        description: planForm.description,
+        price_reais: planForm.price_reais,
+        max_members: planForm.max_members,
+        max_citizens: planForm.max_citizens,
+        max_demands_month: planForm.max_demands_month,
+        storage_gb: planForm.storage_gb,
+      });
+      if (!res.success) {
+        setModalError(res.error);
+        return;
+      }
+      setPlanModalOpen(false);
+      setFeedbackMessage("Plano salvo no catálogo do Control Plane.");
+      await loadCatalog();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveModule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setModalError(null);
+    setSaving(true);
+    try {
+      const res = await upsertPlatformModuleAction({
+        id: moduleForm.id || undefined,
+        module_key: moduleForm.module_key,
+        name: moduleForm.name,
+        description: moduleForm.description,
+        status: moduleForm.status,
+        release_channel: moduleForm.release_channel,
+      });
+      if (!res.success) {
+        setModalError(res.error);
+        return;
+      }
+      setModuleModalOpen(false);
+      setFeedbackMessage("Módulo salvo no catálogo.");
+      await loadCatalog();
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -147,23 +242,88 @@ export default function PlansAndModulesPage() {
   return (
     <MasterShell
       title="Gestão de Planos & Catálogo de Módulos"
-      subtitle="Definição de limites comerciais e ativação granular persistida em tenant_module_entitlements"
+      subtitle="CRUD completo de planos comerciais, catálogo de módulos, matriz padrão e entitlements por cliente"
       badgeText="Catálogo Control Plane"
+      actions={
+        <div className="flex items-center gap-2">
+          <Button
+            variant="outline"
+            size="sm"
+            className="text-xs whitespace-nowrap"
+            onClick={() => {
+              setModalError(null);
+              setModuleForm({
+                id: "",
+                module_key: "",
+                name: "",
+                description: "",
+                status: "active",
+                release_channel: "stable",
+              });
+              setModuleModalOpen(true);
+            }}
+          >
+            <Plus className="h-3.5 w-3.5 mr-1" /> Novo Módulo
+          </Button>
+          <Button
+            variant="primary"
+            size="sm"
+            className="text-xs whitespace-nowrap"
+            onClick={() => {
+              setModalError(null);
+              setPlanForm({
+                id: "",
+                plan_key: "",
+                name: "",
+                billing_period: "monthly",
+                status: "active",
+                description: "",
+                price_reais: 990,
+                max_members: 15,
+                max_citizens: 10000,
+                max_demands_month: 1000,
+                storage_gb: 25,
+              });
+              setPlanModalOpen(true);
+            }}
+          >
+            <Plus className="h-3.5 w-3.5 mr-1" /> Novo Plano
+          </Button>
+        </div>
+      }
     >
       <NoticeBanner variant="institutional">
-        <strong>Regra de Entitlement do SaaS:</strong> No Gabinete 360°, cada inquilino possui permissões
-        individuais em <code>platform_plans</code>, <code>platform_modules</code> e <code>tenant_module_entitlements</code> com auditoria.
+        <strong>Regra de Entitlement do SaaS:</strong> Gerencie planos (<code>platform_plans</code>), catálogo de módulos (<code>platform_modules</code>), matriz padrão (<code>platform_plan_modules</code>) e ativação por inquilino.
       </NoticeBanner>
 
+      {actionError && (
+        <div className="p-3 rounded-lg border border-red/30 bg-red/5 text-xs text-red flex items-center justify-between">
+          <span>{actionError}</span>
+          <button type="button" onClick={() => setActionError(null)} className="underline font-semibold cursor-pointer">
+            Fechar
+          </button>
+        </div>
+      )}
+
+      {feedbackMessage && (
+        <div className="p-3 bg-mint/40 text-green text-xs font-semibold rounded-md border border-green/30 flex items-center justify-between gap-2">
+          <span className="flex items-center gap-2">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            {feedbackMessage}
+          </span>
+          <button type="button" onClick={() => setFeedbackMessage(null)} className="underline cursor-pointer">
+            Fechar
+          </button>
+        </div>
+      )}
+
       {/* Tabs */}
-      <div className="flex border-b border-line gap-2">
+      <div className="flex flex-wrap border-b border-line gap-2">
         <button
           type="button"
           onClick={() => setActiveTab("plans")}
-          className={`px-4 py-2 text-xs font-bold border-b-2 transition-colors ${
-            activeTab === "plans"
-              ? "border-green text-green"
-              : "border-transparent text-muted hover:text-ink"
+          className={`px-4 py-2 text-xs font-bold border-b-2 transition-colors whitespace-nowrap ${
+            activeTab === "plans" ? "border-green text-green" : "border-transparent text-muted hover:text-ink"
           }`}
         >
           Planos Comerciais ({plans.length})
@@ -171,36 +331,36 @@ export default function PlansAndModulesPage() {
         <button
           type="button"
           onClick={() => setActiveTab("modules")}
-          className={`px-4 py-2 text-xs font-bold border-b-2 transition-colors ${
-            activeTab === "modules"
-              ? "border-green text-green"
-              : "border-transparent text-muted hover:text-ink"
+          className={`px-4 py-2 text-xs font-bold border-b-2 transition-colors whitespace-nowrap ${
+            activeTab === "modules" ? "border-green text-green" : "border-transparent text-muted hover:text-ink"
           }`}
         >
-          Módulos do Sistema ({modules.length})
+          Módulos ({modules.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab("matrix")}
+          className={`px-4 py-2 text-xs font-bold border-b-2 transition-colors whitespace-nowrap ${
+            activeTab === "matrix" ? "border-green text-green" : "border-transparent text-muted hover:text-ink"
+          }`}
+        >
+          Matriz Plano × Módulo
         </button>
         <button
           type="button"
           onClick={() => setActiveTab("entitlements")}
-          className={`px-4 py-2 text-xs font-bold border-b-2 transition-colors ${
-            activeTab === "entitlements"
-              ? "border-green text-green"
-              : "border-transparent text-muted hover:text-ink"
+          className={`px-4 py-2 text-xs font-bold border-b-2 transition-colors whitespace-nowrap ${
+            activeTab === "entitlements" ? "border-green text-green" : "border-transparent text-muted hover:text-ink"
           }`}
         >
-          Ativação por Cliente (Entitlements)
+          Ativação por Cliente
         </button>
       </div>
 
       {loading ? (
         <SkeletonLoader variant="card" count={3} />
       ) : loadError ? (
-        <ErrorState
-          title="Erro ao carregar planos e módulos"
-          message={loadError}
-          retryLabel="Tentar novamente"
-          onRetry={loadCatalog}
-        />
+        <ErrorState title="Erro ao carregar planos e módulos" message={loadError} retryLabel="Tentar novamente" onRetry={loadCatalog} />
       ) : (
         <>
           {activeTab === "plans" && (
@@ -209,23 +369,17 @@ export default function PlansAndModulesPage() {
                 <Card
                   key={plan.id}
                   className={`relative flex flex-col justify-between border ${
-                    plan.plan_key === "pro"
-                      ? "border-green shadow-md ring-1 ring-green/20"
-                      : "border-line"
+                    plan.plan_key === "pro" ? "border-green shadow-md ring-1 ring-green/20" : "border-line"
                   }`}
                 >
-                  {plan.plan_key === "pro" && (
-                    <div className="absolute -top-3 left-1/2 -translate-x-1/2">
-                      <span className="rounded-pill bg-green px-3 py-0.5 text-[9px] font-extrabold uppercase text-white shadow-xs">
-                        Mais Popular
-                      </span>
-                    </div>
-                  )}
                   <div>
                     <CardHeader className="flex-col items-start gap-2 pb-3">
-                      <span className="text-[10px] font-mono text-muted uppercase font-bold tracking-wider">
-                        {plan.plan_key}
-                      </span>
+                      <div className="flex items-center justify-between w-full">
+                        <span className="text-[10px] font-mono text-muted uppercase font-bold tracking-wider">
+                          {plan.plan_key}
+                        </span>
+                        <Badge variant={plan.status === "active" ? "green" : "neutral"}>{plan.status}</Badge>
+                      </div>
                       <CardTitle className="text-base font-bold font-heading">{plan.name}</CardTitle>
                       <p className="text-xs text-muted leading-snug">
                         {plan.limits?.description || "Plano oficial da plataforma Gabinete 360°"}
@@ -246,24 +400,17 @@ export default function PlansAndModulesPage() {
                       </div>
 
                       <div className="space-y-2 text-xs">
-                        <div className="text-[11px] font-bold text-ink uppercase tracking-wider">
-                          Limites Operacionais:
-                        </div>
                         <div className="flex items-center justify-between text-muted">
                           <span>Usuários na Equipe:</span>
                           <span className="font-bold text-ink">{plan.limits?.max_members ?? "—"}</span>
                         </div>
                         <div className="flex items-center justify-between text-muted">
                           <span>Cidadãos no CRM:</span>
-                          <span className="font-bold text-ink">
-                            {plan.limits?.max_citizens?.toLocaleString("pt-BR") ?? "—"}
-                          </span>
+                          <span className="font-bold text-ink">{plan.limits?.max_citizens?.toLocaleString("pt-BR") ?? "—"}</span>
                         </div>
                         <div className="flex items-center justify-between text-muted">
                           <span>Demandas / Mês:</span>
-                          <span className="font-bold text-ink">
-                            {plan.limits?.max_demands_month?.toLocaleString("pt-BR") ?? "—"}
-                          </span>
+                          <span className="font-bold text-ink">{plan.limits?.max_demands_month?.toLocaleString("pt-BR") ?? "—"}</span>
                         </div>
                         <div className="flex items-center justify-between text-muted">
                           <span>Armazenamento:</span>
@@ -273,14 +420,43 @@ export default function PlansAndModulesPage() {
                     </CardContent>
                   </div>
 
-                  <div className="p-4 pt-0 border-t border-line/60 mt-4">
+                  <div className="p-4 pt-3 border-t border-line/60 flex items-center gap-1.5">
                     <Button
-                      variant={plan.plan_key === "pro" ? "primary" : "outline"}
+                      variant="outline"
                       size="sm"
-                      className="w-full text-xs"
-                      onClick={() => setActiveTab("entitlements")}
+                      className="flex-1 text-xs"
+                      onClick={() => {
+                        setModalError(null);
+                        setPlanForm({
+                          id: plan.id,
+                          plan_key: plan.plan_key,
+                          name: plan.name,
+                          billing_period: (plan.billing_period as any) || "monthly",
+                          status: (plan.status as any) || "active",
+                          description: plan.limits?.description || "",
+                          price_reais: Math.round(Number(plan.limits?.price_cents || 0) / 100),
+                          max_members: Number(plan.limits?.max_members || 5),
+                          max_citizens: Number(plan.limits?.max_citizens || 1000),
+                          max_demands_month: Number(plan.limits?.max_demands_month || 200),
+                          storage_gb: Number(plan.limits?.storage_gb || 5),
+                        });
+                        setPlanModalOpen(true);
+                      }}
                     >
-                      Gerenciar Módulos
+                      <Edit2 className="h-3.5 w-3.5 mr-1" /> Editar
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="text-red hover:bg-red/10 px-2"
+                      onClick={async () => {
+                        if (!confirm(`Remover o plano "${plan.name}"?`)) return;
+                        const r = await deletePlatformPlanAction(plan.id);
+                        if (!r.success) setActionError(r.error);
+                        else await loadCatalog();
+                      }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
                     </Button>
                   </div>
                 </Card>
@@ -293,13 +469,11 @@ export default function PlansAndModulesPage() {
               <CardHeader className="flex-row items-center justify-between pb-3">
                 <div>
                   <CardTitle>Catálogo Global de Módulos (`platform_modules`)</CardTitle>
-                  <p className="text-xs text-muted mt-0.5">
-                    Relação de componentes funcionais do Operational Plane
-                  </p>
+                  <p className="text-xs text-muted mt-0.5">Relação de componentes funcionais do Operational Plane</p>
                 </div>
                 <Badge variant="green" dot>Sincronizado</Badge>
               </CardHeader>
-              <CardContent className="p-0">
+              <CardContent className="p-0 overflow-x-auto">
                 <Table>
                   <Thead>
                     <Tr>
@@ -307,6 +481,7 @@ export default function PlansAndModulesPage() {
                       <Th>Chave (Key)</Th>
                       <Th>Canal</Th>
                       <Th>Status</Th>
+                      <Th className="text-right">Ações</Th>
                     </Tr>
                   </Thead>
                   <Tbody>
@@ -323,10 +498,96 @@ export default function PlansAndModulesPage() {
                           </Badge>
                         </Td>
                         <Td>
-                          <Badge variant="green" dot>
+                          <Badge variant={mod.status === "active" ? "green" : "neutral"} dot>
                             {mod.status}
                           </Badge>
                         </Td>
+                        <Td className="text-right">
+                          <div className="flex items-center justify-end gap-1">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 w-7 p-0"
+                              onClick={() => {
+                                setModalError(null);
+                                setModuleForm({
+                                  id: mod.id,
+                                  module_key: mod.module_key,
+                                  name: mod.name,
+                                  description: mod.description || "",
+                                  status: (mod.status as any) || "active",
+                                  release_channel: (mod.release_channel as any) || "stable",
+                                });
+                                setModuleModalOpen(true);
+                              }}
+                            >
+                              <Edit2 className="h-3.5 w-3.5 text-muted" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 w-7 p-0 text-red hover:bg-red/10"
+                              onClick={async () => {
+                                if (!confirm(`Remover módulo "${mod.name}"?`)) return;
+                                const r = await deletePlatformModuleAction(mod.id);
+                                if (!r.success) setActionError(r.error);
+                                else await loadCatalog();
+                              }}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </Button>
+                          </div>
+                        </Td>
+                      </Tr>
+                    ))}
+                  </Tbody>
+                </Table>
+              </CardContent>
+            </Card>
+          )}
+
+          {activeTab === "matrix" && (
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle>Matriz Padrão Plano × Módulo (`platform_plan_modules`)</CardTitle>
+                <p className="text-xs text-muted mt-0.5">Defina quais módulos vêm habilitados por padrão em cada plano.</p>
+              </CardHeader>
+              <CardContent className="p-0 overflow-x-auto">
+                <Table>
+                  <Thead>
+                    <Tr>
+                      <Th>Módulo</Th>
+                      {plans.map((p) => (
+                        <Th key={p.id} className="text-center">{p.name}</Th>
+                      ))}
+                    </Tr>
+                  </Thead>
+                  <Tbody>
+                    {modules.map((mod) => (
+                      <Tr key={mod.id}>
+                        <Td>
+                          <div className="font-semibold text-xs text-ink">{mod.name}</div>
+                          <div className="text-[10px] font-mono text-muted">{mod.module_key}</div>
+                        </Td>
+                        {plans.map((p) => {
+                          const enabled = planModules.some(
+                            (pm) => pm.plan_id === p.id && pm.module_id === mod.id && pm.default_enabled
+                          );
+                          return (
+                            <Td key={p.id} className="text-center">
+                              <input
+                                type="checkbox"
+                                checked={enabled}
+                                onChange={async (e) => {
+                                  const r = await togglePlanModuleDefaultAction(p.id, mod.id, e.target.checked);
+                                  if (!r.success) setActionError(r.error);
+                                  else await loadCatalog();
+                                }}
+                                className="h-4 w-4 accent-green cursor-pointer"
+                              />
+                            </Td>
+                          );
+                        })}
                       </Tr>
                     ))}
                   </Tbody>
@@ -342,70 +603,44 @@ export default function PlansAndModulesPage() {
                   <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
                     <div>
                       <span className="text-xs font-bold text-ink block">Selecione o Inquilino Contratante:</span>
-                      <span className="text-[11px] text-muted">
-                        Ative ou desative módulos em tempo real diretamente no Control Plane
-                      </span>
+                      <span className="text-[11px] text-muted">Ative ou desative módulos diretamente em `tenant_module_entitlements`</span>
                     </div>
-                    <select
+                    <Select
+                      aria-label="Inquilino para gerenciar módulos"
                       value={selectedTenantId}
                       onChange={(e) => setSelectedTenantId(e.target.value)}
-                      className="h-10 rounded-md border border-line bg-white px-3 text-xs text-ink font-semibold focus:outline-none focus:ring-2 focus:ring-green"
+                      className="min-w-[260px]"
                     >
                       {tenants.length === 0 ? (
                         <option value="">Nenhum tenant cadastrado</option>
                       ) : (
                         tenants.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.name} ({t.slug})
-                          </option>
+                          <option key={t.id} value={t.id}>{t.name} ({t.slug})</option>
                         ))
                       )}
-                    </select>
+                    </Select>
                   </div>
                 </CardContent>
               </Card>
 
-              {feedbackMessage && (
-                <div className="p-3 bg-mint text-green text-xs font-semibold rounded-md border border-green/20 flex items-center gap-2">
-                  <CheckCircle2 className="h-4 w-4" />
-                  <span>{feedbackMessage}</span>
-                </div>
-              )}
-
               <Card>
                 <CardHeader className="flex-row items-center justify-between pb-3">
                   <div>
-                    <CardTitle>
-                      Entitlements de Módulos — {selectedTenantObj?.name || "Nenhum inquilino"}
-                    </CardTitle>
-                    <p className="text-xs text-muted mt-0.5">
-                      Interruptores de habilitação persistidos em `tenant_module_entitlements`
-                    </p>
+                    <CardTitle>Entitlements de Módulos — {selectedTenantObj?.name || "Nenhum inquilino"}</CardTitle>
+                    <p className="text-xs text-muted mt-0.5">Interruptores persistidos em `tenant_module_entitlements`</p>
                   </div>
-                  <Badge variant="green" dot>
-                    Sincronizado
-                  </Badge>
+                  <Badge variant="green" dot>Sincronizado</Badge>
                 </CardHeader>
                 <CardContent className="p-0">
                   <div className="divide-y divide-line">
                     {modules.map((mod) => {
-                      const isEnabled = selectedTenantId
-                        ? isModuleEnabledForTenant(selectedTenantId, mod.id)
-                        : false;
-
+                      const isEnabled = selectedTenantId ? isModuleEnabledForTenant(selectedTenantId, mod.id) : false;
                       return (
-                        <div
-                          key={mod.id}
-                          className="flex items-center justify-between p-4 hover:bg-paper/30 transition-colors"
-                        >
+                        <div key={mod.id} className="flex items-center justify-between p-4 hover:bg-paper/30 transition-colors">
                           <div className="space-y-0.5">
                             <div className="flex items-center gap-2">
                               <span className="font-semibold text-xs text-ink">{mod.name}</span>
-                              {mod.release_channel === "beta" && (
-                                <Badge variant="amber" className="text-[9px]">
-                                  Beta
-                                </Badge>
-                              )}
+                              {mod.release_channel === "beta" && <Badge variant="amber" className="text-[9px]">Beta</Badge>}
                             </div>
                             <p className="text-[11px] text-muted">{mod.description}</p>
                           </div>
@@ -440,6 +675,164 @@ export default function PlansAndModulesPage() {
           )}
         </>
       )}
+
+      {/* Modal: Plan Create/Edit */}
+      <Modal
+        isOpen={planModalOpen}
+        onClose={() => setPlanModalOpen(false)}
+        title={planForm.id ? `Editar Plano: ${planForm.name}` : "Novo Plano Comercial"}
+        size="lg"
+      >
+        <form onSubmit={handleSavePlan} className="space-y-4">
+          {modalError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-xs text-red">{modalError}</div>
+          )}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <Input
+              label="Chave (plan_key) *"
+              value={planForm.plan_key}
+              onChange={(e) => setPlanForm({ ...planForm, plan_key: e.target.value })}
+              disabled={Boolean(planForm.id)}
+              required
+            />
+            <Input
+              label="Nome do Plano *"
+              value={planForm.name}
+              onChange={(e) => setPlanForm({ ...planForm, name: e.target.value })}
+              required
+            />
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <Select
+              label="Ciclo"
+              value={planForm.billing_period}
+              onChange={(e) => setPlanForm({ ...planForm, billing_period: e.target.value as any })}
+              options={[
+                { value: "monthly", label: "Mensal" },
+                { value: "annual", label: "Anual" },
+                { value: "custom", label: "Personalizado" },
+              ]}
+            />
+            <Select
+              label="Status"
+              value={planForm.status}
+              onChange={(e) => setPlanForm({ ...planForm, status: e.target.value as any })}
+              options={[
+                { value: "active", label: "Ativo" },
+                { value: "retired", label: "Descontinuado (Retired)" },
+              ]}
+            />
+            <Input
+              label="Valor Mensal (R$) *"
+              type="number"
+              value={String(planForm.price_reais)}
+              onChange={(e) => setPlanForm({ ...planForm, price_reais: Number(e.target.value) })}
+              required
+            />
+          </div>
+          <Input
+            label="Descrição"
+            value={planForm.description}
+            onChange={(e) => setPlanForm({ ...planForm, description: e.target.value })}
+          />
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            <Input
+              label="Máx. Membros"
+              type="number"
+              value={String(planForm.max_members)}
+              onChange={(e) => setPlanForm({ ...planForm, max_members: Number(e.target.value) })}
+            />
+            <Input
+              label="Máx. Cidadãos"
+              type="number"
+              value={String(planForm.max_citizens)}
+              onChange={(e) => setPlanForm({ ...planForm, max_citizens: Number(e.target.value) })}
+            />
+            <Input
+              label="Demandas / Mês"
+              type="number"
+              value={String(planForm.max_demands_month)}
+              onChange={(e) => setPlanForm({ ...planForm, max_demands_month: Number(e.target.value) })}
+            />
+            <Input
+              label="Storage (GB)"
+              type="number"
+              value={String(planForm.storage_gb)}
+              onChange={(e) => setPlanForm({ ...planForm, storage_gb: Number(e.target.value) })}
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            <Button type="button" variant="outline" size="sm" onClick={() => setPlanModalOpen(false)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={saving}>
+              {saving ? "Salvando..." : "Salvar Plano"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Module Create/Edit */}
+      <Modal
+        isOpen={moduleModalOpen}
+        onClose={() => setModuleModalOpen(false)}
+        title={moduleForm.id ? `Editar Módulo: ${moduleForm.name}` : "Novo Módulo de Sistema"}
+        size="md"
+      >
+        <form onSubmit={handleSaveModule} className="space-y-4">
+          {modalError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-xs text-red">{modalError}</div>
+          )}
+          <Input
+            label="Chave (module_key) *"
+            value={moduleForm.module_key}
+            onChange={(e) => setModuleForm({ ...moduleForm, module_key: e.target.value })}
+            disabled={Boolean(moduleForm.id)}
+            required
+          />
+          <Input
+            label="Nome do Módulo *"
+            value={moduleForm.name}
+            onChange={(e) => setModuleForm({ ...moduleForm, name: e.target.value })}
+            required
+          />
+          <Input
+            label="Descrição"
+            value={moduleForm.description}
+            onChange={(e) => setModuleForm({ ...moduleForm, description: e.target.value })}
+          />
+          <div className="grid grid-cols-2 gap-3">
+            <Select
+              label="Canal de Lançamento"
+              value={moduleForm.release_channel}
+              onChange={(e) => setModuleForm({ ...moduleForm, release_channel: e.target.value as any })}
+              options={[
+                { value: "stable", label: "Estável" },
+                { value: "beta", label: "Beta" },
+                { value: "internal", label: "Interno" },
+              ]}
+            />
+            <Select
+              label="Status"
+              value={moduleForm.status}
+              onChange={(e) => setModuleForm({ ...moduleForm, status: e.target.value as any })}
+              options={[
+                { value: "active", label: "Ativo" },
+                { value: "inactive", label: "Inativo" },
+                { value: "retired", label: "Descontinuado" },
+              ]}
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            <Button type="button" variant="outline" size="sm" onClick={() => setModuleModalOpen(false)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={saving}>
+              {saving ? "Salvando..." : "Salvar Módulo"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </MasterShell>
   );
 }

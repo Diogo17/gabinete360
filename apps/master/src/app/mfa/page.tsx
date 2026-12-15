@@ -17,10 +17,18 @@ import { ShieldCheck, Smartphone, CheckCircle, ArrowRight, ArrowLeft } from "luc
 
 export default function MasterMfaPage() {
   const [totpCode, setTotpCode] = useState("");
+  const [redirectedFrom, setRedirectedFrom] = useState<string>("/");
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [qrCodeUrl, setQrCodeUrl] = useState<string | null>(null);
   const [totpSecret, setTotpSecret] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    const nextTarget = new URLSearchParams(window.location.search).get("redirectedFrom");
+    if (nextTarget && nextTarget.startsWith("/") && !nextTarget.startsWith("//") && !nextTarget.startsWith("/mfa")) {
+      setRedirectedFrom(nextTarget);
+    }
+  }, []);
 
   const handleEnroll = async () => {
     setIsLoading(true);
@@ -44,7 +52,7 @@ export default function MasterMfaPage() {
     setErrorMsg(null);
 
     try {
-      const res = await verifyMfa(totpCode);
+      const res = await verifyMfa(totpCode, redirectedFrom);
       if (res && !res.success) {
         setErrorMsg(res.error || "Código de verificação incorreto ou expirado.");
       }
@@ -84,14 +92,14 @@ export default function MasterMfaPage() {
         </div>
 
         {/* MFA Card */}
-        <Card className="shadow-card border-paper-line">
+        <Card className="shadow-card border-line">
           <CardHeader className="pb-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <CardTitle className="text-base font-bold text-ink flex items-center gap-2">
-                <Smartphone className="h-4 w-4 text-green" />
+                <Smartphone className="h-4 w-4 text-green shrink-0" />
                 <span>Código TOTP</span>
               </CardTitle>
-              <Badge variant="blue" dot>
+              <Badge variant="blue" dot className="whitespace-nowrap shrink-0">
                 6 Dígitos
               </Badge>
             </div>
@@ -160,11 +168,11 @@ export default function MasterMfaPage() {
                     autoComplete="one-time-code"
                     autoFocus
                     required
-                    placeholder="000 000"
+                    placeholder="000000"
                     maxLength={6}
                     value={totpCode}
                     onChange={handleCodeChange}
-                    className="w-48 text-center text-2xl tracking-[0.3em] font-mono font-bold py-2 border-2 focus:border-green"
+                    className="w-full max-w-[240px] text-center text-2xl tracking-[0.28em] font-mono font-bold py-2 border-2 focus:border-green"
                   />
                 </div>
                 {process.env.NODE_ENV !== "production" && process.env.NEXT_PUBLIC_DEMO_MODE === "true" && (
@@ -197,7 +205,7 @@ export default function MasterMfaPage() {
               </Button>
             </form>
 
-            <div className="pt-2 border-t border-paper-line text-center">
+            <div className="pt-2 border-t border-line text-center">
               <button
                 type="button"
                 onClick={() => adminSignOut()}

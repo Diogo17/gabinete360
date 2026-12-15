@@ -331,4 +331,39 @@ assert.equal(
   "SEC-020 regression: apps/master middleware matcher must explicitly include \"/\" for basePath /master protection"
 );
 
-console.log("✔ Security regression checks passed (SEC-001..SEC-020)");
+// SEC-021: Master Control Plane must enforce granular RBAC permissions alongside AAL2 MFA
+const masterRbac = read("apps/master/src/lib/rbac/index.ts");
+const migration012 = read(
+  "supabase/operational-plane/migrations/012_rls_owner_admin_and_control_plane_rbac.sql"
+);
+assert.equal(
+  masterRbac.includes("MASTER_PERMISSIONS") &&
+    masterRbac.includes("hasMasterPermission") &&
+    masterCpActions.includes("MASTER_PERMISSIONS.TENANTS_MANAGE") &&
+    migration012.includes("platform_role_permissions"),
+  true,
+  "SEC-021 regression: Master Control Plane must define and enforce granular RBAC permissions"
+);
+
+// SEC-022: Master middleware must follow default-deny for all routes (including /configuracoes and /api/*)
+assert.equal(
+  masterMiddleware.includes("isApiRoute") &&
+    masterMiddleware.includes("Default-deny") &&
+    !masterMiddleware.includes("const isProtectedRoute"),
+  true,
+  "SEC-022 regression: apps/master middleware must apply default-deny instead of a narrow allowlist"
+);
+
+// SEC-023: Client tenant context persistence, owner/admin RLS migration 012, and non-deprecated Gemini models
+const tenantContext = read("apps/client/src/lib/tenant/context.tsx");
+assert.equal(
+  tenantContext.includes("readActiveOrgCookie") &&
+    migration012.includes("organizations_update_admin") &&
+    migration012.includes("'owner'") &&
+    !iaBriefingRoute.includes("gemini-2.5") &&
+    !iaCaption.includes("gemini-2.5"),
+  true,
+  "SEC-023 regression: tenant cookie persistence, owner/admin RLS, or Gemini model standard missing"
+);
+
+console.log("✔ Security regression checks passed (SEC-001..SEC-023)");

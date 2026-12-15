@@ -6,6 +6,15 @@ import { createClient } from "../supabase/server";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+function sanitizeRedirectPath(nextPath?: string | null): string {
+  if (!nextPath) return "/";
+  const trimmed = nextPath.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/login")) {
+    return "/";
+  }
+  return trimmed;
+}
+
 export interface AuthActionResult {
   success: boolean;
   error?: string | null;
@@ -20,6 +29,7 @@ export async function signInWithPassword(
 ): Promise<AuthActionResult> {
   const email = formData.get("email")?.toString().trim();
   const password = formData.get("password")?.toString();
+  const redirectedFrom = sanitizeRedirectPath(formData.get("redirectedFrom")?.toString());
 
   if (!email || !password) {
     return { success: false, error: "Informe seu e-mail e senha institucional." };
@@ -35,13 +45,16 @@ export async function signInWithPassword(
     return { success: false, error: error.message || "Credenciais inválidas." };
   }
 
-  redirect("/");
+  redirect(redirectedFrom);
 }
 
 /**
  * Sign in user with passwordless Magic Link (OTP).
  */
-export async function signInWithOtp(email: string): Promise<AuthActionResult> {
+export async function signInWithOtp(
+  email: string,
+  redirectedFrom?: string | null
+): Promise<AuthActionResult> {
   if (!email || !email.includes("@")) {
     return { success: false, error: "E-mail inválido." };
   }
@@ -53,11 +66,17 @@ export async function signInWithOtp(email: string): Promise<AuthActionResult> {
     process.env.NEXT_PUBLIC_APP_URL ||
     (host ? `${proto}://${host}` : "http://localhost:3000");
 
+  const safeNext = sanitizeRedirectPath(redirectedFrom);
+  const callbackUrl =
+    safeNext && safeNext !== "/"
+      ? `${origin}/auth/callback?next=${encodeURIComponent(safeNext)}`
+      : `${origin}/auth/callback`;
+
   const supabase = await createClient();
   const { error } = await supabase.auth.signInWithOtp({
     email,
     options: {
-      emailRedirectTo: `${origin}/auth/callback`,
+      emailRedirectTo: callbackUrl,
     },
   });
 

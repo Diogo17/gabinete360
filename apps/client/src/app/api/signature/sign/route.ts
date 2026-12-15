@@ -243,7 +243,7 @@ export async function POST(req: NextRequest) {
     const nowIso = new Date().toISOString();
 
     if (action === 'decline') {
-      await supabase
+      const { error: partDeclineErr } = await supabase
         .from('signature_participants')
         .update({
           status: 'declined',
@@ -252,10 +252,24 @@ export async function POST(req: NextRequest) {
         })
         .eq('id', participant.id);
 
-      await supabase
+      if (partDeclineErr) {
+        return NextResponse.json(
+          { error: 'Falha ao registrar recusa do participante.', details: partDeclineErr.message },
+          { status: 500 }
+        );
+      }
+
+      const { error: reqDeclineErr } = await supabase
         .from('signature_requests')
         .update({ status: 'declined' })
         .eq('id', requestId);
+
+      if (reqDeclineErr) {
+        return NextResponse.json(
+          { error: 'Falha ao atualizar status da solicitação de assinatura.', details: reqDeclineErr.message },
+          { status: 500 }
+        );
+      }
 
       const declineEvent = createChainedAuditEvent({
         id: randomUUID(),
@@ -270,7 +284,7 @@ export async function POST(req: NextRequest) {
         previousEventHash: lastAudit?.event_hash ?? null,
       });
 
-      await supabase.from('signature_audit_events').insert({
+      const { error: declineAuditErr } = await supabase.from('signature_audit_events').insert({
         id: declineEvent.id,
         organization_id: requestRow.organization_id,
         signature_request_id: requestId,
@@ -281,6 +295,13 @@ export async function POST(req: NextRequest) {
         previous_event_hash: declineEvent.previousEventHash,
         event_hash: declineEvent.eventHash,
       });
+
+      if (declineAuditErr) {
+        return NextResponse.json(
+          { error: 'Falha ao registrar evento de recusa na trilha de auditoria.', details: declineAuditErr.message },
+          { status: 500 }
+        );
+      }
 
       return NextResponse.json({
         success: true,
@@ -312,7 +333,7 @@ export async function POST(req: NextRequest) {
           documentHash: requestRow.document_hash,
         });
 
-        await supabase.from('signature_evidence').insert({
+        const { error: evidenceErr } = await supabase.from('signature_evidence').insert({
           signature_request_id: requestId,
           participant_id: participant.id,
           evidence_type: requiredLevel === 'simple' ? 'simple_intent' : 'advanced_native_intent',
@@ -322,7 +343,14 @@ export async function POST(req: NextRequest) {
           captured_at: evidence.capturedAt,
         });
 
-        await supabase
+        if (evidenceErr) {
+          return NextResponse.json(
+            { error: 'Falha ao gravar evidência criptográfica da assinatura.', details: evidenceErr.message },
+            { status: 500 }
+          );
+        }
+
+        const { error: signPartErr } = await supabase
           .from('signature_participants')
           .update({
             status: 'signed',
@@ -331,6 +359,13 @@ export async function POST(req: NextRequest) {
             identity_verification_status: 'verified',
           })
           .eq('id', participant.id);
+
+        if (signPartErr) {
+          return NextResponse.json(
+            { error: 'Falha ao atualizar status do signatário.', details: signPartErr.message },
+            { status: 500 }
+          );
+        }
 
         const signedEvent = createChainedAuditEvent({
           id: randomUUID(),
@@ -346,7 +381,7 @@ export async function POST(req: NextRequest) {
           previousEventHash: lastAudit?.event_hash ?? null,
         });
 
-        await supabase.from('signature_audit_events').insert({
+        const { error: signedAuditErr } = await supabase.from('signature_audit_events').insert({
           id: signedEvent.id,
           organization_id: requestRow.organization_id,
           signature_request_id: requestId,
@@ -357,6 +392,13 @@ export async function POST(req: NextRequest) {
           previous_event_hash: signedEvent.previousEventHash,
           event_hash: signedEvent.eventHash,
         });
+
+        if (signedAuditErr) {
+          return NextResponse.json(
+            { error: 'Falha ao registrar trilha de auditoria da assinatura.', details: signedAuditErr.message },
+            { status: 500 }
+          );
+        }
 
         const { data: updatedParticipants } = await supabase
           .from('signature_participants')
@@ -442,7 +484,7 @@ export async function POST(req: NextRequest) {
           previousEventHash: signedEvent.eventHash,
         });
 
-        await supabase.from('signature_audit_events').insert({
+        const { error: completedAuditErr } = await supabase.from('signature_audit_events').insert({
           id: completedEvent.id,
           organization_id: requestRow.organization_id,
           signature_request_id: requestId,
@@ -454,10 +496,24 @@ export async function POST(req: NextRequest) {
           event_hash: completedEvent.eventHash,
         });
 
-        await supabase
+        if (completedAuditErr) {
+          return NextResponse.json(
+            { error: 'Falha ao registrar conclusão da assinatura na auditoria.', details: completedAuditErr.message },
+            { status: 500 }
+          );
+        }
+
+        const { error: reqCompletedErr } = await supabase
           .from('signature_requests')
           .update({ status: 'signed_completed', completed_at: nowIso })
           .eq('id', requestId);
+
+        if (reqCompletedErr) {
+          return NextResponse.json(
+            { error: 'Falha ao finalizar solicitação de assinatura.', details: reqCompletedErr.message },
+            { status: 500 }
+          );
+        }
 
         const { data: docItem } = await supabase
           .from('legislative_items')
@@ -466,11 +522,17 @@ export async function POST(req: NextRequest) {
           .maybeSingle();
 
         if (docItem && PRE_SIGNED_ELIGIBLE_ITEM_STATUSES.has(docItem.status)) {
-          await supabase
+          const { error: itemErr } = await supabase
             .from('legislative_items')
             .update({ status: 'signed', updated_at: nowIso })
             .eq('id', requestRow.document_id)
             .eq('organization_id', requestRow.organization_id);
+          if (itemErr) {
+            return NextResponse.json(
+              { error: 'Falha ao atualizar status da propositura após assinatura.', details: itemErr.message },
+              { status: 500 }
+            );
+          }
         }
 
         return NextResponse.json({

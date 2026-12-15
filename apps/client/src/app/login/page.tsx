@@ -19,9 +19,18 @@ export default function LoginPage() {
   const [authMode, setAuthMode] = useState<"password" | "magic_link">("password");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [redirectedFrom, setRedirectedFrom] = useState<string>("/");
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  React.useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const nextTarget = params.get("redirectedFrom");
+    if (nextTarget && nextTarget.startsWith("/") && !nextTarget.startsWith("//") && !nextTarget.startsWith("/login")) {
+      setRedirectedFrom(nextTarget);
+    }
+  }, []);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -34,12 +43,13 @@ export default function LoginPage() {
         const formData = new FormData();
         formData.append("email", email);
         formData.append("password", password);
+        formData.append("redirectedFrom", redirectedFrom);
         const res = await signInWithPassword(formData);
         if (res && !res.success) {
           setErrorMsg(res.error || "Falha na autenticação.");
         }
       } else {
-        const res = await signInWithOtp(email);
+        const res = await signInWithOtp(email, redirectedFrom);
         if (res && res.success) {
           setSuccessMsg(res.message || "Link de acesso enviado com sucesso.");
         } else if (res && !res.success) {
@@ -89,7 +99,7 @@ export default function LoginPage() {
         </div>
 
         {/* Login Card */}
-        <Card className="shadow-card border-paper-line">
+        <Card className="shadow-card border-line">
           <CardHeader className="pb-4">
             <div className="flex items-center justify-between">
               <CardTitle className="text-base font-bold text-ink">
@@ -103,7 +113,7 @@ export default function LoginPage() {
 
           <CardContent className="space-y-4">
             {/* Auth Mode Toggle */}
-            <div className="grid grid-cols-2 p-1 rounded-lg bg-paper border border-paper-line text-xs font-semibold">
+            <div className="grid grid-cols-2 p-1 rounded-lg bg-paper border border-line text-xs font-semibold">
               <button
                 type="button"
                 onClick={() => {
@@ -113,7 +123,7 @@ export default function LoginPage() {
                 }}
                 className={`py-1.5 rounded-md transition-all ${
                   authMode === "password"
-                    ? "bg-paper-card text-ink shadow-sm font-bold"
+                    ? "bg-card text-ink shadow-sm font-bold"
                     : "text-muted hover:text-ink"
                 }`}
               >
@@ -128,7 +138,7 @@ export default function LoginPage() {
                 }}
                 className={`py-1.5 rounded-md transition-all ${
                   authMode === "magic_link"
-                    ? "bg-paper-card text-ink shadow-sm font-bold"
+                    ? "bg-card text-ink shadow-sm font-bold"
                     : "text-muted hover:text-ink"
                 }`}
               >

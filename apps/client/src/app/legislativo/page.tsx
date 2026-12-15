@@ -67,6 +67,7 @@ export default function LegislativoPage() {
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [signTarget, setSignTarget] = useState<LegislativeRow | null>(null);
   const [signLevel, setSignLevel] = useState<"simple" | "advanced_native">("advanced_native");
   const [signContent, setSignContent] = useState("");
@@ -167,22 +168,30 @@ export default function LegislativoPage() {
 
   const handleTogglePublic = async (item: LegislativeRow) => {
     if (!organization?.id) return;
+    setActionError(null);
     const nextPublic = !item.is_public;
+    const prevItems = items;
     setItems((prev) =>
       prev.map((row) => (row.id === item.id ? { ...row, is_public: nextPublic } : row))
     );
-    await toggleLegislativePortalVisibility(
+    const res = await toggleLegislativePortalVisibility(
       organization.id,
       item.id,
       nextPublic,
       nextPublic ? item.is_featured : false
     );
+    if (!res.success) {
+      setItems(prevItems);
+      setActionError(res.error || "Não foi possível alterar a visibilidade pública.");
+    }
   };
 
   const handleToggleFeatured = async (item: LegislativeRow) => {
     if (!organization?.id) return;
+    setActionError(null);
     const nextFeatured = !item.is_featured;
     const nextPublic = nextFeatured ? true : Boolean(item.is_public);
+    const prevItems = items;
     setItems((prev) =>
       prev.map((row) =>
         row.id === item.id
@@ -190,12 +199,16 @@ export default function LegislativoPage() {
           : row
       )
     );
-    await toggleLegislativePortalVisibility(
+    const res = await toggleLegislativePortalVisibility(
       organization.id,
       item.id,
       nextPublic,
       nextFeatured
     );
+    if (!res.success) {
+      setItems(prevItems);
+      setActionError(res.error || "Não foi possível atualizar o destaque da propositura.");
+    }
   };
 
   const getKindBadge = (itemType: DbLegislativeType) => {
@@ -272,24 +285,33 @@ export default function LegislativoPage() {
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
             <Link
               href="/legislativo/destinatarios"
-              className="px-2.5 py-1 rounded border border-line bg-white hover:bg-paper font-semibold text-ink"
+              className="px-2.5 py-1 rounded border border-line bg-card hover:bg-paper font-semibold text-ink whitespace-nowrap"
             >
               Destinatários
             </Link>
             <Link
               href="/legislativo/protocolos"
-              className="px-2.5 py-1 rounded border border-line bg-white hover:bg-paper font-semibold text-ink"
+              className="px-2.5 py-1 rounded border border-line bg-card hover:bg-paper font-semibold text-ink whitespace-nowrap"
             >
               Protocolos
             </Link>
             <Link
               href="/legislativo/januaria"
-              className="px-2.5 py-1 rounded border border-line bg-white hover:bg-paper font-semibold text-ink"
+              className="px-2.5 py-1 rounded border border-line bg-card hover:bg-paper font-semibold text-ink whitespace-nowrap"
             >
               Modelos Januária-MG
             </Link>
           </div>
         </div>
+
+        {actionError && (
+          <div className="p-3 rounded-lg border border-red/30 bg-red/5 text-xs text-red flex items-center justify-between gap-2">
+            <span>{actionError}</span>
+            <button type="button" onClick={() => setActionError(null)} className="underline font-semibold cursor-pointer">
+              Fechar
+            </button>
+          </div>
+        )}
 
         {/* Filtros e Busca */}
         <Card>
@@ -392,20 +414,20 @@ export default function LegislativoPage() {
                             <button
                               type="button"
                               onClick={() => handleTogglePublic(item)}
-                              className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold border transition-colors ${
+                              className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold border transition-colors whitespace-nowrap shrink-0 ${
                                 item.is_public
                                   ? "bg-tag-greenBg border-green/30 text-tag-greenText"
                                   : "bg-paper border-line text-muted hover:text-ink"
                               }`}
                               title="Alternar exibição no Portal Público"
                             >
-                              <Globe className="h-3 w-3" />
+                              <Globe className="h-3 w-3 shrink-0" />
                               {item.is_public ? "Público" : "Interno"}
                             </button>
                             <button
                               type="button"
                               onClick={() => handleToggleFeatured(item)}
-                              className={`p-1 rounded border transition-colors ${
+                              className={`p-1 rounded border transition-colors shrink-0 ${
                                 item.is_featured
                                   ? "bg-tag-amberBg border-gold/30 text-tag-amberText"
                                   : "bg-paper border-line text-muted hover:text-ink"
@@ -424,10 +446,10 @@ export default function LegislativoPage() {
                                 );
                                 setSignError(null);
                               }}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold border border-green/30 bg-white text-green hover:bg-mint/40 transition-colors"
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold border border-green/30 bg-card text-green hover:bg-mint/40 transition-colors whitespace-nowrap shrink-0"
                               title="Enviar para Assinatura 360°"
                             >
-                              <PenTool className="h-3 w-3" />
+                              <PenTool className="h-3 w-3 shrink-0" />
                               Assinar 360°
                             </button>
                           </div>

@@ -131,6 +131,8 @@ export default function DestinatariosPage() {
       setRoleTitle("");
       setInstitution("");
       setEmail("");
+      setProtocolChannel("protocolo_eletronico");
+      setAcceptedSignatureLevel("advanced_native");
       setOfficialSourceUrl("");
     } finally {
       setSaving(false);
@@ -163,9 +165,10 @@ export default function DestinatariosPage() {
           </span>
         </div>
 
-        <Card>
-          <CardContent className="p-4">
-            <form onSubmit={handleAdd} className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+        {isLeader ? (
+          <Card>
+            <CardContent className="p-4">
+              <form onSubmit={handleAdd} className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <div>
                 <label className="font-semibold block mb-1">Nome do destinatário *</label>
                 <Input
@@ -253,6 +256,11 @@ export default function DestinatariosPage() {
             </form>
           </CardContent>
         </Card>
+        ) : (
+          <div className="p-3 rounded-lg border border-line bg-paper text-xs text-muted">
+            Somente o titular do mandato ou a chefia de gabinete podem cadastrar ou remover destinatários oficiais.
+          </div>
+        )}
 
         {loading ? (
           <div className="space-y-3">

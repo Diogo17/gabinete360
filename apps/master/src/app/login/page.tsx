@@ -19,17 +19,25 @@ import { Shield, Lock, Mail, ArrowRight, KeyRound } from "lucide-react";
 export default function MasterLoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [redirectedFrom, setRedirectedFrom] = useState<string>("/");
   const [isLoading, setIsLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    const errParam = new URLSearchParams(window.location.search).get("error");
+    const params = new URLSearchParams(window.location.search);
+    const errParam = params.get("error");
+    const nextTarget = params.get("redirectedFrom");
+    if (nextTarget && nextTarget.startsWith("/") && !nextTarget.startsWith("//") && !nextTarget.startsWith("/login")) {
+      setRedirectedFrom(nextTarget);
+    }
     if (errParam === "forbidden") {
       setErrorMsg("Acesso negado: sua conta não é administradora ativa do Control Plane.");
     } else if (errParam === "admin_unconfigured") {
       setErrorMsg("Painel Master indisponível: SUPABASE_SERVICE_ROLE_KEY ausente no servidor.");
     } else if (errParam === "unauthorized") {
       setErrorMsg("Autenticação administrativa obrigatória para acessar esta rota.");
+    } else if (errParam === "auth_callback_failed") {
+      setErrorMsg("Não foi possível validar o link de convite administrativo. Solicite um novo link.");
     }
   }, []);
 
@@ -42,6 +50,7 @@ export default function MasterLoginPage() {
       const formData = new FormData();
       formData.append("email", email);
       formData.append("password", password);
+      formData.append("redirectedFrom", redirectedFrom);
       const res = await adminLogin(formData);
       if (res && !res.success) {
         setErrorMsg(res.error || "Acesso administrativo negado.");
@@ -56,9 +65,11 @@ export default function MasterLoginPage() {
     }
   };
 
+  const isDemoMode = process.env.NEXT_PUBLIC_DEMO_MODE === "true";
+
   return (
     <div className="relative min-h-screen flex flex-col items-center justify-center bg-paper p-4">
-      <DemoWatermark />
+      {isDemoMode && <DemoWatermark />}
 
       <div className="w-full max-w-md space-y-6">
         {/* Master Control Plane Header */}
@@ -78,14 +89,14 @@ export default function MasterLoginPage() {
         </div>
 
         {/* Login Card */}
-        <Card className="shadow-card border-paper-line">
+        <Card className="shadow-card border-line">
           <CardHeader className="pb-4">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <CardTitle className="text-base font-bold text-ink flex items-center gap-2">
-                <KeyRound className="h-4 w-4 text-green" />
+                <KeyRound className="h-4 w-4 text-green shrink-0" />
                 <span>Credenciais Master</span>
               </CardTitle>
-              <Badge variant="red" dot>
+              <Badge variant="red" dot className="whitespace-nowrap shrink-0">
                 MFA Obrigatório
               </Badge>
             </div>
@@ -158,7 +169,7 @@ export default function MasterLoginPage() {
 
             {/* Acesso Rápido para Testes e Demonstração Master (Apenas em ambiente de desenvolvimento) */}
             {process.env.NODE_ENV !== "production" && process.env.NEXT_PUBLIC_DEMO_MODE === "true" && (
-              <div className="pt-3 border-t border-paper-line space-y-2">
+              <div className="pt-3 border-t border-line space-y-2">
                 <span className="text-[10px] font-bold text-muted uppercase tracking-wider block text-center">
                   Acessos de Teste (Dev / Homologação):
                 </span>

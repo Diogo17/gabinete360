@@ -12,6 +12,8 @@ import {
   Th,
   Td,
   Button,
+  Input,
+  Select,
   Modal,
   NoticeBanner,
   SkeletonLoader,
@@ -25,20 +27,53 @@ import {
   Search,
   Server,
   FolderTree,
+  Plus,
+  Edit2,
+  Trash2,
+  Users,
+  Power,
+  KeyRound,
+  CheckCircle2,
 } from "lucide-react";
 import { MasterShell } from "../../components/master-shell";
 import { listOrganizationsTopologyAction } from "../../lib/actions/control-plane";
+import { upsertConnectionConfig } from "../../lib/actions/connections";
+import {
+  archiveOrDeleteOrganizationAction,
+  upsertWorkspaceAction,
+  deleteWorkspaceAction,
+  upsertDepartmentAction,
+  deleteDepartmentAction,
+  listOrganizationMembersAction,
+  addOrInviteClientMemberAction,
+  updateClientMemberAction,
+  removeClientMemberAction,
+  sendClientPasswordResetAction,
+} from "../../lib/actions/master-organizations";
 
 interface OrganizationTreeItem {
   id: string;
+  platformTenantId?: string | null;
   name: string;
   kind: "chamber" | "individual";
   slug: string;
   city: string;
   state: string;
+  parliamentarianName?: string;
+  description?: string;
+  avatarUrl?: string;
+  agendaSyncUrl?: string;
   status: "active" | "provisioning" | "suspended";
   runtimeRef: string;
   cabinetsCount: number;
+  membersTotal?: number;
+  departments?: {
+    id: string;
+    workspace_id: string;
+    name: string;
+    kind: string;
+    status: string;
+  }[];
   workspaces: {
     id: string;
     name: string;
@@ -50,10 +85,29 @@ interface OrganizationTreeItem {
   }[];
 }
 
+interface OrgMemberRow {
+  id: string;
+  organization_id: string;
+  user_id: string;
+  role: string;
+  status: string;
+  display_name: string;
+  institutional_role: string;
+  phone: string;
+  email: string;
+  last_sign_in_at: string | null;
+}
+
 export default function OrganizationsManagementPage() {
   const [orgs, setOrgs] = useState<OrganizationTreeItem[]>([]);
+  const [tenantsRef, setTenantsRef] = useState<{ id: string; name: string }[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionSuccess, setActionSuccess] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
   const [searchTerm, setSearchTerm] = useState("");
   const [kindFilter, setKindFilter] = useState<"all" | "chamber" | "individual">("all");
   const [expandedOrgs, setExpandedOrgs] = useState<Record<string, boolean>>({});
@@ -61,6 +115,58 @@ export default function OrganizationsManagementPage() {
     orgName: string;
     ws: OrganizationTreeItem["workspaces"][0];
   } | null>(null);
+
+  // Organization Create/Edit Modal
+  const [orgModalOpen, setOrgModalOpen] = useState(false);
+  const [editingOrg, setEditingOrg] = useState<OrganizationTreeItem | null>(null);
+  const [orgForm, setOrgForm] = useState({
+    name: "",
+    slug: "",
+    kind: "individual" as "individual" | "chamber",
+    municipality: "",
+    state: "MG",
+    parliamentarianName: "",
+    platformTenantId: "",
+    description: "",
+    agendaSyncUrl: "",
+  });
+
+  // Organization Delete Confirm
+  const [deleteOrgTarget, setDeleteOrgTarget] = useState<OrganizationTreeItem | null>(null);
+  const [deleteConfirmSlug, setDeleteConfirmSlug] = useState("");
+
+  // Workspace Modal
+  const [wsModalOrg, setWsModalOrg] = useState<OrganizationTreeItem | null>(null);
+  const [editingWsId, setEditingWsId] = useState<string | null>(null);
+  const [wsName, setWsName] = useState("");
+  const [wsKind, setWsKind] = useState<"cabinet" | "presidency" | "leadership" | "committee">("cabinet");
+  const [wsStatus, setWsStatus] = useState<"active" | "suspended">("active");
+
+  // Department Form
+  const [deptName, setDeptName] = useState("");
+  const [deptWorkspaceId, setDeptWorkspaceId] = useState("");
+
+  // Client Members Manager Modal
+  const [membersOrg, setMembersOrg] = useState<OrganizationTreeItem | null>(null);
+  const [membersList, setMembersList] = useState<OrgMemberRow[]>([]);
+  const [loadingMembers, setLoadingMembers] = useState(false);
+  const [newMember, setNewMember] = useState({
+    displayName: "",
+    email: "",
+    role: "parliamentarian",
+    roleTitle: "Vereador / Titular",
+    phone: "",
+    password: "",
+  });
+  const [editingMember, setEditingMember] = useState<OrgMemberRow | null>(null);
+  const [memberEditForm, setMemberEditForm] = useState({
+    role: "advisor",
+    status: "active" as "active" | "suspended" | "invited",
+    displayName: "",
+    roleTitle: "",
+    phone: "",
+    newPassword: "",
+  });
 
   const loadOrganizations = useCallback(async () => {
     setLoading(true);
@@ -74,8 +180,10 @@ export default function OrganizationsManagementPage() {
       }
       const list = res.data as OrganizationTreeItem[];
       setOrgs(list);
-      if (list[0]) {
-        setExpandedOrgs({ [list[0].id]: true });
+      setTenantsRef((res.tenants ?? []) as { id: string; name: string }[]);
+      const firstOrgId = list[0]?.id;
+      if (firstOrgId) {
+        setExpandedOrgs((prev) => (Object.keys(prev).length === 0 ? { [firstOrgId]: true } : prev));
       }
     } catch {
       setLoadError("Erro ao carregar topologia de organizações.");
@@ -89,10 +197,162 @@ export default function OrganizationsManagementPage() {
   }, [loadOrganizations]);
 
   const toggleExpand = (id: string) => {
-    setExpandedOrgs((prev) => ({
-      ...prev,
-      [id]: !prev[id],
-    }));
+    setExpandedOrgs((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const openMembersManager = async (org: OrganizationTreeItem) => {
+    setMembersOrg(org);
+    setModalError(null);
+    setEditingMember(null);
+    setLoadingMembers(true);
+    try {
+      const res = await listOrganizationMembersAction(org.id);
+      if (!res.success) {
+        setModalError(res.error);
+        setMembersList([]);
+        return;
+      }
+      setMembersList(res.data as OrgMemberRow[]);
+    } finally {
+      setLoadingMembers(false);
+    }
+  };
+
+  const handleSaveOrganization = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setModalError(null);
+    setSaving(true);
+    try {
+      const res = await upsertConnectionConfig({
+        organizationId: editingOrg?.id,
+        platformTenantId: orgForm.platformTenantId || null,
+        name: orgForm.name,
+        slug: orgForm.slug,
+        kind: orgForm.kind,
+        municipality: orgForm.municipality,
+        state: orgForm.state,
+        parliamentarianName: orgForm.parliamentarianName,
+        description: orgForm.description,
+        agendaSyncUrl: orgForm.agendaSyncUrl,
+      });
+      if (!res.success) {
+        setModalError(res.error || "Erro ao salvar organização.");
+        return;
+      }
+      setOrgModalOpen(false);
+      setEditingOrg(null);
+      setActionSuccess(editingOrg ? "Organização atualizada com sucesso." : "Nova organização criada.");
+      await loadOrganizations();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleOrgStatus = async (org: OrganizationTreeItem) => {
+    setActionError(null);
+    const mode = org.status === "active" ? "suspend" : "activate";
+    const res = await archiveOrDeleteOrganizationAction(org.id, mode);
+    if (!res.success) {
+      setActionError(res.error);
+      return;
+    }
+    setActionSuccess(`Organização "${org.name}" ${mode === "activate" ? "reativada" : "suspensa"}.`);
+    await loadOrganizations();
+  };
+
+  const handleDeleteOrg = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deleteOrgTarget) return;
+    setModalError(null);
+    setSaving(true);
+    try {
+      const res = await archiveOrDeleteOrganizationAction(deleteOrgTarget.id, "delete", deleteConfirmSlug);
+      if (!res.success) {
+        setModalError(res.error);
+        return;
+      }
+      setDeleteOrgTarget(null);
+      setDeleteConfirmSlug("");
+      setActionSuccess(`Organização "${deleteOrgTarget.name}" removida.`);
+      await loadOrganizations();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveWorkspace = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!wsModalOrg) return;
+    setModalError(null);
+    setSaving(true);
+    try {
+      const res = await upsertWorkspaceAction({
+        id: editingWsId || undefined,
+        organizationId: wsModalOrg.id,
+        name: wsName,
+        kind: wsKind,
+        status: wsStatus,
+      });
+      if (!res.success) {
+        setModalError(res.error);
+        return;
+      }
+      setWsModalOrg(null);
+      setEditingWsId(null);
+      setWsName("");
+      setActionSuccess("Workspace atualizado com sucesso.");
+      await loadOrganizations();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAddMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!membersOrg) return;
+    setModalError(null);
+    setSaving(true);
+    try {
+      const res = await addOrInviteClientMemberAction({
+        organizationId: membersOrg.id,
+        ...newMember,
+      });
+      if (!res.success) {
+        setModalError(res.error);
+        return;
+      }
+      setNewMember({
+        displayName: "",
+        email: "",
+        role: "advisor",
+        roleTitle: "Assessor Parlamentar",
+        phone: "",
+        password: "",
+      });
+      setActionSuccess("Integrante adicionado/atualizado no gabinete.");
+      await openMembersManager(membersOrg);
+      await loadOrganizations();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSaveMemberEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!membersOrg || !editingMember) return;
+    setModalError(null);
+    setSaving(true);
+    try {
+      const res = await updateClientMemberAction(membersOrg.id, editingMember.id, memberEditForm);
+      if (!res.success) {
+        setModalError(res.error);
+        return;
+      }
+      setEditingMember(null);
+      await openMembersManager(membersOrg);
+    } finally {
+      setSaving(false);
+    }
   };
 
   const filteredOrgs = orgs.filter((org) => {
@@ -100,35 +360,79 @@ export default function OrganizationsManagementPage() {
     const matchesSearch =
       !q ||
       org.name.toLowerCase().includes(q) ||
-      org.slug.toLowerCase().includes(q) ||
-      org.city.toLowerCase().includes(q);
+      org.city.toLowerCase().includes(q) ||
+      org.slug.toLowerCase().includes(q);
     const matchesKind = kindFilter === "all" || org.kind === kindFilter;
     return matchesSearch && matchesKind;
   });
 
-  const chamberCount = orgs.filter((o) => o.kind === "chamber").length;
-  const individualCount = orgs.filter((o) => o.kind === "individual").length;
   const totalWorkspaces = orgs.reduce((sum, o) => sum + o.workspaces.length, 0);
-  const runtimeCount = new Set(orgs.map((o) => o.runtimeRef)).size;
+  const totalMembers = orgs.reduce((sum, o) => sum + (o.membersTotal || 0), 0);
 
   return (
     <MasterShell
-      title="Gestão de Organizações & Topologia de Gabinetes"
-      subtitle="Hierarquia institucional: Câmaras Municipais (multi-gabinetes) e Gabinetes Individuais no Control Plane"
-      badgeText="Topologia Multi-Tenant"
+      title="Organizações, Gabinetes & Membros"
+      subtitle="Administração completa da topologia operational-plane (organizations, workspaces, departments e memberships)"
+      badgeText="Operational Topology"
+      actions={
+        <Button
+          variant="primary"
+          size="sm"
+          className="text-xs whitespace-nowrap"
+          onClick={() => {
+            setEditingOrg(null);
+            setModalError(null);
+            setOrgForm({
+              name: "",
+              slug: "",
+              kind: "individual",
+              municipality: "",
+              state: "MG",
+              parliamentarianName: "",
+              platformTenantId: tenantsRef[0]?.id || "",
+              description: "",
+              agendaSyncUrl: "",
+            });
+            setOrgModalOpen(true);
+          }}
+        >
+          <Plus className="h-3.5 w-3.5 mr-1" /> Nova Organização
+        </Button>
+      }
     >
       <NoticeBanner variant="institutional">
-        <strong>Estrutura Hierárquica:</strong> Uma organização do tipo <em>Câmara Municipal</em> agrupa múltiplos gabinetes e comissões isolados logicamente com controle de acesso independente.
+        <strong>Controle Hierárquico Multi-Tenant:</strong> Gerencie organizações, gabinetes (workspaces), departamentos, convites, papéis RBAC e credenciais de acesso de todos os clientes.
       </NoticeBanner>
 
-      {/* Overview Cards */}
+      {actionError && (
+        <div className="p-3 rounded-lg border border-red/30 bg-red/5 text-xs text-red flex items-center justify-between gap-2">
+          <span>{actionError}</span>
+          <button type="button" onClick={() => setActionError(null)} className="underline font-semibold cursor-pointer">
+            Fechar
+          </button>
+        </div>
+      )}
+
+      {actionSuccess && (
+        <div className="p-3 rounded-lg border border-green/30 bg-mint/40 text-xs text-green font-semibold flex items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            {actionSuccess}
+          </span>
+          <button type="button" onClick={() => setActionSuccess(null)} className="underline cursor-pointer">
+            Fechar
+          </button>
+        </div>
+      )}
+
+      {/* Summary Stats */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <Card className="p-4 flex items-center justify-between">
           <div>
-            <div className="text-xs text-muted">Total de Organizações</div>
+            <div className="text-xs text-muted">Organizações Registradas</div>
             <div className="text-2xl font-bold font-heading text-ink">{orgs.length}</div>
             <div className="text-[11px] text-muted">
-              {chamberCount} Câmaras · {individualCount} Gabinetes Isolados
+              {orgs.filter((o) => o.kind === "chamber").length} câmaras · {orgs.filter((o) => o.kind === "individual").length} gabinetes
             </div>
           </div>
           <Building2 className="h-8 w-8 text-green/60" />
@@ -136,7 +440,7 @@ export default function OrganizationsManagementPage() {
 
         <Card className="p-4 flex items-center justify-between">
           <div>
-            <div className="text-xs text-muted">Gabinetes &amp; Workspaces</div>
+            <div className="text-xs text-muted">Workspaces Ativos</div>
             <div className="text-2xl font-bold font-heading text-ink">{totalWorkspaces}</div>
             <div className="text-[11px] text-green font-semibold">100% isolamento RLS</div>
           </div>
@@ -145,9 +449,9 @@ export default function OrganizationsManagementPage() {
 
         <Card className="p-4 flex items-center justify-between">
           <div>
-            <div className="text-xs text-muted">Ambientes de Banco de Dados</div>
-            <div className="text-2xl font-bold font-heading text-ink">{runtimeCount} Instância(s)</div>
-            <div className="text-[11px] text-muted">Projetos Supabase configurados</div>
+            <div className="text-xs text-muted">Integrantes Ativos (Clientes)</div>
+            <div className="text-2xl font-bold font-heading text-ink">{totalMembers} usuário(s)</div>
+            <div className="text-[11px] text-muted">Gerenciáveis pelo Control Plane</div>
           </div>
           <Server className="h-8 w-8 text-green/60" />
         </Card>
@@ -164,19 +468,21 @@ export default function OrganizationsManagementPage() {
                 placeholder="Buscar organização, cidade ou slug..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="h-10 w-full pl-9 pr-4 rounded-md border border-line bg-white text-xs text-ink placeholder:text-muted/60 focus:outline-none focus:ring-2 focus:ring-green"
+                className="h-10 w-full pl-9 pr-4 rounded-md border border-line bg-surface text-xs text-ink placeholder:text-muted/60 focus:outline-none focus:ring-2 focus:ring-green"
               />
             </div>
-            <div className="flex items-center gap-2">
-              <select
+            <div className="flex items-center gap-2 w-full md:w-auto">
+              <Select
+                aria-label="Filtrar por topologia"
                 value={kindFilter}
                 onChange={(e) => setKindFilter(e.target.value as "all" | "chamber" | "individual")}
-                className="h-10 rounded-md border border-line bg-white px-3 text-xs text-ink focus:outline-none focus:ring-2 focus:ring-green"
-              >
-                <option value="all">Todas as Topologias</option>
-                <option value="chamber">Câmaras Municipais (Multi-Gabinetes)</option>
-                <option value="individual">Gabinetes Individuais</option>
-              </select>
+                className="min-w-[230px]"
+                options={[
+                  { value: "all", label: "Todas as Topologias" },
+                  { value: "chamber", label: "Câmaras Municipais (Multi-Gabinetes)" },
+                  { value: "individual", label: "Gabinetes Individuais" },
+                ]}
+              />
             </div>
           </div>
         </CardContent>
@@ -197,7 +503,7 @@ export default function OrganizationsManagementPage() {
       ) : filteredOrgs.length === 0 ? (
         <EmptyState
           title="Nenhuma organização localizada"
-          description="Cadastre novos clientes na aba Clientes ou ajuste os filtros de busca."
+          description="Cadastre uma nova organização clicando em 'Nova Organização' ou ajuste os filtros."
         />
       ) : (
         <div className="space-y-4">
@@ -206,14 +512,14 @@ export default function OrganizationsManagementPage() {
 
             return (
               <Card key={org.id} className="overflow-hidden border border-line">
-                <div
-                  onClick={() => toggleExpand(org.id)}
-                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 bg-paper/30 hover:bg-paper/70 cursor-pointer transition-colors border-b border-line"
-                >
-                  <div className="flex items-center gap-3">
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 p-4 bg-paper/30 border-b border-line">
+                  <div
+                    onClick={() => toggleExpand(org.id)}
+                    className="flex items-center gap-3 cursor-pointer flex-1"
+                  >
                     <button
                       type="button"
-                      className="p-1 rounded-sm text-muted hover:text-ink hover:bg-white transition-colors"
+                      className="p-1 rounded-sm text-muted hover:text-ink hover:bg-card transition-colors"
                     >
                       {isExpanded ? (
                         <ChevronDown className="h-4 w-4 text-green" />
@@ -222,108 +528,260 @@ export default function OrganizationsManagementPage() {
                       )}
                     </button>
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <h3 className="font-heading font-bold text-sm text-ink">{org.name}</h3>
                         <Badge variant={org.kind === "chamber" ? "blue" : "neutral"}>
                           {org.kind === "chamber" ? "Câmara Municipal" : "Gabinete Individual"}
                         </Badge>
                         {org.status === "active" ? (
-                          <Badge variant="green" dot>
-                            Ativo
-                          </Badge>
+                          <Badge variant="green" dot>Ativo</Badge>
                         ) : (
-                          <Badge variant="amber" dot>
-                            {org.status}
-                          </Badge>
+                          <Badge variant="amber" dot>{org.status}</Badge>
                         )}
                       </div>
-                      <div className="text-[11px] text-muted flex flex-wrap items-center gap-3 mt-0.5">
+                      <div className="text-[11px] text-muted flex flex-wrap items-center gap-2.5 mt-0.5">
                         <span>Slug: <code className="font-mono text-ink">{org.slug}</code></span>
                         <span>•</span>
                         <span>Localidade: {org.city}/{org.state}</span>
                         <span>•</span>
-                        <span>Instância: <code className="font-mono text-green">{org.runtimeRef}</code></span>
+                        <span>Membros: <strong className="text-ink">{org.membersTotal || 0}</strong></span>
                       </div>
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-3 self-end sm:self-center">
-                    <div className="text-right">
-                      <div className="text-xs font-bold text-ink">{org.cabinetsCount} Gabinete(s)</div>
-                      <div className="text-[10px] text-muted">{org.workspaces.length} workspaces listados</div>
-                    </div>
-                    <Badge variant="outline" className="text-[10px]">
-                      {isExpanded ? "Recolher" : "Expandir"}
-                    </Badge>
+                  <div className="flex flex-wrap items-center gap-1.5 self-end lg:self-center">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-8 text-xs whitespace-nowrap"
+                      onClick={() => openMembersManager(org)}
+                    >
+                      <Users className="h-3.5 w-3.5 mr-1 text-green" /> Membros
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-8 text-xs whitespace-nowrap"
+                      onClick={() => {
+                        setModalError(null);
+                        setEditingWsId(null);
+                        setWsName("");
+                        setWsKind("cabinet");
+                        setWsStatus("active");
+                        setWsModalOrg(org);
+                      }}
+                    >
+                      <Plus className="h-3.5 w-3.5 mr-1" /> Workspace
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-8 w-8 p-0"
+                      title="Editar Organização"
+                      onClick={() => {
+                        setEditingOrg(org);
+                        setModalError(null);
+                        setOrgForm({
+                          name: org.name,
+                          slug: org.slug,
+                          kind: org.kind,
+                          municipality: org.city === "—" ? "" : org.city,
+                          state: org.state,
+                          parliamentarianName: org.parliamentarianName || "",
+                          platformTenantId: org.platformTenantId || "",
+                          description: org.description || "",
+                          agendaSyncUrl: org.agendaSyncUrl || "",
+                        });
+                        setOrgModalOpen(true);
+                      }}
+                    >
+                      <Edit2 className="h-3.5 w-3.5 text-muted hover:text-ink" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className={`h-8 w-8 p-0 ${org.status === "active" ? "text-amber-700" : "text-green"}`}
+                      title={org.status === "active" ? "Suspender Organização" : "Reativar Organização"}
+                      onClick={() => handleToggleOrgStatus(org)}
+                    >
+                      <Power className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-8 w-8 p-0 text-red hover:bg-red/10"
+                      title="Excluir Organização"
+                      onClick={() => {
+                        setModalError(null);
+                        setDeleteConfirmSlug("");
+                        setDeleteOrgTarget(org);
+                      }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
                   </div>
                 </div>
 
                 {isExpanded && (
-                  <div className="p-0 bg-white">
-                    <Table>
-                      <Thead>
-                        <Tr className="bg-paper/20">
-                          <Th className="pl-12">Workspace / Gabinete</Th>
-                          <Th>Tipo</Th>
-                          <Th>Titular / Responsável</Th>
-                          <Th className="text-center">Membros</Th>
-                          <Th className="text-center">Módulos</Th>
-                          <Th>Status</Th>
-                          <Th className="text-right pr-4">Detalhes</Th>
-                        </Tr>
-                      </Thead>
-                      <Tbody>
-                        {org.workspaces.map((ws) => (
-                          <Tr key={ws.id} className="hover:bg-mint/10 transition-colors">
-                            <Td className="pl-12 font-medium text-xs text-ink">
-                              <div className="flex items-center gap-2">
-                                <span className="text-muted">•</span>
-                                <span>{ws.name}</span>
-                              </div>
-                            </Td>
-                            <Td>
-                              <span className="text-[11px] font-semibold text-muted uppercase">
-                                {ws.kind === "presidency"
-                                  ? "Presidência"
-                                  : ws.kind === "committee"
-                                  ? "Comissão Permanente"
-                                  : "Gabinete Parlamentar"}
-                              </span>
-                            </Td>
-                            <Td className="text-xs text-muted">
-                              {ws.parliamentarian || "—"}
-                            </Td>
-                            <Td className="text-center text-xs font-semibold">{ws.membersCount}</Td>
-                            <Td className="text-center">
-                              <Badge variant="neutral" className="text-[10px]">
-                                {ws.activeModulesCount} ativos
-                              </Badge>
-                            </Td>
-                            <Td>
-                              {ws.status === "active" ? (
-                                <Badge variant="green" dot>
-                                  Ativo
-                                </Badge>
-                              ) : (
-                                <Badge variant="amber" dot>
-                                  Em Configuração
-                                </Badge>
-                              )}
-                            </Td>
-                            <Td className="text-right pr-4">
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => setSelectedWorkspace({ orgName: org.name, ws })}
-                                className="text-xs text-green hover:underline h-7 px-2"
-                              >
-                                Inspecionar
-                              </Button>
-                            </Td>
+                  <div className="bg-card divide-y divide-line">
+                    <div className="overflow-x-auto">
+                      <Table>
+                        <Thead>
+                          <Tr className="bg-paper/20">
+                            <Th className="pl-12">Workspace / Gabinete</Th>
+                            <Th>Tipo</Th>
+                            <Th>Titular / Responsável</Th>
+                            <Th className="text-center">Membros</Th>
+                            <Th>Status</Th>
+                            <Th className="text-right pr-4">Ações</Th>
                           </Tr>
-                        ))}
-                      </Tbody>
-                    </Table>
+                        </Thead>
+                        <Tbody>
+                          {org.workspaces.map((ws) => (
+                            <Tr key={ws.id} className="hover:bg-mint/10 transition-colors">
+                              <Td className="pl-12 font-medium text-xs text-ink">
+                                <div className="flex items-center gap-2">
+                                  <span className="text-muted">•</span>
+                                  <span>{ws.name}</span>
+                                </div>
+                              </Td>
+                              <Td>
+                                <span className="text-[11px] font-semibold text-muted uppercase">
+                                  {ws.kind === "presidency"
+                                    ? "Presidência"
+                                    : ws.kind === "committee"
+                                      ? "Comissão"
+                                      : ws.kind === "leadership"
+                                        ? "Liderança"
+                                        : "Gabinete"}
+                                </span>
+                              </Td>
+                              <Td className="text-xs text-muted">{ws.parliamentarian || "—"}</Td>
+                              <Td className="text-center text-xs font-semibold">{ws.membersCount}</Td>
+                              <Td>
+                                {ws.status === "active" ? (
+                                  <Badge variant="green" dot>Ativo</Badge>
+                                ) : (
+                                  <Badge variant="amber" dot>Suspenso</Badge>
+                                )}
+                              </Td>
+                              <Td className="text-right pr-4">
+                                <div className="flex items-center justify-end gap-1">
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    onClick={() => setSelectedWorkspace({ orgName: org.name, ws })}
+                                    className="text-xs text-green hover:underline h-7 px-2"
+                                  >
+                                    Inspecionar
+                                  </Button>
+                                  <Button
+                                    variant="ghost"
+                                    size="sm"
+                                    className="h-7 w-7 p-0"
+                                    onClick={() => {
+                                      setModalError(null);
+                                      setEditingWsId(ws.id);
+                                      setWsName(ws.name);
+                                      setWsKind(ws.kind);
+                                      setWsStatus(ws.status === "active" ? "active" : "suspended");
+                                      setWsModalOrg(org);
+                                    }}
+                                  >
+                                    <Edit2 className="h-3 w-3 text-muted" />
+                                  </Button>
+                                  {org.workspaces.length > 1 && (
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      className="h-7 w-7 p-0 text-red hover:bg-red/10"
+                                      onClick={async () => {
+                                        if (!confirm(`Remover workspace "${ws.name}"?`)) return;
+                                        const r = await deleteWorkspaceAction(org.id, ws.id);
+                                        if (!r.success) setActionError(r.error);
+                                        else await loadOrganizations();
+                                      }}
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                    </Button>
+                                  )}
+                                </div>
+                              </Td>
+                            </Tr>
+                          ))}
+                        </Tbody>
+                      </Table>
+                    </div>
+
+                    {/* Departments sub-strip */}
+                    <div className="p-4 bg-paper/20 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-bold text-ink">Departamentos:</span>
+                        {(org.departments ?? []).length === 0 ? (
+                          <span className="text-muted">Nenhum setor cadastrado</span>
+                        ) : (
+                          (org.departments ?? []).map((dept) => (
+                            <span
+                              key={dept.id}
+                              className="inline-flex items-center gap-1.5 rounded-full border border-line bg-card px-2.5 py-0.5 text-[11px] text-ink"
+                            >
+                              {dept.name}
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  const r = await deleteDepartmentAction(org.id, dept.id);
+                                  if (!r.success) setActionError(r.error);
+                                  else await loadOrganizations();
+                                }}
+                                className="text-red hover:opacity-75 font-bold cursor-pointer"
+                                title="Remover departamento"
+                              >
+                                ×
+                              </button>
+                            </span>
+                          ))
+                        )}
+                      </div>
+                      {org.workspaces[0]?.id && (
+                        <form
+                          onSubmit={async (e) => {
+                            e.preventDefault();
+                            const primaryWsId = org.workspaces[0]?.id;
+                            if (!deptName.trim() || !primaryWsId) return;
+                            const targetWs = deptWorkspaceId || primaryWsId;
+                            const r = await upsertDepartmentAction({
+                              organizationId: org.id,
+                              workspaceId: targetWs,
+                              name: deptName,
+                              kind: "administrative",
+                              status: "active",
+                            });
+                            if (!r.success) setActionError(r.error);
+                            else {
+                              setDeptName("");
+                              await loadOrganizations();
+                            }
+                          }}
+                          className="flex items-center gap-1.5"
+                        >
+                          <input
+                            type="text"
+                            placeholder="Novo departamento..."
+                            value={deptName}
+                            onChange={(e) => {
+                              setDeptName(e.target.value);
+                              if (org.workspaces[0]?.id) {
+                                setDeptWorkspaceId(org.workspaces[0].id);
+                              }
+                            }}
+                            className="h-8 rounded border border-line bg-surface px-2.5 text-xs text-ink"
+                          />
+                          <Button type="submit" variant="outline" size="sm" className="h-8 text-xs whitespace-nowrap">
+                            + Setor
+                          </Button>
+                        </form>
+                      )}
+                    </div>
                   </div>
                 )}
               </Card>
@@ -331,6 +789,340 @@ export default function OrganizationsManagementPage() {
           })}
         </div>
       )}
+
+      {/* Modal: Create/Edit Organization */}
+      <Modal
+        isOpen={orgModalOpen}
+        onClose={() => setOrgModalOpen(false)}
+        title={editingOrg ? `Editar Organização: ${editingOrg.name}` : "Nova Organização Operacional"}
+        description="Cadastro ou edição direta no Operational Plane vinculada ao Control Plane"
+        size="lg"
+      >
+        <form onSubmit={handleSaveOrganization} className="space-y-4">
+          {modalError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-xs text-red">{modalError}</div>
+          )}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <Input
+              label="Nome da Organização *"
+              value={orgForm.name}
+              onChange={(e) => setOrgForm({ ...orgForm, name: e.target.value })}
+              required
+            />
+            <Input
+              label="Slug Único *"
+              value={orgForm.slug}
+              onChange={(e) => setOrgForm({ ...orgForm, slug: e.target.value })}
+              required
+            />
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <Select
+              label="Tipo"
+              value={orgForm.kind}
+              onChange={(e) => setOrgForm({ ...orgForm, kind: e.target.value as "individual" | "chamber" })}
+              options={[
+                { value: "individual", label: "Gabinete Individual" },
+                { value: "chamber", label: "Câmara Municipal" },
+              ]}
+            />
+            <Input
+              label="Município *"
+              value={orgForm.municipality}
+              onChange={(e) => setOrgForm({ ...orgForm, municipality: e.target.value })}
+              required
+            />
+            <Input
+              label="UF *"
+              value={orgForm.state}
+              onChange={(e) => setOrgForm({ ...orgForm, state: e.target.value })}
+              required
+            />
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <Input
+              label="Titular / Parlamentar"
+              value={orgForm.parliamentarianName}
+              onChange={(e) => setOrgForm({ ...orgForm, parliamentarianName: e.target.value })}
+            />
+            <Select
+              label="Inquilino Pai (Control Plane)"
+              value={orgForm.platformTenantId}
+              onChange={(e) => setOrgForm({ ...orgForm, platformTenantId: e.target.value })}
+            >
+              <option value="">Sem vínculo direto</option>
+              {tenantsRef.map((t) => (
+                <option key={t.id} value={t.id}>{t.name}</option>
+              ))}
+            </Select>
+          </div>
+          <Input
+            label="Descrição Institucional"
+            value={orgForm.description}
+            onChange={(e) => setOrgForm({ ...orgForm, description: e.target.value })}
+          />
+          <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            <Button type="button" variant="outline" size="sm" onClick={() => setOrgModalOpen(false)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={saving}>
+              {saving ? "Salvando..." : "Salvar Organização"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Workspace Create/Edit */}
+      <Modal
+        isOpen={!!wsModalOrg}
+        onClose={() => setWsModalOrg(null)}
+        title={editingWsId ? "Editar Workspace" : `Novo Workspace — ${wsModalOrg?.name}`}
+        size="md"
+      >
+        <form onSubmit={handleSaveWorkspace} className="space-y-4">
+          {modalError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-xs text-red">{modalError}</div>
+          )}
+          <Input
+            label="Nome do Workspace / Gabinete *"
+            value={wsName}
+            onChange={(e) => setWsName(e.target.value)}
+            required
+          />
+          <div className="grid grid-cols-2 gap-3">
+            <Select
+              label="Tipo"
+              value={wsKind}
+              onChange={(e) => setWsKind(e.target.value as any)}
+              options={[
+                { value: "cabinet", label: "Gabinete" },
+                { value: "presidency", label: "Presidência" },
+                { value: "leadership", label: "Liderança" },
+                { value: "committee", label: "Comissão" },
+              ]}
+            />
+            <Select
+              label="Status"
+              value={wsStatus}
+              onChange={(e) => setWsStatus(e.target.value as any)}
+              options={[
+                { value: "active", label: "Ativo" },
+                { value: "suspended", label: "Suspenso" },
+              ]}
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            <Button type="button" variant="outline" size="sm" onClick={() => setWsModalOrg(null)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={saving}>
+              {saving ? "Salvando..." : "Salvar Workspace"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Client Members Management */}
+      <Modal
+        isOpen={!!membersOrg}
+        onClose={() => setMembersOrg(null)}
+        title={`Membros do Gabinete — ${membersOrg?.name}`}
+        description="Adicione titulares ou assessores, altere papéis RBAC, suspenda ou redefina credenciais."
+        size="lg"
+      >
+        <div className="space-y-4">
+          {modalError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-xs text-red">{modalError}</div>
+          )}
+
+          {loadingMembers ? (
+            <SkeletonLoader variant="table-row" count={3} />
+          ) : (
+            <div className="max-h-64 overflow-y-auto border border-line rounded-lg divide-y divide-line">
+              {membersList.length === 0 ? (
+                <div className="p-4 text-center text-xs text-muted">Nenhum membro cadastrado neste gabinete.</div>
+              ) : (
+                membersList.map((m) => (
+                  <div key={m.id} className="p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div className="font-bold text-ink flex items-center gap-2">
+                        <span>{m.display_name}</span>
+                        <Badge variant={m.status === "active" ? "green" : "amber"}>{m.role}</Badge>
+                      </div>
+                      <div className="text-[11px] text-muted font-mono">
+                        {m.email} · {m.institutional_role}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-[11px]"
+                        onClick={() => {
+                          setEditingMember(m);
+                          setMemberEditForm({
+                            role: m.role,
+                            status: (m.status === "suspended" ? "suspended" : m.status === "invited" ? "invited" : "active"),
+                            displayName: m.display_name,
+                            roleTitle: m.institutional_role,
+                            phone: m.phone || "",
+                            newPassword: "",
+                          });
+                        }}
+                      >
+                        Editar
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 text-[11px]"
+                        title="Enviar e-mail de redefinição de senha"
+                        onClick={async () => {
+                          if (!m.email || m.email === "—") return;
+                          const r = await sendClientPasswordResetAction(m.email, m.organization_id);
+                          if (!r.success) setModalError(r.error);
+                          else setActionSuccess(r.message);
+                        }}
+                      >
+                        <KeyRound className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-7 w-7 p-0 text-red hover:bg-red/10"
+                        onClick={async () => {
+                          if (!confirm(`Remover "${m.display_name}" desta organização?`)) return;
+                          const r = await removeClientMemberAction(m.organization_id, m.id);
+                          if (!r.success) setModalError(r.error);
+                          else if (membersOrg) await openMembersManager(membersOrg);
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+
+          {editingMember ? (
+            <form onSubmit={handleSaveMemberEdit} className="border-t border-line pt-3 space-y-3 bg-paper/30 p-3 rounded-lg">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-bold text-ink">Editar Membro: {editingMember.email}</h4>
+                <button type="button" onClick={() => setEditingMember(null)} className="text-xs underline text-muted cursor-pointer">
+                  Voltar
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Input
+                  label="Nome de Exibição"
+                  value={memberEditForm.displayName}
+                  onChange={(e) => setMemberEditForm({ ...memberEditForm, displayName: e.target.value })}
+                />
+                <Input
+                  label="Cargo Institucional"
+                  value={memberEditForm.roleTitle}
+                  onChange={(e) => setMemberEditForm({ ...memberEditForm, roleTitle: e.target.value })}
+                />
+                <Select
+                  label="Papel RBAC"
+                  value={memberEditForm.role}
+                  onChange={(e) => setMemberEditForm({ ...memberEditForm, role: e.target.value })}
+                  options={[
+                    { value: "parliamentarian", label: "Parlamentar (Titular)" },
+                    { value: "owner", label: "Proprietário (Owner)" },
+                    { value: "chief_of_staff", label: "Chefe de Gabinete" },
+                    { value: "admin", label: "Administrador Local" },
+                    { value: "advisor", label: "Assessor" },
+                    { value: "staff", label: "Equipe Operacional" },
+                    { value: "intern", label: "Estagiário" },
+                  ]}
+                />
+                <Select
+                  label="Status"
+                  value={memberEditForm.status}
+                  onChange={(e) => setMemberEditForm({ ...memberEditForm, status: e.target.value as any })}
+                  options={[
+                    { value: "active", label: "Ativo" },
+                    { value: "suspended", label: "Suspenso" },
+                    { value: "invited", label: "Convidado" },
+                  ]}
+                />
+              </div>
+              <Input
+                label="Definir Nova Senha Direta (opcional, mín. 8 caracteres)"
+                type="password"
+                placeholder="Deixe vazio para não alterar"
+                value={memberEditForm.newPassword}
+                onChange={(e) => setMemberEditForm({ ...memberEditForm, newPassword: e.target.value })}
+              />
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={() => setEditingMember(null)}>
+                  Cancelar
+                </Button>
+                <Button type="submit" variant="primary" size="sm" disabled={saving}>
+                  Salvar Alterações
+                </Button>
+              </div>
+            </form>
+          ) : (
+            <form onSubmit={handleAddMember} className="border-t border-line pt-3 space-y-3">
+              <h4 className="text-xs font-bold text-ink">Adicionar ou Convidar Usuário no Gabinete</h4>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <Input
+                  label="Nome Completo *"
+                  value={newMember.displayName}
+                  onChange={(e) => setNewMember({ ...newMember, displayName: e.target.value })}
+                  required
+                />
+                <Input
+                  label="E-mail *"
+                  type="email"
+                  value={newMember.email}
+                  onChange={(e) => setNewMember({ ...newMember, email: e.target.value })}
+                  required
+                />
+                <Select
+                  label="Papel RBAC *"
+                  value={newMember.role}
+                  onChange={(e) => setNewMember({ ...newMember, role: e.target.value })}
+                  options={[
+                    { value: "parliamentarian", label: "Parlamentar" },
+                    { value: "owner", label: "Owner" },
+                    { value: "chief_of_staff", label: "Chefe de Gabinete" },
+                    { value: "advisor", label: "Assessor" },
+                    { value: "staff", label: "Equipe" },
+                    { value: "intern", label: "Estagiário" },
+                  ]}
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Input
+                  label="Cargo / Função"
+                  value={newMember.roleTitle}
+                  onChange={(e) => setNewMember({ ...newMember, roleTitle: e.target.value })}
+                />
+                <Input
+                  label="Senha Inicial (opcional — se vazio, envia convite por e-mail)"
+                  type="password"
+                  placeholder="Mín. 8 caracteres"
+                  value={newMember.password}
+                  onChange={(e) => setNewMember({ ...newMember, password: e.target.value })}
+                />
+              </div>
+              <div className="flex justify-end">
+                <Button type="submit" variant="primary" size="sm" disabled={saving}>
+                  <Plus className="h-3.5 w-3.5 mr-1" /> Adicionar Membro
+                </Button>
+              </div>
+            </form>
+          )}
+        </div>
+      </Modal>
 
       {/* Modal: Workspace Inspection */}
       <Modal
@@ -345,7 +1137,7 @@ export default function OrganizationsManagementPage() {
             <div className="grid grid-cols-2 gap-3 text-xs">
               <div className="rounded border border-line p-3 bg-paper/40">
                 <span className="text-muted block">ID do Workspace:</span>
-                <span className="font-mono font-bold text-ink">{selectedWorkspace.ws.id}</span>
+                <span className="font-mono font-bold text-ink break-all">{selectedWorkspace.ws.id}</span>
               </div>
               <div className="rounded border border-line p-3 bg-paper/40">
                 <span className="text-muted block">Tipo Institucional:</span>
@@ -358,19 +1150,10 @@ export default function OrganizationsManagementPage() {
               <div className="rounded border border-line p-3 bg-paper/40">
                 <span className="text-muted block">Status do Workspace:</span>
                 <Badge variant={selectedWorkspace.ws.status === "active" ? "green" : "amber"} dot>
-                  {selectedWorkspace.ws.status === "active" ? "Operacional" : "Setup Inicial"}
+                  {selectedWorkspace.ws.status === "active" ? "Operacional" : "Suspenso"}
                 </Badge>
               </div>
             </div>
-
-            <div className="rounded border border-line p-3 bg-paper/20 space-y-2">
-              <h4 className="text-xs font-bold text-ink">Políticas de Isolamento (RLS):</h4>
-              <p className="text-[11px] text-muted">
-                Este workspace possui isolamento rigoroso via chave composta <code>(organization_id, workspace_id)</code>.
-                Membros deste gabinete não conseguem visualizar dados de outros gabinetes da mesma câmara municipal.
-              </p>
-            </div>
-
             <div className="flex justify-end pt-2">
               <Button variant="primary" size="sm" onClick={() => setSelectedWorkspace(null)}>
                 Fechar Inspeção
@@ -378,6 +1161,45 @@ export default function OrganizationsManagementPage() {
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* Modal: Delete Org Confirmation */}
+      <Modal
+        isOpen={!!deleteOrgTarget}
+        onClose={() => setDeleteOrgTarget(null)}
+        title="Excluir Organização"
+        description="Esta ação apaga permanentemente a organização e todos os dados vinculados."
+        size="md"
+      >
+        <form onSubmit={handleDeleteOrg} className="space-y-4 text-xs">
+          {modalError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-red">{modalError}</div>
+          )}
+          <p className="text-ink">
+            Digite o slug exato <code className="font-mono font-bold">{deleteOrgTarget?.slug}</code> para confirmar a exclusão de{" "}
+            <strong>{deleteOrgTarget?.name}</strong>.
+          </p>
+          <Input
+            label="Slug de Confirmação *"
+            value={deleteConfirmSlug}
+            onChange={(e) => setDeleteConfirmSlug(e.target.value)}
+            required
+          />
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setDeleteOrgTarget(null)}>
+              Cancelar
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              disabled={saving || deleteConfirmSlug.trim().toLowerCase() !== (deleteOrgTarget?.slug || "").toLowerCase()}
+              className="bg-red text-white hover:bg-red/90"
+            >
+              Excluir Definitivamente
+            </Button>
+          </div>
+        </form>
       </Modal>
     </MasterShell>
   );

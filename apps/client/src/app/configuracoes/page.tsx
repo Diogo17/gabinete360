@@ -44,11 +44,17 @@ export default function ConfiguracoesPerfilPage() {
   const {
     organization,
     profile,
+    role,
     parliamentaryProfile,
     isLoading,
     loadError,
     refreshMembership,
   } = useOrganization();
+  const isLeader =
+    role === "parliamentarian" ||
+    role === "chief_of_staff" ||
+    role === "owner" ||
+    role === "admin";
 
   const [cabinetName, setCabinetName] = useState("");
   const [portalSlug, setPortalSlug] = useState("");
@@ -242,6 +248,14 @@ export default function ConfiguracoesPerfilPage() {
             {portalEnabled ? "Portal Publicado" : "Portal Oculto"}
           </Badge>
         </div>
+
+        {!isLoading && organization && !isLeader && (
+          <NoticeBanner variant="warning" className="text-xs">
+            <span>
+              <strong>Modo Somente Leitura</strong> — Somente o parlamentar, proprietário ou chefia de gabinete podem publicar alterações no Portal Público.
+            </span>
+          </NoticeBanner>
+        )}
 
         {feedback && (
           <NoticeBanner
@@ -626,7 +640,7 @@ export default function ConfiguracoesPerfilPage() {
                   Visualizar Portal
                 </Button>
               </Link>
-              <Button type="submit" variant="primary" disabled={saving} className="gap-1.5 font-bold">
+              <Button type="submit" variant="primary" disabled={saving || !isLeader} className="gap-1.5 font-bold">
                 <Save className="h-4 w-4" />
                 {saving ? "Salvando e Atualizando Portal..." : "Salvar Perfil e Atualizar Portal"}
               </Button>

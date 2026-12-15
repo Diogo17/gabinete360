@@ -3,7 +3,7 @@
 import { randomUUID } from "crypto";
 import { revalidatePath } from "next/cache";
 import { cpQuery, requireVerifiedMasterContext } from "../supabase/control-plane";
-import { logPlatformAuditEvent } from "../rbac";
+import { MASTER_PERMISSIONS, logPlatformAuditEvent } from "../rbac";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -89,7 +89,7 @@ const PROVISIONING_STEP_KEYS = [
 ] as const;
 
 export async function getMasterOverviewData() {
-  const auth = await requireVerifiedMasterContext();
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.READ);
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient } = auth.ctx;
@@ -190,15 +190,16 @@ export async function getMasterOverviewData() {
 }
 
 export async function listTenantsWithDetailsAction() {
-  const auth = await requireVerifiedMasterContext();
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.READ);
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient } = auth.ctx;
-  const [tenantsRes, contactsRes, subsRes, plansRes, orgsRes] = await Promise.all([
+  const [tenantsRes, contactsRes, domainsRes, subsRes, plansRes, orgsRes] = await Promise.all([
     cpQuery<any[]>(adminClient, "platform_tenants", (t) =>
       t.select("*").order("created_at", { ascending: false })
     ),
     cpQuery<any[]>(adminClient, "platform_tenant_contacts", (t) => t.select("*")),
+    cpQuery<any[]>(adminClient, "tenant_domains", (t) => t.select("*").order("created_at", { ascending: false })),
     cpQuery<any[]>(adminClient, "tenant_subscriptions", (t) => t.select("*")),
     cpQuery<any[]>(adminClient, "platform_plans", (t) => t.select("*")),
     adminClient.from("organizations").select("id, platform_tenant_id, municipality, state"),
@@ -215,6 +216,13 @@ export async function listTenantsWithDetailsAction() {
     contactsByTenant.set(c.tenant_id, arr);
   }
 
+  const domainsByTenant = new Map<string, any[]>();
+  for (const d of domainsRes.data ?? []) {
+    const arr = domainsByTenant.get(d.tenant_id) ?? [];
+    arr.push(d);
+    domainsByTenant.set(d.tenant_id, arr);
+  }
+
   const planById = new Map((plansRes.data ?? []).map((p: any) => [p.id, p]));
   const subByTenant = new Map((subsRes.data ?? []).map((s: any) => [s.tenant_id, s]));
   const orgByTenant = new Map(((orgsRes.data ?? []) as any[]).map((o) => [o.platform_tenant_id, o]));
@@ -229,6 +237,7 @@ export async function listTenantsWithDetailsAction() {
       state: org?.state || "",
       plan_key: plan?.plan_key || (t.customer_type === "municipal_chamber" ? "chamber" : "pro"),
       contacts: contactsByTenant.get(t.id) ?? [],
+      domains: domainsByTenant.get(t.id) ?? [],
     };
   });
 
@@ -341,7 +350,7 @@ async function ensurePlanIdByKey(adminClient: any, planKey: string): Promise<str
 }
 
 export async function createTenantAction(input: CreateTenantInput) {
-  const auth = await requireVerifiedMasterContext();
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.TENANTS_MANAGE);
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const parsed = validateCreateTenantInput(input);
@@ -493,13 +502,14 @@ export async function updateTenantAction(
   input: {
     name: string;
     slug: string;
+    legal_name?: string;
     city?: string;
     state?: string;
     plan_key?: string;
   }
 ) {
   if (!UUID_REGEX.test(tenantId)) return { success: false as const, error: "Tenant inválido." };
-  const auth = await requireVerifiedMasterContext();
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.TENANTS_MANAGE);
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient, admin } = auth.ctx;
@@ -510,6 +520,7 @@ export async function updateTenantAction(
       .update({
         name: input.name.trim(),
         slug: cleanSlug,
+        ...(input.legal_name !== undefined ? { legal_name: input.legal_name.trim() || null } : {}),
         updated_at: new Date().toISOString(),
       })
       .eq("id", tenantId)
@@ -561,7 +572,7 @@ export async function toggleTenantStatusAction(
   nextStatus: "active" | "suspended"
 ) {
   if (!UUID_REGEX.test(tenantId)) return { success: false as const, error: "Tenant inválido." };
-  const auth = await requireVerifiedMasterContext();
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.TENANTS_MANAGE);
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient, admin } = auth.ctx;
@@ -599,16 +610,17 @@ export async function toggleTenantStatusAction(
 }
 
 export async function listOrganizationsTopologyAction() {
-  const auth = await requireVerifiedMasterContext();
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.READ);
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient } = auth.ctx;
-  const [orgsRes, workspacesRes, membershipsRes, tenantsRes] = await Promise.all([
+  const [orgsRes, workspacesRes, deptsRes, membershipsRes, tenantsRes] = await Promise.all([
     adminClient.from("organizations").select("*").order("created_at", { ascending: false }),
     adminClient.from("workspaces").select("*").order("created_at", { ascending: true }),
+    adminClient.from("departments").select("*").order("created_at", { ascending: true }),
     adminClient.from("memberships").select("organization_id, status").eq("status", "active"),
     cpQuery<any[]>(adminClient, "platform_tenants", (t) =>
-      t.select("id, external_runtime_org_id, runtime_project_ref, lifecycle_state")
+      t.select("id, name, external_runtime_org_id, runtime_project_ref, lifecycle_state")
     ),
   ]);
 
@@ -631,18 +643,31 @@ export async function listOrganizationsTopologyAction() {
     wsByOrg.set(ws.organization_id, arr);
   }
 
+  const deptByOrg = new Map<string, any[]>();
+  for (const d of (deptsRes.data ?? []) as any[]) {
+    const arr = deptByOrg.get(d.organization_id) ?? [];
+    arr.push(d);
+    deptByOrg.set(d.organization_id, arr);
+  }
+
   const items = ((orgsRes.data ?? []) as any[]).map((org) => {
     const linkedTenant = tenantByOrg.get(org.id);
     const orgWorkspaces = wsByOrg.get(org.id) ?? [];
+    const orgDepartments = deptByOrg.get(org.id) ?? [];
     const totalMembers = memberCountByOrg.get(org.id) ?? 0;
 
     return {
       id: org.id,
+      platformTenantId: org.platform_tenant_id || linkedTenant?.id || null,
       name: org.name,
       kind: org.kind === "chamber" ? "chamber" : "individual",
       slug: String(org.slug || ""),
       city: org.municipality || "—",
       state: org.state || "BR",
+      parliamentarianName: org.parliamentarian_name || "",
+      description: org.description || "",
+      avatarUrl: org.avatar_url || "",
+      agendaSyncUrl: org.agenda_sync_url || "",
       status:
         org.status === "active"
           ? "active"
@@ -651,6 +676,14 @@ export async function listOrganizationsTopologyAction() {
             : "provisioning",
       runtimeRef: linkedTenant?.runtime_project_ref || "supabase-operational",
       cabinetsCount: Math.max(orgWorkspaces.length, 1),
+      membersTotal: totalMembers,
+      departments: orgDepartments.map((d: any) => ({
+        id: d.id,
+        workspace_id: d.workspace_id,
+        name: d.name,
+        kind: d.kind,
+        status: d.status,
+      })),
       workspaces: orgWorkspaces.map((ws) => ({
         id: ws.id,
         name: ws.name,
@@ -666,19 +699,24 @@ export async function listOrganizationsTopologyAction() {
     };
   });
 
-  return { success: true as const, data: items };
+  return {
+    success: true as const,
+    data: items,
+    tenants: (tenantsRes.data ?? []).map((t: any) => ({ id: t.id, name: t.name })),
+  };
 }
 
 export async function listPlansAndEntitlementsAction() {
-  const auth = await requireVerifiedMasterContext();
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.READ);
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient } = auth.ctx;
-  let [plansRes, modulesRes, tenantsRes, entRes] = await Promise.all([
+  let [plansRes, modulesRes, tenantsRes, entRes, planModulesRes] = await Promise.all([
     cpQuery<any[]>(adminClient, "platform_plans", (t) => t.select("*").order("created_at", { ascending: true })),
     cpQuery<any[]>(adminClient, "platform_modules", (t) => t.select("*").order("module_key", { ascending: true })),
     cpQuery<any[]>(adminClient, "platform_tenants", (t) => t.select("id, name, slug").order("name", { ascending: true })),
     cpQuery<any[]>(adminClient, "tenant_module_entitlements", (t) => t.select("*")),
+    cpQuery<any[]>(adminClient, "platform_plan_modules", (t) => t.select("*")),
   ]);
 
   if ((plansRes.data ?? []).length === 0) {
@@ -706,6 +744,7 @@ export async function listPlansAndEntitlementsAction() {
       modules: modulesRes.data ?? [],
       tenants: tenantsRes.data ?? [],
       entitlements: entRes.data ?? [],
+      planModules: planModulesRes.data ?? [],
     },
   };
 }
@@ -719,7 +758,7 @@ export async function toggleTenantModuleEntitlementAction(
   if (!UUID_REGEX.test(tenantId) || !UUID_REGEX.test(moduleId)) {
     return { success: false as const, error: "Identificador de tenant ou módulo inválido." };
   }
-  const auth = await requireVerifiedMasterContext();
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.PLANS_MANAGE);
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient, admin } = auth.ctx;
@@ -773,7 +812,7 @@ export async function toggleTenantModuleEntitlementAction(
 }
 
 export async function listPlatformAdminsAction() {
-  const auth = await requireVerifiedMasterContext();
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.READ);
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient, admin } = auth.ctx;
@@ -795,14 +834,28 @@ export async function listPlatformAdminsAction() {
   const assignByAdmin = new Map<string, string>();
   for (const a of assignRes.data ?? []) {
     if (!assignByAdmin.has(a.platform_admin_id)) {
-      assignByAdmin.set(a.platform_admin_id, roleMap.get(a.role_id) || "platform_operations");
+      assignByAdmin.set(a.platform_admin_id, roleMap.get(a.role_id) || "platform_ops");
     }
   }
 
+  const mfaEntries = await Promise.all(
+    (adminsRes.data ?? []).map(async (item: any) => {
+      if (!item.auth_user_id) return [item.id, false] as const;
+      try {
+        const fRes = await adminClient.auth.admin.mfa.listFactors({ userId: item.auth_user_id });
+        const hasVerified = Boolean(fRes.data?.factors?.some((f) => f.status === "verified"));
+        return [item.id, hasVerified] as const;
+      } catch {
+        return [item.id, item.status === "active"] as const;
+      }
+    })
+  );
+  const mfaMap = new Map(mfaEntries);
+
   const enriched = (adminsRes.data ?? []).map((item: any) => ({
     ...item,
-    role: assignByAdmin.get(item.id) || "platform_super_admin",
-    mfa_enabled: item.status === "active",
+    role: assignByAdmin.get(item.id) || "super_admin",
+    mfa_enabled: mfaMap.get(item.id) ?? false,
   }));
 
   return { success: true as const, currentAdminId: admin.id, data: enriched };
@@ -813,7 +866,7 @@ export async function invitePlatformAdminAction(input: {
   email: string;
   roleKey: string;
 }) {
-  const auth = await requireVerifiedMasterContext();
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.ADMINS_MANAGE);
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const cleanEmail = input.email.trim().toLowerCase();
@@ -910,7 +963,7 @@ export async function updatePlatformAdminAction(
   input: { displayName?: string; status?: "active" | "suspended" | "revoked" }
 ) {
   if (!UUID_REGEX.test(adminId)) return { success: false as const, error: "ID de operador inválido." };
-  const auth = await requireVerifiedMasterContext();
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.ADMINS_MANAGE);
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient, admin } = auth.ctx;
@@ -949,7 +1002,7 @@ export async function updatePlatformAdminAction(
 }
 
 export async function listProvisioningJobsAction() {
-  const auth = await requireVerifiedMasterContext();
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.READ);
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient } = auth.ctx;
@@ -979,7 +1032,11 @@ export async function listProvisioningJobsAction() {
 
   const enriched = (jobsRes.data ?? []).map((j: any) => {
     const t = tenantMap.get(j.tenant_id);
-    const jobSteps = stepsByJob.get(j.id) ?? [];
+    const jobSteps = [...(stepsByJob.get(j.id) ?? [])].sort((a: any, b: any) => {
+      const idxA = PROVISIONING_STEP_KEYS.indexOf(a.step_key);
+      const idxB = PROVISIONING_STEP_KEYS.indexOf(b.step_key);
+      return (idxA === -1 ? 999 : idxA) - (idxB === -1 ? 999 : idxB);
+    });
     const activeStep =
       jobSteps.find((s) => s.status === "running" || s.status === "failed" || s.status === "pending") ||
       jobSteps[jobSteps.length - 1];
@@ -1007,7 +1064,7 @@ export async function listProvisioningJobsAction() {
 
 export async function completeProvisioningJobAction(jobId: string) {
   if (!UUID_REGEX.test(jobId)) return { success: false as const, error: "Job inválido." };
-  const auth = await requireVerifiedMasterContext();
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.PROVISIONING_EXECUTE);
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient, admin } = auth.ctx;
@@ -1058,7 +1115,7 @@ export async function completeProvisioningJobAction(jobId: string) {
 }
 
 export async function listAuditEventsAction() {
-  const auth = await requireVerifiedMasterContext();
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.AUDIT_READ);
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient } = auth.ctx;
@@ -1091,7 +1148,7 @@ export async function listAuditEventsAction() {
 }
 
 export async function listSupportAccessRequestsAction() {
-  const auth = await requireVerifiedMasterContext();
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.READ);
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient, admin } = auth.ctx;
@@ -1112,11 +1169,16 @@ export async function listSupportAccessRequestsAction() {
   const tenantMap = new Map((tenantsRes.data ?? []).map((t: any) => [t.id, t]));
   const grantByReq = new Map((grantsRes.data ?? []).map((g: any) => [g.request_id, g]));
 
+  const nowMs = Date.now();
   const enriched = (reqRes.data ?? []).map((r: any) => {
     const requester = adminMap.get(r.requested_by);
     const approver = r.approved_by ? adminMap.get(r.approved_by) : null;
     const tenant = tenantMap.get(r.tenant_id);
     const grant = grantByReq.get(r.id);
+    const effectiveExpiresAt = grant?.expires_at || r.expires_at;
+    const isExpired =
+      (r.status === "approved" || r.status === "pending") &&
+      new Date(effectiveExpiresAt).getTime() <= nowMs;
     const durationMinutes = Math.max(
       1,
       Math.round((new Date(r.expires_at).getTime() - new Date(r.requested_at).getTime()) / 60000)
@@ -1124,9 +1186,14 @@ export async function listSupportAccessRequestsAction() {
     return {
       ...r,
       tenant_name: tenant?.name || r.tenant_id,
+      tenant_slug: tenant?.slug || "",
       requester_name: requester?.display_name || r.requested_by,
       approver_name: approver?.display_name || null,
+      grant_id: grant?.id || null,
+      grant_expires_at: grant?.expires_at || null,
       grant_revoked_at: grant?.revoked_at || null,
+      is_expired: isExpired,
+      status: grant?.revoked_at ? "revoked" : isExpired ? "expired" : r.status,
       duration_minutes: durationMinutes,
     };
   });
@@ -1152,7 +1219,7 @@ export async function createSupportAccessRequestAction(input: {
     return { success: false as const, error: "Justificativa deve ter ao menos 10 caracteres." };
   }
 
-  const auth = await requireVerifiedMasterContext();
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.SUPPORT_JIT_REQUEST);
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient, admin } = auth.ctx;
@@ -1197,7 +1264,7 @@ export async function decideSupportAccessRequestAction(
   decision: "approve" | "deny"
 ) {
   if (!UUID_REGEX.test(requestId)) return { success: false as const, error: "Solicitação inválida." };
-  const auth = await requireVerifiedMasterContext();
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.SUPPORT_JIT_APPROVE);
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient, admin } = auth.ctx;
@@ -1266,7 +1333,7 @@ export async function decideSupportAccessRequestAction(
 }
 
 export async function getMonitoringTelemetryAction() {
-  const auth = await requireVerifiedMasterContext();
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.READ);
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient } = auth.ctx;
@@ -1286,12 +1353,36 @@ export async function getMonitoringTelemetryAction() {
   const authProbe = await adminClient.auth.admin.listUsers({ page: 1, perPage: 1 });
   const authLatency = Date.now() - authStart;
 
-  const [servicesRes, incidentsRes] = await Promise.all([
+  let geminiStatus: "healthy" | "degraded" | "down" = "degraded";
+  let geminiLatency = 0;
+  let geminiDetails = "GEMINI_API_KEY ausente";
+  if (process.env.GEMINI_API_KEY) {
+    const aiStart = Date.now();
+    try {
+      const model = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}?key=${process.env.GEMINI_API_KEY}`,
+        { cache: "no-store" }
+      );
+      geminiLatency = Date.now() - aiStart;
+      geminiStatus = res.ok ? "healthy" : "degraded";
+      geminiDetails = res.ok ? `Modelo ${model} operacional` : `HTTP ${res.status} em ${model}`;
+    } catch {
+      geminiLatency = Date.now() - aiStart;
+      geminiStatus = "down";
+      geminiDetails = "Falha de conexão com API Gemini";
+    }
+  }
+
+  const [servicesRes, incidentsRes, nodesRes] = await Promise.all([
     cpQuery<any[]>(adminClient, "platform_services", (t) => t.select("*").order("service_key", { ascending: true })),
     cpQuery<any[]>(adminClient, "platform_incidents", (t) =>
       t.select("*").order("detected_at", { ascending: false }).limit(20)
     ),
+    adminClient.from("whatsapp_nodes").select("*").order("created_at", { ascending: true }),
   ]);
+
+  const activeNodes = (nodesRes.data ?? []).filter((n: any) => n.status === "active");
 
   const liveServices = [
     {
@@ -1327,6 +1418,26 @@ export async function getMonitoringTelemetryAction() {
         ? authProbe.error.message
         : "Admin Auth API responsiva · Política AAL2 TOTP ativa",
       iconType: "auth" as const,
+    },
+    {
+      id: "probe-gemini",
+      name: "Gemini AI Engine (Assistente Legislativo)",
+      category: "AI Provider",
+      status: geminiStatus,
+      latency_ms: geminiLatency,
+      last_checked: new Date().toISOString(),
+      details: geminiDetails,
+      iconType: "workers" as const,
+    },
+    {
+      id: "probe-whatsapp",
+      name: "Cluster WhatsApp (Evolution API Nodes)",
+      category: "Messaging Infrastructure",
+      status: activeNodes.length > 0 ? ("healthy" as const) : ("degraded" as const),
+      latency_ms: dbLatency,
+      last_checked: new Date().toISOString(),
+      details: `${activeNodes.length} nó(s) ativo(s) de ${(nodesRes.data ?? []).length} cadastrado(s)`,
+      iconType: "edge" as const,
     },
     ...(servicesRes.data ?? []).map((svc: any) => ({
       id: svc.id,

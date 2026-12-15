@@ -28,6 +28,8 @@ import {
   XCircle,
   AlertTriangle,
   Lock,
+  ExternalLink,
+  Ban,
 } from "lucide-react";
 import { MasterShell } from "../../components/master-shell";
 import {
@@ -35,11 +37,16 @@ import {
   createSupportAccessRequestAction,
   decideSupportAccessRequestAction,
 } from "../../lib/actions/control-plane";
+import {
+  revokeSupportGrantAction,
+  consumeSupportGrantAction,
+} from "../../lib/actions/master-operations";
 
 interface EnrichedJITRequest {
   id: string;
   tenant_id: string;
   tenant_name: string;
+  tenant_slug?: string;
   requested_by: string;
   requester_name: string;
   approved_by?: string | null;
@@ -48,6 +55,8 @@ interface EnrichedJITRequest {
   requested_scope: string;
   duration_minutes: number;
   status: string;
+  is_expired?: boolean;
+  grant_revoked_at?: string | null;
   requested_at: string;
   expires_at: string;
 }
@@ -65,17 +74,17 @@ export default function SupportJITPage() {
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedRequestDetails, setSelectedRequestDetails] = useState<EnrichedJITRequest | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  // Form State
   const [tenantId, setTenantId] = useState("");
-  const [purpose, setPurpose] = useState("");
   const [scope, setScope] = useState("read_diagnostics");
   const [duration, setDuration] = useState(60);
+  const [purpose, setPurpose] = useState("");
 
   const loadRequests = useCallback(async () => {
     setLoading(true);
@@ -106,7 +115,7 @@ export default function SupportJITPage() {
 
   const handleCreateRequest = async (e: React.FormEvent) => {
     e.preventDefault();
-    setActionError(null);
+    setModalError(null);
     setSaving(true);
     try {
       const res = await createSupportAccessRequestAction({
@@ -116,12 +125,12 @@ export default function SupportJITPage() {
         durationMinutes: duration,
       });
       if (!res.success) {
-        setActionError(res.error);
+        setModalError(res.error);
         return;
       }
       setIsModalOpen(false);
       setPurpose("");
-      setFeedback("Solicitação JIT registrada no Control Plane aguardando aprovação de segundo operador.");
+      setFeedback("Solicitação JIT registrada aguardando aprovação de segundo operador.");
       setTimeout(() => setFeedback(null), 4500);
       await loadRequests();
     } finally {
@@ -138,64 +147,87 @@ export default function SupportJITPage() {
     }
     setFeedback(
       decision === "approve"
-        ? "Acesso JIT aprovado com dupla custódia e registrado em support_access_grants!"
+        ? "Acesso JIT aprovado com dupla custódia!"
         : "Solicitação de acesso JIT negada."
     );
     setTimeout(() => setFeedback(null), 4500);
     await loadRequests();
   };
 
-  const getStatusBadge = (status: string) => {
-    switch (status) {
+  const handleRevoke = async (id: string) => {
+    if (!confirm("Revogar imediatamente esta sessão de suporte JIT?")) return;
+    setActionError(null);
+    const res = await revokeSupportGrantAction(id);
+    if (!res.success) {
+      setActionError(res.error);
+      return;
+    }
+    setFeedback("Concessão JIT revogada com sucesso.");
+    await loadRequests();
+  };
+
+  const handleEnterSupport = async (req: EnrichedJITRequest) => {
+    setActionError(null);
+    const res = await consumeSupportGrantAction(req.id);
+    if (!res.success) {
+      setActionError(res.error);
+      return;
+    }
+    if (res.data?.orgId && typeof document !== "undefined") {
+      document.cookie = `gabinete360_org_id=${encodeURIComponent(res.data.orgId)}; path=/; max-age=7200; SameSite=Lax`;
+    }
+    window.open("/", "_blank", "noopener,noreferrer");
+    setFeedback(`Sessão de suporte registrada para ${req.tenant_name} (escopo ${req.requested_scope}).`);
+  };
+
+  const getStatusBadge = (req: EnrichedJITRequest) => {
+    if (req.status === "revoked" || req.grant_revoked_at) {
+      return <Badge variant="red" dot>Revogado</Badge>;
+    }
+    if (req.status === "expired" || req.is_expired) {
+      return <Badge variant="neutral" dot>Expirado</Badge>;
+    }
+    switch (req.status) {
       case "approved":
-        return (
-          <Badge variant="green" dot>
-            Ativo (Aprovado)
-          </Badge>
-        );
+        return <Badge variant="green" dot>Ativo (Aprovado)</Badge>;
       case "pending":
-        return (
-          <Badge variant="amber" dot>
-            Aguardando Aprovação
-          </Badge>
-        );
+        return <Badge variant="amber" dot>Aguardando Aprovação</Badge>;
       case "denied":
-        return (
-          <Badge variant="red" dot>
-            Negado
-          </Badge>
-        );
+        return <Badge variant="red" dot>Negado</Badge>;
       default:
-        return <Badge variant="neutral">{status}</Badge>;
+        return <Badge variant="neutral">{req.status}</Badge>;
     }
   };
+
+  const activeApprovedCount = requests.filter(
+    (r) => r.status === "approved" && !r.is_expired && !r.grant_revoked_at
+  ).length;
 
   return (
     <MasterShell
       title="Suporte Técnico & Acesso JIT (Just-In-Time)"
-      subtitle="Concessão temporária em support_access_requests / support_access_grants com dupla custódia (approved_by <> requested_by)"
+      subtitle="Concessão temporária auditada com dupla custódia (approved_by <> requested_by)"
       badgeText="Dupla Custódia JIT (2h Máx)"
       actions={
         <Button
           variant="primary"
           size="sm"
           onClick={() => {
-            setActionError(null);
+            setModalError(null);
             setIsModalOpen(true);
           }}
-          className="text-xs"
+          className="text-xs whitespace-nowrap"
         >
-          <Plus className="h-3.5 w-3.5 mr-1" />
-          Solicitar Acesso JIT
+          <Plus className="h-3.5 w-3.5 mr-1" /> Solicitar Acesso JIT
         </Button>
       }
     >
       <NoticeBanner variant="institutional">
-        <strong>Protocolo Zero-Access &amp; Dupla Custódia:</strong> A restrição de banco <code>approved_by &lt;&gt; requested_by</code> impede que o próprio solicitante aprove o seu acesso emergencial.
+        <strong>Protocolo Zero-Access &amp; Dupla Custódia:</strong> A restrição <code>approved_by &lt;&gt; requested_by</code> impede auto-aprovação e garante trilha auditável de entrada e revogação.
       </NoticeBanner>
 
       {actionError && (
-        <div className="p-3 rounded-lg border border-red-200 bg-red-50 text-xs text-red-700 flex items-center justify-between">
+        <div className="p-3 rounded-lg border border-red/30 bg-red/5 text-xs text-red flex items-center justify-between">
           <span>{actionError}</span>
           <button type="button" onClick={() => setActionError(null)} className="underline font-semibold cursor-pointer">
             Fechar
@@ -204,21 +236,18 @@ export default function SupportJITPage() {
       )}
 
       {feedback && (
-        <div className="p-3 bg-mint text-green text-xs font-semibold rounded-md border border-green/20 flex items-center gap-2">
-          <CheckCircle2 className="h-4 w-4" />
+        <div className="p-3 bg-mint/40 text-green text-xs font-semibold rounded-md border border-green/20 flex items-center gap-2">
+          <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>{feedback}</span>
         </div>
       )}
 
-      {/* Overview Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <Card className="p-4 flex items-center justify-between">
           <div>
             <div className="text-xs text-muted">Acessos Ativos Agora</div>
-            <div className="text-2xl font-bold font-heading text-green">
-              {requests.filter((r) => r.status === "approved" && new Date(r.expires_at) > new Date()).length}
-            </div>
-            <div className="text-[11px] text-muted">Sessões vigentes com expiração automática</div>
+            <div className="text-2xl font-bold font-heading text-green">{activeApprovedCount}</div>
+            <div className="text-[11px] text-muted">Sessões vigentes dentro da janela</div>
           </div>
           <Clock className="h-8 w-8 text-green" />
         </Card>
@@ -251,31 +280,24 @@ export default function SupportJITPage() {
           </CardContent>
         </Card>
       ) : loadError ? (
-        <ErrorState
-          title="Erro ao carregar solicitações JIT"
-          message={loadError}
-          retryLabel="Tentar novamente"
-          onRetry={loadRequests}
-        />
+        <ErrorState title="Erro ao carregar solicitações JIT" message={loadError} retryLabel="Tentar novamente" onRetry={loadRequests} />
       ) : (
         <Card>
           <CardHeader className="flex-row items-center justify-between pb-3">
             <div>
               <CardTitle>Solicitações de Acesso JIT (`support_access_requests`)</CardTitle>
-              <p className="text-xs text-muted mt-0.5">
-                Histórico de pedidos emergenciais e controle de validade
-              </p>
+              <p className="text-xs text-muted mt-0.5">Histórico completo de pedidos e controle de validade</p>
             </div>
             <Badge variant="green" dot>Sincronizado</Badge>
           </CardHeader>
-          <CardContent className="p-0">
+          <CardContent className="p-0 overflow-x-auto">
             <Table>
               <Thead>
                 <Tr>
                   <Th>Inquilino / Justificativa</Th>
                   <Th>Solicitante</Th>
-                  <Th>Escopo Solicitado</Th>
-                  <Th>Duração</Th>
+                  <Th>Escopo</Th>
+                  <Th>Duração / Validade</Th>
                   <Th>Aprovador</Th>
                   <Th>Status</Th>
                   <Th className="text-right">Ações</Th>
@@ -291,27 +313,28 @@ export default function SupportJITPage() {
                 ) : (
                   requests.map((req) => {
                     const isSelfRequest = req.requested_by === currentAdminId;
+                    const canUseGrant =
+                      req.status === "approved" && !req.is_expired && !req.grant_revoked_at;
                     return (
                       <Tr key={req.id} className="hover:bg-paper/40 transition-colors">
                         <Td>
                           <div className="font-semibold text-xs text-ink">{req.tenant_name}</div>
                           <div className="text-[11px] text-muted line-clamp-1 max-w-sm">{req.purpose}</div>
                         </Td>
-                        <Td className="text-xs text-muted font-medium">
-                          {req.requester_name}
-                        </Td>
+                        <Td className="text-xs text-muted font-medium">{req.requester_name}</Td>
                         <Td>
                           <code className="rounded bg-paper px-2 py-0.5 font-mono text-[11px] text-ink border border-line">
                             {req.requested_scope}
                           </code>
                         </Td>
                         <Td className="text-xs text-muted">
-                          {req.duration_minutes} min (máx 120)
+                          <div>{req.duration_minutes} min</div>
+                          <div className="text-[10px]">até {new Date(req.expires_at).toLocaleString("pt-BR")}</div>
                         </Td>
                         <Td className="text-xs text-muted">
                           {req.approver_name || req.approved_by || <span className="italic text-gold">Pendente</span>}
                         </Td>
-                        <Td>{getStatusBadge(req.status)}</Td>
+                        <Td>{getStatusBadge(req)}</Td>
                         <Td className="text-right">
                           <div className="flex items-center justify-end gap-1.5">
                             <Button
@@ -320,7 +343,7 @@ export default function SupportJITPage() {
                               onClick={() => setSelectedRequestDetails(req)}
                               className="text-xs text-green hover:underline h-7 px-2"
                             >
-                              Ver Detalhes
+                              Detalhes
                             </Button>
 
                             {req.status === "pending" && (
@@ -330,12 +353,7 @@ export default function SupportJITPage() {
                                   size="sm"
                                   disabled={isSelfRequest}
                                   onClick={() => handleDecision(req.id, "approve")}
-                                  className="text-xs h-7 px-2 bg-green"
-                                  title={
-                                    isSelfRequest
-                                      ? "Dupla custódia: outro operador deve aprovar"
-                                      : "Aprovar com dupla custódia"
-                                  }
+                                  className="text-xs h-7 px-2 bg-green whitespace-nowrap"
                                 >
                                   <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
                                   {isSelfRequest ? "Aguarda 2º Admin" : "Aprovar"}
@@ -345,10 +363,30 @@ export default function SupportJITPage() {
                                   size="sm"
                                   onClick={() => handleDecision(req.id, "deny")}
                                   className="text-xs h-7 px-2 text-red hover:bg-red/10"
-                                  title="Negar Solicitação"
                                 >
-                                  <XCircle className="h-3.5 w-3.5 mr-1" />
-                                  Negar
+                                  <XCircle className="h-3.5 w-3.5 mr-1" /> Negar
+                                </Button>
+                              </>
+                            )}
+
+                            {canUseGrant && (
+                              <>
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => handleEnterSupport(req)}
+                                  className="text-xs h-7 px-2 whitespace-nowrap"
+                                >
+                                  <ExternalLink className="h-3 w-3 mr-1 text-green" /> Acessar Gabinete
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => handleRevoke(req.id)}
+                                  className="text-xs h-7 px-2 text-red hover:bg-red/10"
+                                  title="Revogar Concessão"
+                                >
+                                  <Ban className="h-3.5 w-3.5" />
                                 </Button>
                               </>
                             )}
@@ -369,71 +407,53 @@ export default function SupportJITPage() {
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
         title="Solicitar Acesso Temporário JIT"
-        description="A concessão de acesso expira automaticamente após o prazo e exige aprovação de um segundo administrador."
+        description="A concessão expira automaticamente e exige aprovação de um segundo administrador."
         size="md"
       >
         <form onSubmit={handleCreateRequest} className="space-y-4">
-          <Select
-            label="Inquilino Alvo *"
-            value={tenantId}
-            onChange={(e) => setTenantId(e.target.value)}
-          >
+          {modalError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-xs text-red">{modalError}</div>
+          )}
+          <Select label="Inquilino Alvo *" value={tenantId} onChange={(e) => setTenantId(e.target.value)}>
             {tenants.length === 0 ? (
               <option value="">Nenhum tenant cadastrado</option>
             ) : (
               tenants.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name} ({t.slug})
-                </option>
+                <option key={t.id} value={t.id}>{t.name} ({t.slug})</option>
               ))
             )}
           </Select>
 
-          <Select
-            label="Escopo Necessário *"
-            value={scope}
-            onChange={(e) => setScope(e.target.value)}
-          >
-            <option value="read_diagnostics">read_diagnostics — Apenas leitura técnica de logs</option>
+          <Select label="Escopo Necessário *" value={scope} onChange={(e) => setScope(e.target.value)}>
+            <option value="read_diagnostics">read_diagnostics — Leitura técnica de logs</option>
             <option value="billing_repair">billing_repair — Ajuste cadastral e faturamento</option>
             <option value="emergency_sync">emergency_sync — Ressincronização de webhooks</option>
             <option value="temporary_investigation">temporary_investigation — Investigação de bug</option>
           </Select>
 
-          <Select
-            label="Duração Máxima da Sessão *"
-            value={duration.toString()}
-            onChange={(e) => setDuration(Number(e.target.value))}
-          >
+          <Select label="Duração Máxima *" value={duration.toString()} onChange={(e) => setDuration(Number(e.target.value))}>
             <option value="30">30 minutos</option>
             <option value="60">60 minutos (1 hora)</option>
             <option value="120">120 minutos (2 horas - Limite Máximo)</option>
           </Select>
 
           <div className="space-y-1">
-            <label className="block text-xs font-semibold text-ink">
-              Justificativa Técnica Detalhada (Mínimo 10 caracteres) *
-            </label>
+            <label className="block text-xs font-semibold text-ink">Justificativa Técnica (Mín. 10 caracteres) *</label>
             <textarea
               rows={3}
-              className="w-full rounded-md border border-line p-2 text-xs text-ink focus:outline-none focus:ring-2 focus:ring-green"
-              placeholder="Explique o motivo do acesso emergencial e qual incidente está sendo atendido..."
+              className="w-full rounded-md border border-line bg-surface p-2 text-xs text-ink focus:outline-none focus:ring-2 focus:ring-green"
               value={purpose}
               onChange={(e) => setPurpose(e.target.value)}
               required
             />
-            <span className="text-[10px] text-muted block">
-              Caracteres: {purpose.trim().length} / mínimo 10
-            </span>
+            <span className="text-[10px] text-muted block">Caracteres: {purpose.trim().length} / mínimo 10</span>
           </div>
 
           <div className="rounded border border-line bg-paper/50 p-3 text-xs space-y-1">
             <strong className="text-ink flex items-center gap-1.5">
               <Lock className="h-3.5 w-3.5 text-green" /> Regra dos 2 Operadores:
             </strong>
-            <p className="text-[11px] text-muted">
-              Você não pode aprovar a sua própria solicitação. Outro administrador de segurança deverá autorizá-la.
-            </p>
+            <p className="text-[11px] text-muted">Outro administrador de segurança deverá aprovar sua solicitação.</p>
           </div>
 
           <div className="flex justify-end gap-2 pt-3 border-t border-line">
@@ -452,7 +472,6 @@ export default function SupportJITPage() {
         isOpen={!!selectedRequestDetails}
         onClose={() => setSelectedRequestDetails(null)}
         title={`Detalhes do Acesso JIT — ${selectedRequestDetails?.id}`}
-        description="Parâmetros de concessão e trilha de custódia"
         size="md"
       >
         {selectedRequestDetails && (
@@ -472,27 +491,19 @@ export default function SupportJITPage() {
               </div>
               <div className="flex justify-between border-b border-line pb-1.5">
                 <span className="text-muted">Expira em:</span>
-                <span className="font-semibold text-ink">
-                  {new Date(selectedRequestDetails.expires_at).toLocaleString("pt-BR")}
-                </span>
+                <span className="font-semibold text-ink">{new Date(selectedRequestDetails.expires_at).toLocaleString("pt-BR")}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-muted">Aprovador de Segurança:</span>
-                <span className="font-bold text-ink">
-                  {selectedRequestDetails.approver_name || selectedRequestDetails.approved_by || "Ainda não aprovado"}
-                </span>
+                <span className="text-muted">Aprovador:</span>
+                <span className="font-bold text-ink">{selectedRequestDetails.approver_name || selectedRequestDetails.approved_by || "Ainda não aprovado"}</span>
               </div>
             </div>
-
             <div className="rounded border border-line p-3 bg-paper/20">
               <span className="text-muted block text-[11px] mb-1 font-bold">Justificativa:</span>
               <p className="text-ink leading-relaxed">{selectedRequestDetails.purpose}</p>
             </div>
-
             <div className="flex justify-end pt-2">
-              <Button variant="primary" size="sm" onClick={() => setSelectedRequestDetails(null)}>
-                Fechar
-              </Button>
+              <Button variant="primary" size="sm" onClick={() => setSelectedRequestDetails(null)}>Fechar</Button>
             </div>
           </div>
         )}

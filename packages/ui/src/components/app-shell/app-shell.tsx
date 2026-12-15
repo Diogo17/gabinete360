@@ -31,6 +31,7 @@ export interface AppShellProps {
   showDemoWatermark?: boolean;
   onLogoutClick?: () => void;
   onProfileClick?: () => void;
+  onBreadcrumbClick?: (crumb: BreadcrumbCrumb) => void;
   className?: string;
 }
 
@@ -59,6 +60,7 @@ export function AppShell({
   showDemoWatermark = true,
   onLogoutClick,
   onProfileClick,
+  onBreadcrumbClick,
   className,
 }: AppShellProps) {
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
@@ -111,6 +113,7 @@ export function AppShell({
           onMobileMenuClick={() => setMobileNavOpen(true)}
           onLogoutClick={onLogoutClick}
           onProfileClick={onProfileClick}
+          onBreadcrumbClick={onBreadcrumbClick}
           actions={topbarActions}
           showDemoWatermark={showDemoWatermark}
         />

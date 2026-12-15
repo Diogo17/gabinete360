@@ -1,15 +1,37 @@
 "use client";
 
 import React, { createContext, useContext, useState, useCallback } from "react";
-import type { PlatformAdmin } from "@gabinete360/types";
 import { adminSignOut } from "./actions";
 
+export interface MasterSessionAdmin {
+  id: string;
+  auth_user_id: string;
+  display_name: string;
+  email: string;
+  status: string;
+  last_login_at?: string | null;
+  roleKeys?: string[];
+  primaryRole?: string;
+  permissions?: string[];
+}
+
+export interface MasterShellStats {
+  tenantsCount: number;
+  orgsCount: number;
+  activeAdminsCount: number;
+  activeJobsCount: number;
+  openIncidentsCount: number;
+  pendingJitCount: number;
+}
+
 export interface MasterAdminContextValue {
-  admin: PlatformAdmin | null;
+  admin: MasterSessionAdmin | null;
   mfaVerified: boolean;
+  shellStats: MasterShellStats | null;
   isLoading: boolean;
-  setAdmin: (admin: PlatformAdmin | null) => void;
+  setAdmin: (admin: MasterSessionAdmin | null) => void;
   setMfaVerified: (verified: boolean) => void;
+  setShellStats: (stats: MasterShellStats | null) => void;
   signOut: () => Promise<void>;
 }
 
@@ -17,17 +39,20 @@ const MasterAdminContext = createContext<MasterAdminContextValue | undefined>(un
 
 export interface MasterAdminProviderProps {
   children: React.ReactNode;
-  initialAdmin?: PlatformAdmin | null;
+  initialAdmin?: MasterSessionAdmin | null;
   initialMfaVerified?: boolean;
+  initialShellStats?: MasterShellStats | null;
 }
 
 export function MasterAdminProvider({
   children,
   initialAdmin = null,
   initialMfaVerified = false,
+  initialShellStats = null,
 }: MasterAdminProviderProps) {
-  const [admin, setAdmin] = useState<PlatformAdmin | null>(initialAdmin);
+  const [admin, setAdmin] = useState<MasterSessionAdmin | null>(initialAdmin);
   const [mfaVerified, setMfaVerified] = useState<boolean>(initialMfaVerified);
+  const [shellStats, setShellStats] = useState<MasterShellStats | null>(initialShellStats);
   const [isLoading, setIsLoading] = useState<boolean>(false);
 
   const signOut = useCallback(async () => {
@@ -47,9 +72,11 @@ export function MasterAdminProvider({
   const value: MasterAdminContextValue = {
     admin,
     mfaVerified,
+    shellStats,
     isLoading,
     setAdmin,
     setMfaVerified,
+    setShellStats,
     signOut,
   };
 

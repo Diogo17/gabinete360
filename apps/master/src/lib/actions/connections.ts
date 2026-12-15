@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { createAdminClient, createClient } from "../supabase/server";
 import { findActiveMasterAdmin } from "../auth/master-admin";
+import { hasMasterPermission, logPlatformAuditEvent, MASTER_PERMISSIONS } from "../rbac";
 
 function safeHttpUrl(value: string | undefined, allowRelative = false): string | null {
   if (!value) return null;
@@ -19,7 +20,9 @@ function safeHttpUrl(value: string | undefined, allowRelative = false): string |
   }
 }
 
-async function requireMasterAdmin(): Promise<{ ok: true; userId: string } | { ok: false; error: string }> {
+async function requireMasterAdmin(
+  requiredPermission?: string
+): Promise<{ ok: true; userId: string; adminId: string } | { ok: false; error: string }> {
   const userClient = await createClient();
   const {
     data: { user },
@@ -43,16 +46,22 @@ async function requireMasterAdmin(): Promise<{ ok: true; userId: string } | { ok
     return { ok: false, error: "AAL2_REQUIRED: Verificação MFA TOTP obrigatória para esta ação." };
   }
 
-  return { ok: true, userId: user.id };
+  if (requiredPermission && !hasMasterPermission(adminCheck.admin, requiredPermission)) {
+    return { ok: false, error: `Acesso negado: permissão ${requiredPermission} requerida.` };
+  }
+
+  return { ok: true, userId: user.id, adminId: adminCheck.admin.id };
 }
 
 export interface ConnectionConfigInput {
   organizationId?: string;
+  platformTenantId?: string | null;
   name: string;
   slug: string;
   kind: "individual" | "chamber";
   municipality: string;
   state: string;
+  status?: "active" | "suspended";
   parliamentarianName?: string;
   avatarUrl?: string;
   description?: string;
@@ -83,25 +92,30 @@ const KIND_TO_DB_TYPE: Record<LegislativeLinkInput["kind"], string> = {
  */
 export async function upsertConnectionConfig(input: ConnectionConfigInput) {
   try {
-    const auth = await requireMasterAdmin();
+    const auth = await requireMasterAdmin(MASTER_PERMISSIONS.ORGANIZATIONS_MANAGE);
     if (!auth.ok) {
       return { success: false, error: auth.error };
     }
 
     const supabase = await createAdminClient();
+    const cleanSlug = input.slug.trim().toLowerCase();
 
-    const payload = {
-      name: input.name,
-      slug: input.slug,
+    const payload: Record<string, unknown> = {
+      name: input.name.trim(),
+      slug: cleanSlug,
       kind: input.kind,
-      municipality: input.municipality,
-      state: input.state,
-      parliamentarian_name: input.parliamentarianName || null,
+      municipality: input.municipality.trim(),
+      state: input.state.trim().toUpperCase(),
+      parliamentarian_name: input.parliamentarianName?.trim() || null,
       avatar_url: safeHttpUrl(input.avatarUrl, true),
-      description: input.description || null,
+      description: input.description?.trim() || null,
       agenda_sync_url: safeHttpUrl(input.agendaSyncUrl),
-      status: "active",
+      status: input.status || "active",
     };
+
+    if (input.platformTenantId) {
+      payload.platform_tenant_id = input.platformTenantId;
+    }
 
     const query = input.organizationId
       ? supabase.from("organizations").update(payload).eq("id", input.organizationId).select().single()
@@ -111,6 +125,15 @@ export async function upsertConnectionConfig(input: ConnectionConfigInput) {
     if (error) {
       return { success: false, error: error.message };
     }
+
+    await logPlatformAuditEvent({
+      actorAdminId: auth.adminId,
+      action: input.organizationId ? "organization.update" : "organization.create",
+      resourceType: "organizations",
+      resourceId: data?.id,
+      tenantId: input.platformTenantId || data?.platform_tenant_id || null,
+      metadata: { slug: cleanSlug, kind: input.kind, status: payload.status },
+    });
 
     revalidatePath("/organizacoes");
     revalidatePath("/clientes");

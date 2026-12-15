@@ -18,9 +18,21 @@ import {
   Activity,
   FileText,
   LifeBuoy,
-  User,
+  Settings,
 } from "lucide-react";
 import { adminSignOut } from "../lib/auth/actions";
+import { useMasterAdmin } from "../lib/auth/context";
+
+const MASTER_ROLE_LABELS: Record<string, string> = {
+  super_admin: "Super Administrador",
+  platform_super_admin: "Super Administrador",
+  platform_security_admin: "Admin de Segurança",
+  platform_ops: "Operações da Plataforma",
+  platform_operations: "Operações da Plataforma",
+  platform_support: "Suporte Nível 2",
+  platform_viewer: "Auditor / Leitura",
+  platform_auditor: "Auditor / Leitura",
+};
 
 export interface MasterShellProps {
   children: React.ReactNode;
@@ -41,6 +53,7 @@ export function MasterShell({
 }: MasterShellProps) {
   const router = useRouter();
   const pathname = usePathname() || "/";
+  const { admin, mfaVerified, shellStats } = useMasterAdmin();
   const [readIds, setReadIds] = useState<string[]>([]);
 
   useEffect(() => {
@@ -52,26 +65,51 @@ export function MasterShell({
     }
   }, []);
 
-  const masterNotifications: AppNotification[] = [
-    {
-      id: "master-jit-1",
+  const masterNotifications: AppNotification[] = [];
+  if ((shellStats?.pendingJitCount ?? 0) > 0) {
+    masterNotifications.push({
+      id: `master-jit-${shellStats?.pendingJitCount}`,
       category: "system",
-      title: "Solicitação de Acesso JIT pendente",
-      description: "Há uma requisição de suporte emergencial aguardando segunda aprovação.",
+      title: `${shellStats?.pendingJitCount} solicitação(ões) JIT pendente(s)`,
+      description: "Há requisições de suporte temporário aguardando segunda aprovação (4-olhos).",
       href: "/suporte",
       timeLabel: "Agora",
-      unread: !readIds.includes("master-jit-1"),
-    },
-    {
-      id: "master-health-1",
+      unread: !readIds.includes(`master-jit-${shellStats?.pendingJitCount}`),
+    });
+  }
+  if ((shellStats?.openIncidentsCount ?? 0) > 0) {
+    masterNotifications.push({
+      id: `master-inc-${shellStats?.openIncidentsCount}`,
       category: "system",
-      title: "Provisionamento & Telemetria",
-      description: "Acompanhe a saúde dos serviços e pipelines ativos do Control Plane.",
+      title: `${shellStats?.openIncidentsCount} incidente(s) ativo(s)`,
+      description: "Verifique a telemetria, nós WhatsApp e planos de mitigação no Control Plane.",
       href: "/monitoramento",
-      timeLabel: "Hoje",
-      unread: !readIds.includes("master-health-1"),
-    },
-  ];
+      timeLabel: "Ativo",
+      unread: !readIds.includes(`master-inc-${shellStats?.openIncidentsCount}`),
+    });
+  }
+  if ((shellStats?.activeJobsCount ?? 0) > 0) {
+    masterNotifications.push({
+      id: `master-jobs-${shellStats?.activeJobsCount}`,
+      category: "system",
+      title: `${shellStats?.activeJobsCount} job(s) de provisionamento em andamento`,
+      description: "Acompanhe os pipelines e etapas de isolamento na fila do Control Plane.",
+      href: "/provisionamento",
+      timeLabel: "Fila",
+      unread: !readIds.includes(`master-jobs-${shellStats?.activeJobsCount}`),
+    });
+  }
+  if (masterNotifications.length === 0) {
+    masterNotifications.push({
+      id: "master-health-ok",
+      category: "system",
+      title: "Control Plane Operacional",
+      description: "Nenhum incidente crítico ou fila pendente no momento.",
+      href: "/monitoramento",
+      timeLabel: "Agora",
+      unread: !readIds.includes("master-health-ok"),
+    });
+  }
 
   const markMasterNotificationsRead = (ids: string[]) => {
     const merged = Array.from(new Set([...readIds, ...ids]));
@@ -104,14 +142,14 @@ export function MasterShell({
           label: "Gestão de Clientes",
           icon: <Users className="h-4 w-4" />,
           active: isCurrent("/clientes"),
-          badge: "18",
+          badge: shellStats ? String(shellStats.tenantsCount) : undefined,
           onClick: () => router.push("/clientes"),
         },
         {
           label: "Organizações & Gabinetes",
           icon: <Building2 className="h-4 w-4" />,
           active: isCurrent("/organizacoes"),
-          badge: "49",
+          badge: shellStats ? String(shellStats.orgsCount) : undefined,
           onClick: () => router.push("/organizacoes"),
         },
         {
@@ -129,25 +167,31 @@ export function MasterShell({
           label: "Administradores (MFA)",
           icon: <ShieldCheck className="h-4 w-4" />,
           active: isCurrent("/administradores"),
-          badge: "MFA",
+          badge: shellStats ? String(shellStats.activeAdminsCount) : "MFA",
           onClick: () => router.push("/administradores"),
         },
         {
           label: "Provisionamento",
           icon: <Cpu className="h-4 w-4" />,
           active: isCurrent("/provisionamento"),
-          badge: "2 ativ.",
+          badge:
+            shellStats && shellStats.activeJobsCount > 0
+              ? `${shellStats.activeJobsCount} ativ.`
+              : undefined,
           onClick: () => router.push("/provisionamento"),
         },
         {
           label: "Monitoramento & Saúde",
           icon: <Activity className="h-4 w-4" />,
           active: isCurrent("/monitoramento"),
-          badge: "100%",
+          badge:
+            shellStats && shellStats.openIncidentsCount > 0
+              ? `${shellStats.openIncidentsCount} incid.`
+              : "Online",
           onClick: () => router.push("/monitoramento"),
         },
         {
-          label: "Auditoria Administrativa",
+          label: "Auditoria & Logs",
           icon: <FileText className="h-4 w-4" />,
           active: isCurrent("/auditoria"),
           onClick: () => router.push("/auditoria"),
@@ -156,8 +200,17 @@ export function MasterShell({
           label: "Suporte & Acesso JIT",
           icon: <LifeBuoy className="h-4 w-4" />,
           active: isCurrent("/suporte"),
-          badge: "1 pend.",
+          badge:
+            shellStats && shellStats.pendingJitCount > 0
+              ? `${shellStats.pendingJitCount} pend.`
+              : undefined,
           onClick: () => router.push("/suporte"),
+        },
+        {
+          label: "Configurações Globais",
+          icon: <Settings className="h-4 w-4" />,
+          active: isCurrent("/configuracoes"),
+          onClick: () => router.push("/configuracoes"),
         },
       ],
     },
@@ -168,16 +221,28 @@ export function MasterShell({
     { label: title || "Visão Geral", current: true },
   ];
 
+  const displayName = admin?.display_name || "Operador Master";
+  const roleLabel = MASTER_ROLE_LABELS[admin?.primaryRole || "super_admin"] || "Platform Admin";
+  const computedInitials = displayName
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() || "")
+    .join("") || "DM";
+
   return (
     <AppShell
       brandTitle="DM IA Studio"
       brandSubtitle="CONTROL PLANE"
       logoText="DM"
-      userName="Operador Master"
-      userRole="Platform Admin · MFA Ativo"
-      userInitials="DM"
+      userName={displayName}
+      userRole={`${roleLabel} · ${mfaVerified ? "MFA AAL2 Ativo" : "AAL1"}`}
+      userInitials={computedInitials}
       navGroups={navGroups}
       breadcrumbs={breadcrumbs || defaultBreadcrumbs}
+      onBreadcrumbClick={(crumb) => {
+        if (crumb.href) router.push(crumb.href);
+      }}
       notifications={masterNotifications}
       onNotificationItemClick={(item) => {
         markMasterNotificationsRead([item.id]);
@@ -206,7 +271,7 @@ export function MasterShell({
         await adminSignOut();
       }}
       onProfileClick={() => {
-        router.push("/administradores");
+        router.push("/configuracoes");
       }}
     >
       <div className="space-y-6">

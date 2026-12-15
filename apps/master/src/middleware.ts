@@ -10,7 +10,10 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith("/_next") ||
     pathname.startsWith("/static") ||
     pathname === "/favicon.ico" ||
-    pathname === "/robots.txt";
+    pathname === "/robots.txt" ||
+    pathname === "/icon.svg" ||
+    pathname === "/manifest.webmanifest" ||
+    pathname === "/api/health";
 
   if (isPublicAsset) {
     return NextResponse.next();
@@ -66,40 +69,44 @@ export async function middleware(request: NextRequest) {
     return supabaseResponse;
   }
 
-  // 3. Protected administrative routes
-  const isProtectedRoute =
-    pathname === "/" ||
-    pathname.startsWith("/dashboard") ||
-    pathname.startsWith("/clientes") ||
-    pathname.startsWith("/organizacoes") ||
-    pathname.startsWith("/planos") ||
-    pathname.startsWith("/modulos") ||
-    pathname.startsWith("/administradores") ||
-    pathname.startsWith("/provisionamento") ||
-    pathname.startsWith("/monitoramento") ||
-    pathname.startsWith("/auditoria") ||
-    pathname.startsWith("/suporte");
+  // 3. Default-deny: ALL non-auth, non-static routes are protected (including "/", "/configuracoes", "/api/*")
+  const isApiRoute = pathname.startsWith("/api/");
 
-  if (isProtectedRoute) {
-    if (!hasAuthSession) {
-      const loginUrl = new URL("/master/login", request.url);
-      loginUrl.searchParams.set("error", "unauthorized");
+  if (!hasAuthSession) {
+    if (isApiRoute) {
+      return NextResponse.json({ error: "Não autenticado no Painel Master." }, { status: 401 });
+    }
+    const loginUrl = new URL("/master/login", request.url);
+    loginUrl.searchParams.set("error", "unauthorized");
+    if (pathname !== "/") {
       loginUrl.searchParams.set("redirectedFrom", pathname);
-      return NextResponse.redirect(loginUrl);
     }
+    return NextResponse.redirect(loginUrl);
+  }
 
-    if (!adminCheckConfigured) {
-      return NextResponse.redirect(new URL("/master/login?error=admin_unconfigured", request.url));
+  if (!adminCheckConfigured) {
+    if (isApiRoute) {
+      return NextResponse.json({ error: "Control Plane sem chave de serviço." }, { status: 503 });
     }
+    return NextResponse.redirect(new URL("/master/login?error=admin_unconfigured", request.url));
+  }
 
-    if (!hasActiveMasterAdmin) {
-      return NextResponse.redirect(new URL("/master/login?error=forbidden", request.url));
+  if (!hasActiveMasterAdmin) {
+    if (isApiRoute) {
+      return NextResponse.json({ error: "Acesso negado ao Control Plane." }, { status: 403 });
     }
+    return NextResponse.redirect(new URL("/master/login?error=forbidden", request.url));
+  }
 
-    // If authenticated active Master Admin has not satisfied MFA AAL2, force MFA step-up
-    if (!hasMfaVerified) {
-      return NextResponse.redirect(new URL("/master/mfa", request.url));
+  if (!hasMfaVerified) {
+    if (isApiRoute) {
+      return NextResponse.json({ error: "AAL2_REQUIRED: Verificação MFA TOTP obrigatória." }, { status: 403 });
     }
+    const mfaUrl = new URL("/master/mfa", request.url);
+    if (pathname !== "/") {
+      mfaUrl.searchParams.set("redirectedFrom", pathname);
+    }
+    return NextResponse.redirect(mfaUrl);
   }
 
   return supabaseResponse;

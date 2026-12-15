@@ -394,7 +394,7 @@ export default function ProtocolosPage() {
                       onChange={(e) =>
                         handleStatusChange(item, e.target.value as ProtocolStatus)
                       }
-                      className="text-xs border border-line rounded px-2 py-1 bg-paper text-ink self-end sm:self-center"
+                      className="appearance-none text-xs border border-line rounded px-2.5 py-1 bg-paper text-ink self-end sm:self-center cursor-pointer"
                     >
                       <option value="pending">Aguardando Envio</option>
                       <option value="submitted">Protocolado</option>

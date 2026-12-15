@@ -1,6 +1,7 @@
 "use client";
 
-import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from "react";
+import { usePathname } from "next/navigation";
 import type {
   Organization,
   Membership,
@@ -41,6 +42,19 @@ function persistActiveOrgCookie(organizationId: string | null) {
   }
 }
 
+function readActiveOrgCookie(): string | null {
+  if (typeof document === "undefined") return null;
+  const match = document.cookie
+    .split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith("gabinete360_org_id="));
+  if (!match) return null;
+  const raw = decodeURIComponent(match.slice("gabinete360_org_id=".length));
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw)
+    ? raw
+    : null;
+}
+
 async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -70,6 +84,9 @@ export function OrganizationProvider({
   initialMembership = null,
   initialOrganizations = [],
 }: OrganizationProviderProps) {
+  const pathname = usePathname() || "/";
+  const prevPathnameRef = useRef<string | null>(null);
+  const bootstrappedRef = useRef<boolean>(Boolean(initialOrganization && initialMembership));
   const [slug, setSlug] = useState<string>(initialSlug);
   const [availableOrganizations, setAvailableOrganizations] = useState<Organization[]>(initialOrganizations);
   const [organization, setOrganization] = useState<Organization | null>(initialOrganization);
@@ -143,7 +160,8 @@ export function OrganizationProvider({
             .from("memberships")
             .select("*, organization:organizations(*)")
             .eq("user_id", user.id)
-            .eq("status", "active"),
+            .eq("status", "active")
+            .order("created_at", { ascending: true }),
           supabase.from("profiles").select("*").eq("user_id", user.id).maybeSingle(),
         ]),
         CONTEXT_TIMEOUT_MS,
@@ -169,9 +187,12 @@ export function OrganizationProvider({
         .filter(Boolean) as Organization[];
       setAvailableOrganizations(orgs);
 
+      const persistedOrgId = readActiveOrgCookie();
       const targetMembership = initialSlug
         ? memberships.find((m: any) => m.organization?.slug === initialSlug) || memberships[0]
-        : memberships[0];
+        : persistedOrgId
+          ? memberships.find((m: any) => m.organization_id === persistedOrgId) || memberships[0]
+          : memberships[0];
 
       if (targetMembership) {
         const orgObj = (targetMembership.organization || null) as Organization | null;
@@ -201,20 +222,15 @@ export function OrganizationProvider({
   }, [initialSlug, loadParliamentaryProfile, resolveCurrentUser]);
 
   useEffect(() => {
-    if (initialOrganization && initialMembership) {
-      setIsLoading(false);
-      return;
-    }
-
-    loadUserContext();
-
     let subscription: { unsubscribe: () => void } | null = null;
     try {
       const supabase = createClient();
       const { data } = supabase.auth.onAuthStateChange((event) => {
-        if (event === "SIGNED_IN" || event === "TOKEN_REFRESHED") {
-          loadUserContext();
+        if (event === "SIGNED_IN") {
+          bootstrappedRef.current = true;
+          void loadUserContext();
         } else if (event === "SIGNED_OUT") {
+          bootstrappedRef.current = false;
           setOrganization(null);
           setMembership(null);
           setParliamentaryProfile(null);
@@ -231,7 +247,40 @@ export function OrganizationProvider({
     return () => {
       subscription?.unsubscribe();
     };
-  }, [initialOrganization, initialMembership, loadUserContext]);
+  }, [loadUserContext]);
+
+  useEffect(() => {
+    const prevPath = prevPathnameRef.current;
+    prevPathnameRef.current = pathname;
+
+    if (initialOrganization && initialMembership) {
+      setIsLoading(false);
+      return;
+    }
+
+    const isAuthOrPublic =
+      pathname === "/login" ||
+      pathname.startsWith("/auth") ||
+      pathname.startsWith("/portal");
+
+    const leftAuthRoute =
+      prevPath !== null &&
+      (prevPath === "/login" || prevPath.startsWith("/auth")) &&
+      !isAuthOrPublic;
+
+    if (isAuthOrPublic) {
+      if (pathname === "/login" || pathname.startsWith("/auth")) {
+        bootstrappedRef.current = false;
+      }
+      setIsLoading(false);
+      return;
+    }
+
+    if (!bootstrappedRef.current || leftAuthRoute) {
+      bootstrappedRef.current = true;
+      void loadUserContext();
+    }
+  }, [pathname, initialOrganization, initialMembership, loadUserContext]);
 
   const switchOrganization = useCallback(
     async (targetSlug: string) => {

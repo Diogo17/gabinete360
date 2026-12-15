@@ -282,8 +282,15 @@
     line-height: 1.35;
   }
 
-  p, span, label, input, textarea, select, button {
-    word-break: break-word;
+  p, input, textarea {
+    overflow-wrap: break-word;
+  }
+
+  select.appearance-none {
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    appearance: none;
+    background-image: none;
   }
 
   /* Scrollbar estilizada e discreta para modo escuro/claro */
@@ -315,7 +322,10 @@ html.dark {
   color-scheme: dark;
 }
 
-html.dark .bg-white {
+html.dark .bg-white,
+html.dark .bg-white\/60,
+html.dark .bg-white\/80,
+html.dark .bg-white\/90 {
   background-color: rgb(var(--surface-rgb));
   color: rgb(var(--ink-rgb));
 }
