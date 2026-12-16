@@ -1853,3 +1853,152 @@ export async function upsertDemandCategoryAction(
   revalidatePath("/demandas");
   return { success: true, data };
 }
+
+const ParliamentaryAmendmentSchema = z.object({
+  id: z.string().uuid().optional(),
+  fiscal_year: z.number().int().min(2020).max(2100),
+  amendment_number: z.string().trim().min(2).max(60),
+  code_digit: z.union([z.literal(6), z.literal(7)]),
+  title: z.string().trim().min(3).max(220),
+  beneficiary_entity: z.string().trim().min(2).max(220),
+  beneficiary_cnpj: z.string().trim().max(32).optional(),
+  area: z.enum([
+    "saude",
+    "educacao",
+    "infraestrutura",
+    "assistencia_social",
+    "cultura_esporte",
+    "agricultura",
+    "outros",
+  ]),
+  is_health_mandatory: z.boolean().optional(),
+  allocated_amount: z.number().min(0),
+  executed_amount: z.number().min(0).optional(),
+  status: z.enum([
+    "planejada",
+    "protocolada",
+    "aprovada_loa",
+    "impedimento_tecnico",
+    "remanejada",
+    "em_execucao",
+    "liquidada",
+    "cancelada",
+  ]),
+  technical_impediment_reason: z.string().trim().max(1500).optional(),
+  executive_justification_deadline: z.string().trim().max(20).optional(),
+  reallocation_deadline: z.string().trim().max(20).optional(),
+  executive_pl_deadline: z.string().trim().max(20).optional(),
+  chamber_deliberation_deadline: z.string().trim().max(20).optional(),
+  notes: z.string().trim().max(2000).optional(),
+});
+
+export type ParliamentaryAmendmentInput = z.infer<typeof ParliamentaryAmendmentSchema>;
+
+export async function listParliamentaryAmendmentsAction(
+  organizationId: string,
+  fiscalYear?: number
+) {
+  if (!UUID_REGEX.test(organizationId)) {
+    return { success: false, error: "Organização inválida.", data: [] as any[] };
+  }
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId);
+  if (!auth.ok) return { success: false, error: auth.error, data: [] as any[] };
+
+  let query = supabase
+    .from("parliamentary_amendments")
+    .select("*")
+    .eq("organization_id", organizationId)
+    .order("fiscal_year", { ascending: false })
+    .order("created_at", { ascending: false });
+
+  if (fiscalYear && Number.isInteger(fiscalYear)) {
+    query = query.eq("fiscal_year", fiscalYear);
+  }
+
+  const { data, error } = await query;
+  if (error) return { success: false, error: error.message, data: [] as any[] };
+  return { success: true, data: data ?? [] };
+}
+
+export async function upsertParliamentaryAmendmentAction(
+  organizationId: string,
+  input: ParliamentaryAmendmentInput
+) {
+  const parsed = ParliamentaryAmendmentSchema.safeParse(input);
+  if (!parsed.success) {
+    return { success: false, error: "Dados inválidos da emenda impositiva." };
+  }
+
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId);
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const workspaceId = await resolveDefaultWorkspaceId(supabase, organizationId);
+  const v = parsed.data;
+  const isHealth = v.area === "saude" ? true : Boolean(v.is_health_mandatory);
+
+  const payload = {
+    organization_id: organizationId,
+    workspace_id: workspaceId || null,
+    fiscal_year: v.fiscal_year,
+    amendment_number: v.amendment_number,
+    code_digit: v.code_digit,
+    title: v.title,
+    beneficiary_entity: v.beneficiary_entity,
+    beneficiary_cnpj: v.beneficiary_cnpj || null,
+    area: v.area,
+    is_health_mandatory: isHealth,
+    allocated_amount: v.allocated_amount,
+    executed_amount: v.executed_amount ?? 0,
+    status: v.status,
+    technical_impediment_reason: v.technical_impediment_reason || null,
+    executive_justification_deadline: v.executive_justification_deadline || null,
+    reallocation_deadline: v.reallocation_deadline || null,
+    executive_pl_deadline: v.executive_pl_deadline || null,
+    chamber_deliberation_deadline: v.chamber_deliberation_deadline || null,
+    notes: v.notes || null,
+  };
+
+  const { data, error } = v.id
+    ? await supabase
+        .from("parliamentary_amendments")
+        .update(payload)
+        .eq("id", v.id)
+        .eq("organization_id", organizationId)
+        .select("*")
+        .single()
+    : await supabase
+        .from("parliamentary_amendments")
+        .insert({ ...payload, created_by: auth.user.id })
+        .select("*")
+        .single();
+
+  if (error) return { success: false, error: error.message };
+  revalidatePath("/legislativo/emendas");
+  revalidatePath("/legislativo/prazos");
+  return { success: true, data };
+}
+
+export async function deleteParliamentaryAmendmentAction(
+  organizationId: string,
+  amendmentId: string
+) {
+  if (!UUID_REGEX.test(amendmentId)) {
+    return { success: false, error: "ID da emenda inválido." };
+  }
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId, { adminOnly: true });
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const { error } = await supabase
+    .from("parliamentary_amendments")
+    .delete()
+    .eq("id", amendmentId)
+    .eq("organization_id", organizationId);
+
+  if (error) return { success: false, error: error.message };
+  revalidatePath("/legislativo/emendas");
+  return { success: true };
+}
+

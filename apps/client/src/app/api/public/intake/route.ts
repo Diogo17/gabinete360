@@ -4,6 +4,10 @@ import { randomInt } from "crypto";
 import { z } from "zod";
 import { createClient } from "../../../../lib/supabase/server";
 import { checkRateLimitAsync, getClientIp } from "@/lib/rate-limit";
+import {
+  buildPortalReceiptEmail,
+  sendTransactionalEmail,
+} from "@/lib/notifications/email";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -66,6 +70,7 @@ const PublicIntakeSchema = z.object({
   organization_id: z.string().uuid("organization_id inválido."),
   citizen_name: z.string().trim().min(2, "Nome é obrigatório.").max(120),
   citizen_phone: z.string().trim().max(30).optional(),
+  citizen_email: z.string().trim().email("E-mail inválido.").max(180).optional().or(z.literal("")),
   neighborhood: z.string().trim().max(120).optional(),
   category: z.string().trim().max(60).optional(),
   title: z.string().trim().min(3, "Assunto é obrigatório.").max(200),
@@ -97,11 +102,14 @@ export async function POST(req: NextRequest) {
       organization_id,
       citizen_name,
       citizen_phone,
+      citizen_email,
       neighborhood,
       category,
       title,
       description,
     } = parsed.data;
+
+    const cleanCitizenEmail = citizen_email?.trim() || "";
 
     const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -113,7 +121,9 @@ export async function POST(req: NextRequest) {
     // 1. Confirma que o portal público da organização está ativo e obtém workspace padrão
     const { data: portalProfile } = await supabase
       .from("parliamentary_profiles")
-      .select("organization_id, default_workspace_id, portal_enabled, status")
+      .select(
+        "organization_id, default_workspace_id, portal_enabled, status, legislator_name, full_name, official_email, portal_slug"
+      )
       .eq("organization_id", organization_id)
       .eq("portal_enabled", true)
       .eq("status", "active")
@@ -186,9 +196,14 @@ export async function POST(req: NextRequest) {
           .insert({
             organization_id,
             name: citizen_name,
+            email: cleanCitizenEmail || null,
             phone: citizen_phone || null,
             neighborhood: neighborhood || null,
-            preferred_channel: citizen_phone ? "phone" : "in_person",
+            preferred_channel: cleanCitizenEmail
+              ? "email"
+              : citizen_phone
+              ? "phone"
+              : "in_person",
           })
           .select("id")
           .maybeSingle();
@@ -246,9 +261,34 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    let emailReceiptSent = false;
+    if (cleanCitizenEmail) {
+      const baseUrl = (process.env.NEXT_PUBLIC_APP_URL || "").replace(/\/+$/, "");
+      const portalUrl =
+        baseUrl && portalProfile?.portal_slug
+          ? `${baseUrl}/portal/${portalProfile.portal_slug}`
+          : undefined;
+      const receipt = buildPortalReceiptEmail({
+        citizenName: citizen_name,
+        protocol,
+        title,
+        legislatorName: portalProfile?.full_name || portalProfile?.legislator_name || undefined,
+        portalUrl,
+      });
+      const emailResult = await sendTransactionalEmail({
+        to: cleanCitizenEmail,
+        subject: receipt.subject,
+        html: receipt.html,
+        text: receipt.text,
+        replyTo: portalProfile?.official_email || undefined,
+      });
+      emailReceiptSent = emailResult.sent;
+    }
+
     return NextResponse.json({
       success: true,
       protocol,
+      emailReceiptSent,
     });
   } catch (err: any) {
     return NextResponse.json(

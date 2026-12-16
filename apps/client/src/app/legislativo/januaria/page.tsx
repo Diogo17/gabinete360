@@ -14,6 +14,7 @@ import { JANUARIA_MG_LEGAL_PRESET } from "@/lib/legislative/presets/januaria-mg"
 import { runRedFlagChecker } from "@/lib/legislative/red-flag-checker";
 import { buildConfidencePanel } from "@/lib/legislative/confidence-panel";
 import { openOfficialDocumentPrintView } from "@/lib/legislative/export";
+import { JANUARIA_NORM_ARTICLES } from "@/lib/legislative/presets/januaria-norm-articles";
 import {
   Card,
   CardContent,
@@ -21,8 +22,9 @@ import {
   Input,
   Textarea,
   Badge,
+  Modal,
 } from "@gabinete360/ui";
-import { Scale, Save, Printer, FileText } from "lucide-react";
+import { Scale, Save, Printer, FileText, BookOpen, Sparkles, Loader2 } from "lucide-react";
 
 const DOC_TYPE_TO_DB: Record<string, DbLegislativeType> = {
   projeto_de_lei: "bill_project",
@@ -57,6 +59,13 @@ export default function JanuariaDocumentosPage() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<any[]>([]);
+  const [aiTopic, setAiTopic] = useState("");
+  const [aiGenerating, setAiGenerating] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiNotice, setAiNotice] = useState<string | null>(null);
+  const [normModalOpen, setNormModalOpen] = useState(false);
+  const [normSearch, setNormSearch] = useState("");
+  const [normFilter, setNormFilter] = useState<"ALL" | "LOM" | "RI">("ALL");
 
   const loadDrafts = useCallback(async () => {
     if (!organization?.id) return;
@@ -178,6 +187,59 @@ export default function JanuariaDocumentosPage() {
     });
   };
 
+  const handleGenerateWithAi = async () => {
+    if (aiTopic.trim().length < 5) {
+      setAiError("Descreva o tema com pelo menos 5 caracteres para gerar a minuta com IA.");
+      return;
+    }
+    setAiGenerating(true);
+    setAiError(null);
+    setAiNotice(null);
+    setSaveError(null);
+    setSaveSuccess(null);
+    try {
+      const res = await fetch("/api/ia/generate-document", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...(organization?.id ? { organizationId: organization.id } : {}),
+          topic: aiTopic.trim(),
+          documentType: selectedType,
+          includePack: false,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success || !data.document) {
+        setAiError(data.error || "Não foi possível gerar a minuta com IA.");
+        return;
+      }
+      if (data.document.selectedDocumentType && DOC_TYPE_TO_DB[data.document.selectedDocumentType]) {
+        setSelectedType(data.document.selectedDocumentType);
+      }
+      setDocNumber(data.document.suggestedNumber || "");
+      setDocTitle(data.document.title || "");
+      setContent(data.document.fullText || "");
+      setHasJustification(true);
+      setAiNotice(
+        `Minuta gerada (${data.generationMode === "gemini_ai" ? data.model : "Base LOM/RI"} · Completude ${data.confidencePanel?.completenessPercent ?? 100}%). Revise o texto abaixo antes de protocolar.`
+      );
+    } catch {
+      setAiError("Erro de conexão ao consultar o gerador normativo com IA.");
+    } finally {
+      setAiGenerating(false);
+    }
+  };
+
+  const filteredNormArticles = JANUARIA_NORM_ARTICLES.filter((art) => {
+    if (normFilter !== "ALL" && art.normCode !== normFilter) return false;
+    const q = normSearch.trim().toLowerCase();
+    if (!q) return true;
+    return [art.articleRef, art.chapterTitle, art.summary, art.fullText, ...art.topicTags]
+      .join(" ")
+      .toLowerCase()
+      .includes(q);
+  });
+
   return (
     <ClientShell
       breadcrumbs={[
@@ -185,14 +247,79 @@ export default function JanuariaDocumentosPage() {
         { label: "Atuação Legislativa", href: "/legislativo" },
         { label: "Modelos Januária-MG", current: true },
       ]}
+      topbarActions={
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => setNormModalOpen(true)}
+        >
+          <BookOpen className="h-3.5 w-3.5 mr-1 text-green" /> Consultar LOM & Regimento
+        </Button>
+      }
     >
       <div className="space-y-6">
-        <div className="bg-mint/40 border border-green/20 rounded-lg p-3 text-xs text-green flex items-center gap-2">
-          <Scale className="h-4 w-4 shrink-0" />
-          <span>
-            <strong>Elaboração Regimental — Câmara Municipal de Januária-MG</strong> · LOM nº 1/1990 (até Emenda 22/2024) e Regimento Interno nº 1/1990 (até Resolução 2/2024).
-          </span>
+        <div className="bg-mint/40 border border-green/20 rounded-lg p-3 text-xs text-green flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Scale className="h-4 w-4 shrink-0" />
+            <span>
+              <strong>Elaboração Regimental — Câmara Municipal de Januária-MG</strong> · LOM nº 1/1990 (até Emenda 22/2024) e Regimento Interno nº 1/1990 (até Resolução 2/2024).
+            </span>
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => setNormModalOpen(true)}
+            className="shrink-0"
+          >
+            <BookOpen className="h-3.5 w-3.5 mr-1" /> 16 Blocos Indexados (LOM/RI)
+          </Button>
         </div>
+
+        <Card className="border-green/30 bg-card">
+          <CardContent className="p-3.5 text-xs space-y-2.5">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+              <div className="flex items-center gap-1.5 font-semibold text-green shrink-0">
+                <Sparkles className="h-4 w-4" /> Gerar Minuta Completa com IA (LOM + RI):
+              </div>
+              <Input
+                value={aiTopic}
+                onChange={(e) => setAiTopic(e.target.value)}
+                placeholder="Digite só o tópico — ex.: Patrolamento em Brejo do Amparo ou Pedido de informação sobre UBS..."
+                className="flex-1"
+              />
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={handleGenerateWithAi}
+                disabled={aiGenerating || aiTopic.trim().length < 5}
+                className="shrink-0"
+              >
+                {aiGenerating ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 mr-1 animate-spin" /> Gerando...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="h-3.5 w-3.5 mr-1" /> Gerar com IA
+                  </>
+                )}
+              </Button>
+            </div>
+            {aiError && (
+              <div className="p-2 rounded border border-red-200 bg-red-50 text-red-700">
+                {aiError}
+              </div>
+            )}
+            {aiNotice && (
+              <div className="p-2 rounded border border-green/30 bg-mint/30 text-green font-medium">
+                {aiNotice}
+              </div>
+            )}
+          </CardContent>
+        </Card>
 
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
           <form onSubmit={handleSaveDraft} className="space-y-4 lg:col-span-2 text-xs">
@@ -402,6 +529,79 @@ export default function JanuariaDocumentosPage() {
           </aside>
         </div>
       </div>
+
+      <Modal
+        isOpen={normModalOpen}
+        onClose={() => setNormModalOpen(false)}
+        title="Base Normativa Indexada — Januária-MG (LOM nº 1/1990 & RI nº 1/1990)"
+      >
+        <div className="space-y-3 text-xs">
+          <div className="flex flex-col sm:flex-row gap-2">
+            <Input
+              value={normSearch}
+              onChange={(e) => setNormSearch(e.target.value)}
+              placeholder="Buscar por artigo, distrito, comissão, prazo, saúde, emenda..."
+              className="flex-1"
+            />
+            <div className="flex gap-1 shrink-0">
+              {(["ALL", "LOM", "RI"] as const).map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => setNormFilter(code)}
+                  className={`px-2.5 py-1.5 rounded border font-semibold cursor-pointer ${
+                    normFilter === code
+                      ? "bg-green text-white border-green"
+                      : "bg-paper text-ink border-line"
+                  }`}
+                >
+                  {code === "ALL" ? "Todas" : code}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="max-h-[60vh] overflow-y-auto space-y-2.5 pr-1">
+            {filteredNormArticles.map((art) => (
+              <div
+                key={art.articleRef}
+                className="p-3 rounded-lg border border-line bg-paper space-y-1.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <Badge variant={art.normCode === "LOM" ? "green" : "blue"}>
+                      {art.normCode}
+                    </Badge>
+                    <span className="font-mono font-bold text-ink">{art.articleRef}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAiTopic(
+                        `Elaborar proposição fundamentada em ${art.articleRef} (${art.chapterTitle})`
+                      );
+                      setNormModalOpen(false);
+                    }}
+                    className="text-[11px] font-semibold text-green hover:underline cursor-pointer"
+                  >
+                    Usar tema na IA →
+                  </button>
+                </div>
+                <div className="font-semibold text-ink">{art.chapterTitle}</div>
+                <p className="text-muted leading-relaxed">{art.summary}</p>
+                <details className="text-[11px] text-ink">
+                  <summary className="cursor-pointer font-medium text-green">
+                    Ver dispositivo consolidado
+                  </summary>
+                  <p className="mt-1 p-2 rounded bg-white border border-line leading-relaxed">
+                    {art.fullText}
+                  </p>
+                </details>
+              </div>
+            ))}
+          </div>
+        </div>
+      </Modal>
     </ClientShell>
   );
 }

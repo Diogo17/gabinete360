@@ -401,6 +401,18 @@ export default function LegislativoPage() {
               Protocolos
             </Link>
             <Link
+              href="/legislativo/emendas"
+              className="px-2.5 py-1 rounded border border-line bg-card hover:bg-paper font-semibold text-ink whitespace-nowrap"
+            >
+              Emendas Impositivas
+            </Link>
+            <Link
+              href="/legislativo/prazos"
+              className="px-2.5 py-1 rounded border border-line bg-card hover:bg-paper font-semibold text-ink whitespace-nowrap"
+            >
+              Prazos LOM/RI
+            </Link>
+            <Link
               href="/legislativo/januaria"
               className="px-2.5 py-1 rounded border border-line bg-card hover:bg-paper font-semibold text-ink whitespace-nowrap"
             >

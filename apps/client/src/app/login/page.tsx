@@ -12,11 +12,15 @@ import {
   NoticeBanner,
   Badge,
 } from "@gabinete360/ui";
-import { signInWithPassword, signInWithOtp } from "../../lib/auth/actions";
+import {
+  signInWithPassword,
+  signInWithOtp,
+  requestPasswordReset,
+} from "../../lib/auth/actions";
 import { ShieldCheck, Mail, Lock, ArrowRight, Sparkles, Building2 } from "lucide-react";
 
 export default function LoginPage() {
-  const [authMode, setAuthMode] = useState<"password" | "magic_link">("password");
+  const [authMode, setAuthMode] = useState<"password" | "magic_link" | "reset">("password");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [redirectedFrom, setRedirectedFrom] = useState<string>("/");
@@ -47,6 +51,15 @@ export default function LoginPage() {
         const res = await signInWithPassword(formData);
         if (res && !res.success) {
           setErrorMsg(res.error || "Falha na autenticação.");
+        }
+      } else if (authMode === "reset") {
+        const res = await requestPasswordReset(email);
+        if (res && res.success) {
+          setSuccessMsg(
+            res.message || "Se o e-mail estiver cadastrado, enviaremos as instruções."
+          );
+        } else {
+          setErrorMsg(res?.error || "Falha ao solicitar redefinição de senha.");
         }
       } else {
         const res = await signInWithOtp(email, redirectedFrom);
@@ -187,6 +200,17 @@ export default function LoginPage() {
                       <Lock className="h-3.5 w-3.5 text-muted" />
                       Senha de acesso
                     </label>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthMode("reset");
+                        setErrorMsg(null);
+                        setSuccessMsg(null);
+                      }}
+                      className="text-[11px] font-semibold text-green hover:underline"
+                    >
+                      Esqueci minha senha
+                    </button>
                   </div>
                   <Input
                     type="password"
@@ -196,6 +220,26 @@ export default function LoginPage() {
                     onChange={(e) => setPassword(e.target.value)}
                     className="w-full text-xs"
                   />
+                </div>
+              )}
+
+              {authMode === "reset" && (
+                <div className="rounded border border-line bg-paper p-2.5 text-[11px] text-muted space-y-1.5">
+                  <p>
+                    Informe seu e-mail institucional acima para receber o link seguro de
+                    redefinição de senha.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthMode("password");
+                      setErrorMsg(null);
+                      setSuccessMsg(null);
+                    }}
+                    className="font-semibold text-green hover:underline"
+                  >
+                    Voltar para login com senha
+                  </button>
                 </div>
               )}
 
@@ -210,7 +254,11 @@ export default function LoginPage() {
                 ) : (
                   <>
                     <span>
-                      {authMode === "password" ? "Acessar Gabinete" : "Enviar Link de Acesso"}
+                      {authMode === "password"
+                        ? "Acessar Gabinete"
+                        : authMode === "reset"
+                        ? "Enviar Link de Redefinição"
+                        : "Enviar Link de Acesso"}
                     </span>
                     <ArrowRight className="h-4 w-4" />
                   </>

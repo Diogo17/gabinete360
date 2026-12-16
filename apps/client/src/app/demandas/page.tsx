@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
+import Link from "next/link";
 import { ClientShell } from "../../components/client-shell";
 import {
   Card,
@@ -43,6 +44,7 @@ import {
   List,
   Download,
   History,
+  Sparkles,
 } from "lucide-react";
 import { type DemoDemand } from "../../lib/types/domain";
 import { demandSchema, validateForm } from "../../lib/validation/schemas";
@@ -912,6 +914,25 @@ export default function DemandasPage() {
                             Excluir
                           </Button>
                         )}
+                        <Link
+                          href={`/ia?tab=document_generator&sourceType=demand&sourceId=${selectedDemand.id}&topic=${encodeURIComponent(
+                            `${selectedDemand.title}${
+                              selectedDemand.neighborhood
+                                ? ` no bairro/comunidade ${selectedDemand.neighborhood}`
+                                : ""
+                            }`
+                          )}`}
+                          className="col-span-2"
+                        >
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="w-full text-green border-green/30 bg-mint/20 hover:bg-mint/40"
+                          >
+                            <Sparkles className="h-3.5 w-3.5 mr-1" /> Gerar Documento com IA
+                          </Button>
+                        </Link>
                       </div>
                     </div>
                   </CardContent>

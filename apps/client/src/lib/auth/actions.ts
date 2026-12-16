@@ -103,6 +103,41 @@ export async function signOut(): Promise<void> {
 }
 
 /**
+ * Send password recovery email pointing back to /auth/callback -> /configuracoes.
+ */
+export async function requestPasswordReset(email: string) {
+  const trimmedEmail = (email || "").trim().toLowerCase();
+  if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+    return { error: "Informe um e-mail institucional válido." };
+  }
+
+  const supabase = await createClient();
+  const baseUrl = (
+    process.env.NEXT_PUBLIC_APP_URL ||
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    "http://localhost:3000"
+  ).replace(/\/+$/, "");
+
+  const redirectTo = `${baseUrl}/auth/callback?next=${encodeURIComponent("/configuracoes?security=password")}`;
+
+  const { error } = await supabase.auth.resetPasswordForEmail(trimmedEmail, {
+    redirectTo,
+  });
+
+  if (error && (error as { status?: number }).status === 429) {
+    return {
+      error: "Muitas solicitações de redefinição em sequência. Aguarde alguns minutos.",
+    };
+  }
+
+  return {
+    success: true,
+    message:
+      "Se o e-mail estiver cadastrado, enviaremos um link para você cadastrar sua nova senha.",
+  };
+}
+
+/**
  * Retrieve current authenticated session and user.
  */
 export async function getCurrentSession() {

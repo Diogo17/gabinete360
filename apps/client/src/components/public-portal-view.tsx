@@ -121,6 +121,7 @@ export function PublicPortalView({ initialData }: { initialData: PublicPortalPay
   const [protocol, setProtocol] = useState<string | null>(null);
   const [citizenName, setCitizenName] = useState("");
   const [citizenPhone, setCitizenPhone] = useState("");
+  const [citizenEmail, setCitizenEmail] = useState("");
   const [neighborhood, setNeighborhood] = useState("");
   const [message, setMessage] = useState("");
   const [lookupProtocol, setLookupProtocol] = useState("");
@@ -178,6 +179,7 @@ export function PublicPortalView({ initialData }: { initialData: PublicPortalPay
           organization_id: profile.organizationId,
           citizen_name: citizenName.trim(),
           ...(citizenPhone.trim() ? { citizen_phone: citizenPhone.trim() } : {}),
+          ...(citizenEmail.trim() ? { citizen_email: citizenEmail.trim() } : {}),
           neighborhood: neighborhood.trim(),
           title: message.trim().slice(0, 80),
           description: message.trim(),
@@ -192,6 +194,7 @@ export function PublicPortalView({ initialData }: { initialData: PublicPortalPay
       setFormSent(true);
       setCitizenName("");
       setCitizenPhone("");
+      setCitizenEmail("");
       setNeighborhood("");
       setMessage("");
     } catch {
@@ -608,13 +611,24 @@ export function PublicPortalView({ initialData }: { initialData: PublicPortalPay
               </div>
             </div>
 
-            <div>
-              <label className="font-semibold block mb-1">Telefone de Contato (opcional)</label>
-              <Input
-                value={citizenPhone}
-                onChange={(e) => setCitizenPhone(e.target.value)}
-                placeholder="Ex.: (38) 99999-0000"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="font-semibold block mb-1">Telefone de Contato (opcional)</label>
+                <Input
+                  value={citizenPhone}
+                  onChange={(e) => setCitizenPhone(e.target.value)}
+                  placeholder="Ex.: (38) 99999-0000"
+                />
+              </div>
+              <div>
+                <label className="font-semibold block mb-1">E-mail para Confirmação (opcional)</label>
+                <Input
+                  type="email"
+                  value={citizenEmail}
+                  onChange={(e) => setCitizenEmail(e.target.value)}
+                  placeholder="cidadao@exemplo.com"
+                />
+              </div>
             </div>
 
             <div>

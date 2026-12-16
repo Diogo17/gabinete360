@@ -98,6 +98,8 @@ for (const routePath of [
   "apps/client/src/app/api/ia/caption/route.ts",
   "apps/client/src/app/api/ia/meeting/route.ts",
   "apps/client/src/app/api/ia/briefing/route.ts",
+  "apps/client/src/app/api/ia/generate-document/route.ts",
+  "apps/client/src/app/api/ia/speech/route.ts",
   "apps/client/src/app/api/signature/request/route.ts",
   "apps/client/src/app/api/signature/verify/route.ts",
 ]) {
@@ -437,4 +439,50 @@ assert.equal(
   "SEC-028 regression: Master actions must normalize client roles to valid DB CHECK values and enforce ORGANIZATIONS_MANAGE"
 );
 
-console.log("✔ Security regression checks passed (SEC-001..SEC-028)");
+// SEC-029: New AI document generator & Tribuna speech endpoints must enforce auth, memberships, entitlement, and rate limit
+const genDocRoute = read("apps/client/src/app/api/ia/generate-document/route.ts");
+const speechRoute = read("apps/client/src/app/api/ia/speech/route.ts");
+for (const [label, src] of [
+  ["/api/ia/generate-document", genDocRoute],
+  ["/api/ia/speech", speechRoute],
+] as const) {
+  assert.equal(
+    src.includes("supabase.auth.getUser") &&
+      src.includes('.from("memberships")') &&
+      src.includes('isModuleEnabledForOrganization(orgId, "assistive_ai")') &&
+      src.includes("checkRateLimitAsync"),
+    true,
+    `SEC-029 regression: ${label} missing auth, memberships, entitlement, or rate-limit guard`
+  );
+}
+
+// SEC-030: AI legislative endpoints must isolate whistleblower vault (OP-05) and run legal risk checkers
+assert.equal(
+  !/\.from\(["']reports["']\)/.test(genDocRoute) &&
+    !/\.from\(["']reports["']\)/.test(speechRoute) &&
+    genDocRoute.includes("runRedFlagChecker") &&
+    genDocRoute.includes("checkDocumentCompetency") &&
+    genDocRoute.includes("findRelevantJanuariaArticles"),
+  true,
+  "SEC-030 regression: AI endpoints must not access reports table and must enforce LOM/RI red-flag/competency checks"
+);
+
+// SEC-031: New DB tables must enable RLS with membership isolation & proper grants + amendment actions must validate tenant access
+const legMigration = read("supabase/migrations/20261215_legislative_ai_and_amendments.sql");
+const grantsMigration = read("supabase/migrations/20261216_legislative_grants.sql");
+assert.equal(
+  legMigration.includes("ALTER TABLE public.legal_norm_articles ENABLE ROW LEVEL SECURITY") &&
+    legMigration.includes("ALTER TABLE public.parliamentary_amendments ENABLE ROW LEVEL SECURITY") &&
+    legMigration.includes("FROM public.memberships m") &&
+    grantsMigration.includes("GRANT SELECT ON TABLE public.legal_norm_articles TO authenticated") &&
+    grantsMigration.includes(
+      "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.parliamentary_amendments TO authenticated"
+    ) &&
+    cabinetMgmt.includes("listParliamentaryAmendmentsAction") &&
+    cabinetMgmt.includes("upsertParliamentaryAmendmentAction") &&
+    cabinetMgmt.includes("deleteParliamentaryAmendmentAction"),
+  true,
+  "SEC-031 regression: 20261215/20261216 migrations RLS/grants or parliamentary amendment tenant actions missing"
+);
+
+console.log("✔ Security regression checks passed (SEC-001..SEC-031)");

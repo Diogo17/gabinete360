@@ -26,6 +26,7 @@ import {
   Edit2,
   Trash2,
   Search,
+  Sparkles,
 } from "lucide-react";
 import {
   createParticipationProposalAction,
@@ -551,34 +552,51 @@ export default function ParticipacaoPage() {
                   </div>
 
                   {isLeader && !p.converted_legislative_id && (
-                    <div className="flex items-center gap-1.5">
-                      <select
-                        aria-label="Tipo de propositura"
-                        value={convertTypes[p.id] || "indication"}
-                        onChange={(e) =>
-                          setConvertTypes((prev) => ({
-                            ...prev,
-                            [p.id]: e.target.value as DbLegislativeType,
-                          }))
-                        }
-                        className="appearance-none text-[11px] border border-line rounded px-2 py-1.5 bg-paper text-ink cursor-pointer"
+                    <div className="space-y-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <select
+                          aria-label="Tipo de propositura"
+                          value={convertTypes[p.id] || "indication"}
+                          onChange={(e) =>
+                            setConvertTypes((prev) => ({
+                              ...prev,
+                              [p.id]: e.target.value as DbLegislativeType,
+                            }))
+                          }
+                          className="appearance-none text-[11px] border border-line rounded px-2 py-1.5 bg-paper text-ink cursor-pointer"
+                        >
+                          <option value="indication">Indicação</option>
+                          <option value="bill_project">Projeto de Lei</option>
+                          <option value="requirement">Requerimento</option>
+                          <option value="motion">Moção</option>
+                        </select>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={busyId === p.id}
+                          className="flex-1 text-xs"
+                          onClick={() => handleConvertToLegislative(p)}
+                        >
+                          <FilePlus2 className="h-3.5 w-3.5 mr-1 text-green" />
+                          Converter
+                        </Button>
+                      </div>
+                      <Link
+                        href={`/ia?tab=document_generator&sourceType=participation&sourceId=${p.id}&topic=${encodeURIComponent(
+                          `${p.title} — ${p.description.slice(0, 140)}`
+                        )}`}
+                        className="block"
                       >
-                        <option value="indication">Indicação</option>
-                        <option value="bill_project">Projeto de Lei</option>
-                        <option value="requirement">Requerimento</option>
-                        <option value="motion">Moção</option>
-                      </select>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={busyId === p.id}
-                        className="flex-1 text-xs"
-                        onClick={() => handleConvertToLegislative(p)}
-                      >
-                        <FilePlus2 className="h-3.5 w-3.5 mr-1 text-green" />
-                        Converter
-                      </Button>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          className="w-full text-[11px]"
+                        >
+                          <Sparkles className="h-3.5 w-3.5 mr-1 text-green" /> Redigir Minuta Completa com IA
+                        </Button>
+                      </Link>
                     </div>
                   )}
 

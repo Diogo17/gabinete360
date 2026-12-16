@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useCallback } from "react";
+import Link from "next/link";
 import { ClientShell } from "../../components/client-shell";
 import { useOrganization } from "../../lib/tenant/context";
 import { createClient } from "../../lib/supabase/client";
@@ -26,6 +27,7 @@ import {
   Building,
   Edit2,
   Trash2,
+  Sparkles,
 } from "lucide-react";
 import {
   createInspectionCaseAction,
@@ -461,6 +463,17 @@ export default function FiscalizacaoPage() {
                       <option value="concluded">Concluída</option>
                       <option value="archived">Arquivada</option>
                     </select>
+                    <Link
+                      href={`/ia?tab=document_generator&sourceType=inspection&sourceId=${c.id}&topic=${encodeURIComponent(
+                        `${c.title}${c.target_entity ? ` (${c.target_entity})` : ""}${
+                          c.location_text ? ` — ${c.location_text}` : ""
+                        }`
+                      )}`}
+                      title="Gerar Pedido de Informações ou Ofício com IA"
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-green/30 bg-mint/20 text-[11px] font-semibold text-green hover:bg-mint/40"
+                    >
+                      <Sparkles className="h-3 w-3" /> IA Doc
+                    </Link>
                     <button
                       type="button"
                       onClick={() => openEditCase(c)}

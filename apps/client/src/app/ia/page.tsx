@@ -1,8 +1,10 @@
 "use client";
 
-import React, { useState, useCallback } from "react";
+import React, { useState, useCallback, useEffect } from "react";
 import Link from "next/link";
 import { ClientShell } from "../../components/client-shell";
+import { DocumentGeneratorPanel } from "../../components/ia/document-generator-panel";
+import { TribunaSpeechPanel } from "../../components/ia/tribuna-speech-panel";
 import { useOrganization } from "../../lib/tenant/context";
 import { createDemandAction } from "../../lib/actions/demands";
 import {
@@ -49,11 +51,56 @@ interface CaptionResult {
 }
 
 type AnalysisStatus = "idle" | "loading" | "success" | "error";
-type IaTab = "triage" | "draft_legislative" | "caption" | "meeting";
+type IaTab =
+  | "document_generator"
+  | "speech"
+  | "triage"
+  | "draft_legislative"
+  | "caption"
+  | "meeting";
 
 export default function IAPage() {
   const { organization, parliamentaryProfile } = useOrganization();
-  const [activeTab, setActiveTab] = useState<IaTab>("triage");
+  const [activeTab, setActiveTab] = useState<IaTab>("document_generator");
+  const [initialGenTopic, setInitialGenTopic] = useState("");
+  const [initialGenType, setInitialGenType] = useState("auto");
+  const [initialSourceType, setInitialSourceType] = useState<
+    "manual" | "demand" | "inspection" | "participation"
+  >("manual");
+  const [initialSourceId, setInitialSourceId] = useState<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get("tab") as IaTab | null;
+    if (
+      tabParam &&
+      [
+        "document_generator",
+        "speech",
+        "triage",
+        "draft_legislative",
+        "caption",
+        "meeting",
+      ].includes(tabParam)
+    ) {
+      setActiveTab(tabParam);
+    }
+    const topicParam = params.get("topic");
+    if (topicParam) setInitialGenTopic(topicParam);
+    const docTypeParam = params.get("documentType");
+    if (docTypeParam) setInitialGenType(docTypeParam);
+    const srcTypeParam = params.get("sourceType");
+    if (
+      srcTypeParam === "demand" ||
+      srcTypeParam === "inspection" ||
+      srcTypeParam === "participation"
+    ) {
+      setInitialSourceType(srcTypeParam);
+    }
+    const srcIdParam = params.get("sourceId");
+    if (srcIdParam) setInitialSourceId(srcIdParam);
+  }, []);
 
   // Triagem state
   const [demandText, setDemandText] = useState("");
@@ -396,6 +443,16 @@ export default function IAPage() {
 
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <FilterChip
+            label="Documentação Completa (IA)"
+            active={activeTab === "document_generator"}
+            onClick={() => setActiveTab("document_generator")}
+          />
+          <FilterChip
+            label="Discurso de Tribuna (RI Art. 40)"
+            active={activeTab === "speech"}
+            onClick={() => setActiveTab("speech")}
+          />
+          <FilterChip
             label="Triagem de Demanda"
             active={activeTab === "triage"}
             onClick={() => setActiveTab("triage")}
@@ -416,6 +473,20 @@ export default function IAPage() {
             onClick={() => setActiveTab("meeting")}
           />
         </div>
+
+        {activeTab === "document_generator" && (
+          <DocumentGeneratorPanel
+            organizationId={organization?.id}
+            initialTopic={initialGenTopic}
+            initialDocumentType={initialGenType}
+            initialSourceType={initialSourceType}
+            initialSourceId={initialSourceId}
+          />
+        )}
+
+        {activeTab === "speech" && (
+          <TribunaSpeechPanel organizationId={organization?.id} />
+        )}
 
         {activeTab === "triage" && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
