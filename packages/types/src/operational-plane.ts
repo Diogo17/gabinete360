@@ -411,6 +411,13 @@ export interface ChamberLegislature {
   updated_at: ISODateString;
 }
 
+export interface ChamberCouncilorSocialLinks {
+  instagram?: string;
+  facebook?: string;
+  youtube?: string;
+  website?: string;
+}
+
 export interface ChamberCouncilor {
   id: UUID;
   chamber_organization_id: UUID;
@@ -423,6 +430,19 @@ export interface ChamberCouncilor {
   parliamentary_name: string;
   party?: string | null;
   birth_date?: string | null;
+  avatar_url?: string | null;
+  registration_number?: string | null;
+  cpf_masked?: string | null;
+  hide_cpf_lgpd?: boolean;
+  has_cpf_on_file?: boolean;
+  login_email?: string | null;
+  phone?: string | null;
+  institutional_email?: string | null;
+  office_room?: string | null;
+  bio?: string | null;
+  social_links?: ChamberCouncilorSocialLinks | null;
+  replaced_councilor_id?: UUID | null;
+  status_reason?: string | null;
   mandate_status: ChamberMandateStatus;
   is_voting_active: boolean;
   joined_on: string;
@@ -876,6 +896,11 @@ export interface PlenarySession {
   timer_elapsed_seconds: number;
   extension_minutes: number;
   presiding_councilor_id?: UUID | null;
+  show_councilor_photos?: boolean;
+  show_presence_pin_on_display?: boolean;
+  require_live_pin_to_vote?: boolean;
+  attendance_pin_rotated_at?: ISODateString | null;
+  allowed_network_ip?: string | null;
   election_config: PlenaryElectionConfig;
   notes?: string | null;
   created_by?: UUID | null;
@@ -892,6 +917,10 @@ export interface PlenaryAttendance {
   arrival_phase?: 'chamada_inicial' | 'pequeno_expediente' | 'ordem_do_dia' | 'apos_tolerancia' | null;
   checked_in_at?: ISODateString | null;
   checked_in_via?: 'terminal' | 'mesa' | 'pin' | null;
+  live_pin_verified_at?: ISODateString | null;
+  verified_pin_snapshot?: string | null;
+  verified_ip?: string | null;
+  verified_device_label?: string | null;
   notes?: string | null;
   updated_at: ISODateString;
 }

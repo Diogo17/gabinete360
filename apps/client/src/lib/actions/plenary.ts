@@ -1,6 +1,7 @@
 "use server";
 
 import crypto from "crypto";
+import { headers } from "next/headers";
 import { createClient as createAdminSupabase } from "@supabase/supabase-js";
 import { revalidatePath } from "next/cache";
 import { createClient } from "../supabase/server";
@@ -40,6 +41,12 @@ import {
   sortCouncilorsForSeats,
   validateExtraordinaryConvocation,
 } from "../legislative/plenary-rules";
+import {
+  plenaryAgendaItemSchema,
+  plenaryAttendanceInputSchema,
+  plenarySessionCreateSchema,
+  plenaryVoteInputSchema,
+} from "../validation/schemas";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -48,6 +55,30 @@ function getAdminSupabase() {
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !serviceKey) return null;
   return createAdminSupabase(url, serviceKey);
+}
+
+async function getRequestAuditMeta(): Promise<{ ip: string | null; deviceLabel: string }> {
+  try {
+    const hdrs = await headers();
+    const rawIp =
+      hdrs.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      hdrs.get("x-real-ip")?.trim() ||
+      null;
+    const ua = (hdrs.get("user-agent") || "").toLowerCase();
+    const deviceLabel = /iphone|android.*mobile|mobile/.test(ua)
+      ? "Smartphone (Celular)"
+      : /ipad|tablet|android/.test(ua)
+        ? "Tablet"
+        : "Desktop / Terminal";
+    return { ip: rawIp, deviceLabel };
+  } catch {
+    return { ip: null, deviceLabel: "Terminal" };
+  }
+}
+
+export async function getCurrentNetworkIpAction(): Promise<{ success: boolean; ip?: string | null }> {
+  const { ip } = await getRequestAuditMeta();
+  return { success: true, ip };
 }
 
 async function broadcastPlenaryEvent(sessionId: string, reason: string) {
@@ -113,15 +144,25 @@ async function requireChamberControlForSession(sessionId: string) {
   return { user, admin, supabase, session: sessionRow as PlenarySession };
 }
 
-export async function listPlenarySessionsAction(organizationId: string): Promise<{
+export async function listPlenarySessionsAction(
+  organizationId: string,
+  options?: {
+    page?: number;
+    pageSize?: number;
+    itemsPage?: number;
+    itemsPageSize?: number;
+  }
+): Promise<{
   success: boolean;
   error?: string;
   context?: ChamberGovernanceContext;
   chamberSlug?: string;
   sessions?: PlenarySession[];
+  sessionsTotal?: number;
   councilors?: ChamberCouncilor[];
   legislature?: ChamberGovernanceContext["legislature"];
   mesaTerms?: ChamberMesaTerm[];
+  itemsTotal?: number;
   legislativeItems?: Array<{
     id: string;
     number: string;
@@ -142,6 +183,16 @@ export async function listPlenarySessionsAction(organizationId: string): Promise
     return { success: false, error: "Organização inválida." };
   }
 
+  const sessionsPage = Math.max(1, options?.page ?? 1);
+  const sessionsPageSize = Math.min(Math.max(1, options?.pageSize ?? 50), 100);
+  const sessionsFrom = (sessionsPage - 1) * sessionsPageSize;
+  const sessionsTo = sessionsFrom + sessionsPageSize - 1;
+
+  const itemsPage = Math.max(1, options?.itemsPage ?? 1);
+  const itemsPageSize = Math.min(Math.max(1, options?.itemsPageSize ?? 80), 200);
+  const itemsFrom = (itemsPage - 1) * itemsPageSize;
+  const itemsTo = itemsFrom + itemsPageSize - 1;
+
   const supabase = await createClient();
   const {
     data: { user },
@@ -156,7 +207,17 @@ export async function listPlenarySessionsAction(organizationId: string): Promise
     return { success: false, error: ctxErr?.message || "Sem permissão para acessar o Plenário." };
   }
   if (!context.has_chamber || !context.chamber?.id) {
-    return { success: true, context, sessions: [], councilors: [], legislature: null, mesaTerms: [], legislativeItems: [] };
+    return {
+      success: true,
+      context,
+      sessions: [],
+      sessionsTotal: 0,
+      councilors: [],
+      legislature: null,
+      mesaTerms: [],
+      legislativeItems: [],
+      itemsTotal: 0,
+    };
   }
 
   const chamberId = context.chamber.id;
@@ -165,10 +226,10 @@ export async function listPlenarySessionsAction(organizationId: string): Promise
   const [sessRes, councilorsRes, mesaRes, orgRes, itemsRes] = await Promise.all([
     admin
       .from("plenary_sessions")
-      .select("*")
+      .select("*", { count: "exact" })
       .eq("chamber_organization_id", chamberId)
       .order("scheduled_for", { ascending: false })
-      .limit(50),
+      .range(sessionsFrom, sessionsTo),
     admin
       .from("chamber_councilors")
       .select("*")
@@ -186,11 +247,12 @@ export async function listPlenarySessionsAction(organizationId: string): Promise
     admin
       .from("legislative_items")
       .select(
-        "id, number, year, title, summary, type, quorum_rule, turns_required, authorship, author_councilor_id, content, ai_summary, status"
+        "id, number, year, title, summary, type, quorum_rule, turns_required, authorship, author_councilor_id, content, ai_summary, status",
+        { count: "exact" }
       )
       .or(`organization_id.eq.${chamberId},chamber_organization_id.eq.${chamberId}`)
       .order("created_at", { ascending: false })
-      .limit(80),
+      .range(itemsFrom, itemsTo),
   ]);
 
   return {
@@ -198,9 +260,11 @@ export async function listPlenarySessionsAction(organizationId: string): Promise
     context,
     chamberSlug: (orgRes.data?.slug as string | undefined) || context.chamber.slug,
     sessions: (sessRes.data ?? []) as PlenarySession[],
+    sessionsTotal: sessRes.count ?? (sessRes.data?.length ?? 0),
     councilors: sortCouncilorsForSeats((councilorsRes.data ?? []) as ChamberCouncilor[]),
     legislature: context.legislature ?? null,
     mesaTerms: (mesaRes.data ?? []) as ChamberMesaTerm[],
+    itemsTotal: itemsRes.count ?? (itemsRes.data?.length ?? 0),
     legislativeItems: (itemsRes.data ?? []) as Array<{
       id: string;
       number: string;
@@ -239,6 +303,12 @@ export async function createPlenarySessionAction(
     return { success: false, error: "Organização inválida." };
   }
 
+  const parsedSession = plenarySessionCreateSchema.safeParse(input);
+  if (!parsedSession.success) {
+    return { success: false, error: parsedSession.error.issues[0]?.message || "Dados da sessão inválidos." };
+  }
+  const clean = parsedSession.data;
+
   const supabase = await createClient();
   const {
     data: { user },
@@ -270,14 +340,11 @@ export async function createPlenarySessionAction(
     return { success: false, error: "Nenhuma legislatura ativa encontrada para esta Câmara." };
   }
 
-  const title = input.title.trim();
-  if (title.length < 3) {
-    return { success: false, error: "Informe o título da sessão plenária." };
-  }
+  const title = clean.title;
 
   let regimentalWarning: string | null = null;
-  if (input.sessionType === "extraordinaria") {
-    const check = validateExtraordinaryConvocation(input.convocationNoticeDate, input.scheduledFor);
+  if (clean.sessionType === "extraordinaria") {
+    const check = validateExtraordinaryConvocation(clean.convocationNoticeDate ?? undefined, clean.scheduledFor);
     regimentalWarning = check.warning;
   }
 
@@ -509,6 +576,11 @@ export async function updatePlenarySessionStateAction(
     timerDurationSeconds?: number;
     timerRunning?: boolean;
     timerReset?: boolean;
+    showCouncilorPhotos?: boolean;
+    showPresencePinOnDisplay?: boolean;
+    requireLivePinToVote?: boolean;
+    allowedNetworkIp?: string | null;
+    rotateAttendancePin?: boolean;
   }
 ) {
   try {
@@ -551,6 +623,22 @@ export async function updatePlenarySessionStateAction(
     if (patch.timerDurationSeconds !== undefined) {
       updateData.timer_duration_seconds = Math.max(10, Math.min(7200, Number(patch.timerDurationSeconds)));
     }
+    if (patch.showCouncilorPhotos !== undefined) {
+      updateData.show_councilor_photos = Boolean(patch.showCouncilorPhotos);
+    }
+    if (patch.showPresencePinOnDisplay !== undefined) {
+      updateData.show_presence_pin_on_display = Boolean(patch.showPresencePinOnDisplay);
+    }
+    if (patch.requireLivePinToVote !== undefined) {
+      updateData.require_live_pin_to_vote = Boolean(patch.requireLivePinToVote);
+    }
+    if (patch.allowedNetworkIp !== undefined) {
+      updateData.allowed_network_ip = patch.allowedNetworkIp?.trim() || null;
+    }
+    if (patch.rotateAttendancePin) {
+      updateData.attendance_pin = String(crypto.randomInt(100000, 999999));
+      updateData.attendance_pin_rotated_at = new Date().toISOString();
+    }
 
     if (patch.timerReset) {
       updateData.timer_running = false;
@@ -591,6 +679,10 @@ export async function markPlenaryAttendanceAction(
   }
 ) {
   if (!UUID_REGEX.test(sessionId)) return { success: false, error: "Sessão inválida." };
+  const parsedAttendance = plenaryAttendanceInputSchema.safeParse(input);
+  if (!parsedAttendance.success) {
+    return { success: false, error: parsedAttendance.error.issues[0]?.message || "Dados de presença inválidos." };
+  }
   const supabase = await createClient();
   const {
     data: { user },
@@ -613,7 +705,9 @@ export async function markPlenaryAttendanceAction(
     p_user_id: user.id,
   });
 
+  const { ip: clientIp, deviceLabel } = await getRequestAuditMeta();
   let targetCouncilorId = input.councilorId || null;
+  let verifiedWithPin = false;
   if (!canControl) {
     // Vereador marcando a própria presença no Terminal (RI Art. 32)
     const { data: mine } = await admin
@@ -626,16 +720,29 @@ export async function markPlenaryAttendanceAction(
     if (!mine || !mine.is_voting_active) {
       return { success: false, error: "Somente vereadores ativos da Casa podem confirmar presença pelo terminal." };
     }
+    const allowedIp = String(session.allowed_network_ip || "").trim();
+    if (allowedIp && clientIp !== allowedIp && !clientIp?.startsWith(allowedIp)) {
+      return {
+        success: false,
+        error: "Autenticação presencial bloqueada fora da rede Wi-Fi institucional configurada pela Câmara.",
+      };
+    }
     if ((input.pin || "").trim() !== String(session.attendance_pin)) {
-      return { success: false, error: "PIN da sessão incorreto. Confirme o PIN com a Mesa Diretora." };
+      return {
+        success: false,
+        error: "PIN presencial incorreto ou rotacionado. Confira o código de 6 dígitos exibido agora no Telão do Plenário.",
+      };
     }
     targetCouncilorId = mine.id;
+    verifiedWithPin = true;
   }
 
   if (!targetCouncilorId) {
     return { success: false, error: "Vereador não identificado para registro de presença." };
   }
 
+  const nowIso = new Date().toISOString();
+  const viaMode = input.via || (canControl ? "mesa" : "pin");
   const { error } = await admin.from("plenary_attendance").upsert(
     {
       session_id: sessionId,
@@ -643,8 +750,16 @@ export async function markPlenaryAttendanceAction(
       councilor_id: targetCouncilorId,
       status: input.status,
       arrival_phase: input.arrivalPhase || (session.current_phase === "pequeno_expediente" ? "pequeno_expediente" : "ordem_do_dia"),
-      checked_in_at: input.status === "presente" ? new Date().toISOString() : null,
-      checked_in_via: input.via || (canControl ? "mesa" : "pin"),
+      checked_in_at: input.status === "presente" ? nowIso : null,
+      checked_in_via: viaMode,
+      ...(verifiedWithPin || (canControl && input.status === "presente")
+        ? {
+            live_pin_verified_at: nowIso,
+            verified_pin_snapshot: String(session.attendance_pin),
+            verified_ip: clientIp,
+            verified_device_label: canControl ? "Mesa Diretora" : deviceLabel,
+          }
+        : {}),
     },
     { onConflict: "session_id,councilor_id" }
   );
@@ -675,12 +790,15 @@ export async function addPlenaryAgendaItemAction(
   }
 ) {
   try {
-    const { admin, session } = await requireChamberControlForSession(sessionId);
-    const codeLabel = input.codeLabel.trim();
-    const title = input.title.trim();
-    if (!codeLabel || !title) {
-      return { success: false, error: "Informe código/número e título da matéria na pauta." };
+    const parsedAgenda = plenaryAgendaItemSchema.safeParse(input);
+    if (!parsedAgenda.success) {
+      return { success: false, error: parsedAgenda.error.issues[0]?.message || "Dados da pauta inválidos." };
     }
+    const cleanAgenda = parsedAgenda.data;
+
+    const { admin, session } = await requireChamberControlForSession(sessionId);
+    const codeLabel = cleanAgenda.codeLabel;
+    const title = cleanAgenda.title;
 
     const { data: existing } = await admin
       .from("plenary_agenda_items")
@@ -1116,9 +1234,15 @@ export async function castPlenaryVoteAction(
     candidateId?: string;
     asTiebreak?: boolean;
     councilorIdOverride?: string;
+    pin?: string;
   }
 ) {
   if (!UUID_REGEX.test(agendaItemId)) return { success: false, error: "Item inválido." };
+
+  const parsedVote = plenaryVoteInputSchema.safeParse(input);
+  if (!parsedVote.success) {
+    return { success: false, error: parsedVote.error.issues[0]?.message || "Dados de voto inválidos." };
+  }
 
   const supabase = await createClient();
   const {
@@ -1187,10 +1311,11 @@ export async function castPlenaryVoteAction(
     return { success: false, error: "Vereador ativo não vinculado a esta conta nesta Câmara." };
   }
 
-  // Checa presença e impedimento (RI Art. 227)
+  // Checa presença e impedimento (RI Art. 227) + autenticação presencial ao vivo
+  const { ip: clientIp, deviceLabel } = await getRequestAuditMeta();
   const { data: att } = await admin
     .from("plenary_attendance")
-    .select("status")
+    .select("status, checked_in_via, verified_pin_snapshot")
     .eq("session_id", session.id)
     .eq("councilor_id", councilor.id)
     .maybeSingle();
@@ -1200,6 +1325,50 @@ export async function castPlenaryVoteAction(
   }
   if (att.status === "impedido" && input.choice !== "impedido") {
     return { success: false, error: "Vereador marcado como IMPEDIDO nesta matéria (interesse pessoal — RI Art. 227)." };
+  }
+
+  let presenceMode = input.councilorIdOverride ? "mesa_nominal" : "terminal";
+  if (!input.councilorIdOverride) {
+    const allowedIp = String(session.allowed_network_ip || "").trim();
+    if (allowedIp && clientIp !== allowedIp && !clientIp?.startsWith(allowedIp)) {
+      return {
+        success: false,
+        error: "Voto pelo celular/tablet permitido apenas conectado à rede Wi-Fi oficial da Câmara Municipal.",
+      };
+    }
+
+    const requireLivePin = session.require_live_pin_to_vote !== false;
+    const isMesaPresent = att.checked_in_via === "mesa";
+    const snapshotMatches = att.verified_pin_snapshot === String(session.attendance_pin);
+    const submittedPinMatches = (input.pin || "").trim() === String(session.attendance_pin);
+
+    if (requireLivePin && !isMesaPresent && !snapshotMatches && !submittedPinMatches) {
+      return {
+        success: false,
+        requiresLivePin: true,
+        error:
+          "PIN presencial rotacionado ou não validado. Informe o código de 6 dígitos exibido agora no Telão do Plenário para autenticar seu voto.",
+      };
+    }
+
+    if (submittedPinMatches && !snapshotMatches) {
+      await admin
+        .from("plenary_attendance")
+        .update({
+          live_pin_verified_at: new Date().toISOString(),
+          verified_pin_snapshot: String(session.attendance_pin),
+          verified_ip: clientIp,
+          verified_device_label: deviceLabel,
+        })
+        .eq("session_id", session.id)
+        .eq("councilor_id", councilor.id);
+    }
+
+    presenceMode = isMesaPresent
+      ? "mesa_chamada"
+      : allowedIp
+        ? "live_pin_wifi"
+        : "live_pin_telao";
   }
 
   const isPresident = session.presiding_councilor_id === councilor.id;
@@ -1251,6 +1420,8 @@ export async function castPlenaryVoteAction(
       chamber_organization_id: session.chamber_organization_id,
       councilor_id: councilor.id,
       receipt_hash: receiptHash,
+      cast_ip: clientIp,
+      presence_verification_mode: presenceMode,
     });
     if (recErr) return { success: false, error: recErr.message };
 
@@ -1280,6 +1451,8 @@ export async function castPlenaryVoteAction(
       is_tiebreak_vote: isTiebreakVote,
       receipt_hash: receiptHash,
       cast_by_user_id: user.id,
+      cast_ip: clientIp,
+      presence_verification_mode: presenceMode,
     },
     { onConflict: "agenda_item_id,councilor_id" }
   );
@@ -1319,6 +1492,10 @@ export async function managePlenarySpeakerAction(
   }
 ) {
   if (!UUID_REGEX.test(sessionId)) return { success: false, error: "Sessão inválida." };
+  const parsedAttendance = plenaryAttendanceInputSchema.safeParse(input);
+  if (!parsedAttendance.success) {
+    return { success: false, error: parsedAttendance.error.issues[0]?.message || "Dados de presença inválidos." };
+  }
   const supabase = await createClient();
   const {
     data: { user },

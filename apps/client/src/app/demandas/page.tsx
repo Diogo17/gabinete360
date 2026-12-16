@@ -549,12 +549,12 @@ export default function DemandasPage() {
                   className="w-full pl-9 pr-4 py-2 border border-line rounded-lg text-sm bg-white focus:outline-none focus:ring-1 focus:ring-green"
                 />
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 min-w-0 w-full sm:w-auto">
                 <Select
                   aria-label="Filtrar por categoria"
                   value={categoryFilter}
                   onChange={(e) => setCategoryFilter(e.target.value)}
-                  className="min-w-[200px]"
+                  className="w-full sm:w-auto sm:min-w-[200px]"
                   options={[{ value: "all", label: "Todas as Categorias" }, ...DEMAND_CATEGORY_OPTIONS]}
                 />
                 <div className="inline-flex rounded-lg border border-line bg-paper p-0.5 shrink-0">
@@ -580,7 +580,7 @@ export default function DemandasPage() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2 pt-2 border-t border-line overflow-x-auto text-xs">
+            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-line text-xs">
               <span className="text-muted font-medium mr-1 flex items-center gap-1">
                 <Filter className="h-3 w-3" /> Status:
               </span>
@@ -638,8 +638,8 @@ export default function DemandasPage() {
 
         {/* Tabela Principal ou Quadro Kanban */}
         {uiState === "normal" && (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div className={selectedDemand ? "lg:col-span-2" : "lg:col-span-3"}>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 min-w-0">
+            <div className={selectedDemand ? "lg:col-span-2 min-w-0" : "lg:col-span-3 min-w-0"}>
               {viewMode === "kanban" ? (
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
                   {KANBAN_COLUMNS.map((col) => {
@@ -687,7 +687,7 @@ export default function DemandasPage() {
                   </CardTitle>
                 </CardHeader>
                 {/* Visualização Tabela para Telas Médias e Grandes */}
-                <div className="hidden sm:block overflow-x-auto">
+                <div className="hidden md:block overflow-x-auto">
                   <Table>
                     <Thead>
                       <Tr>
@@ -745,7 +745,7 @@ export default function DemandasPage() {
                 </div>
 
                 {/* Visualização em Cards para Mobile */}
-                <div className="sm:hidden divide-y divide-line">
+                <div className="md:hidden divide-y divide-line">
                   {filteredDemands.length === 0 ? (
                     <div className="p-4 text-center text-xs text-muted">
                       Nenhum atendimento encontrado.

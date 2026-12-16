@@ -58,6 +58,7 @@ import {
 function TerminalVotacaoContent() {
   const searchParams = useSearchParams();
   const initialSessionId = searchParams.get("sessionId") || "";
+  const initialPinParam = searchParams.get("pin") || "";
   const { organization } = useOrganization();
 
   const [loading, setLoading] = useState(true);
@@ -77,7 +78,9 @@ function TerminalVotacaoContent() {
   const [mesaCandidates, setMesaCandidates] = useState<PlenaryMesaCandidate[]>([]);
   const [councilors, setCouncilors] = useState<ChamberCouncilor[]>([]);
 
-  const [pinInput, setPinInput] = useState("");
+  const [pinInput, setPinInput] = useState(initialPinParam);
+  const [liveVotePin, setLiveVotePin] = useState(initialPinParam);
+  const [needsLivePinPrompt, setNeedsLivePinPrompt] = useState(false);
   const [pendingChoice, setPendingChoice] = useState<PlenaryVoteChoice | null>(null);
   const [pendingCandidateId, setPendingCandidateId] = useState<string | null>(null);
   const [speechKind, setSpeechKind] = useState<PlenarySpeechKind>("questao_de_ordem");
@@ -222,11 +225,17 @@ function TerminalVotacaoContent() {
         choice: pendingChoice || undefined,
         candidateId: pendingCandidateId || undefined,
         asTiebreak: activeItem.voting_status === "awaiting_tiebreak",
+        pin: liveVotePin.trim() || pinInput.trim() || undefined,
       });
       if (!res.success) {
+        if ("requiresLivePin" in res && res.requiresLivePin) {
+          setNeedsLivePinPrompt(true);
+        }
         setError(res.error || "Não foi possível registrar seu voto.");
         return;
       }
+      setNeedsLivePinPrompt(false);
+      setLiveVotePin("");
       setPendingChoice(null);
       setPendingCandidateId(null);
       setReceiptToast(
@@ -268,6 +277,12 @@ function TerminalVotacaoContent() {
       activeItem.voting_mode === "nominal" &&
       activeItem.quorum_rule === "maioria_simples" &&
       activeItem.voting_status === "voting_open"
+  );
+  const livePinNeedsRefresh = Boolean(
+    myAttendance?.status === "presente" &&
+      session?.require_live_pin_to_vote !== false &&
+      myAttendance.checked_in_via !== "mesa" &&
+      myAttendance.verified_pin_snapshot !== session?.attendance_pin
   );
 
   return (
@@ -335,10 +350,25 @@ function TerminalVotacaoContent() {
                 </div>
 
                 {myCouncilor && (
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <Badge variant={myAttendance?.status === "presente" ? "green" : "amber"}>
                       {myAttendance?.status === "presente" ? "Presença Confirmada" : "Presença Pendente"}
                     </Badge>
+                    {myAttendance?.status === "presente" && (
+                      <Badge
+                        variant={
+                          myAttendance.checked_in_via === "mesa" || !livePinNeedsRefresh
+                            ? "blue"
+                            : "amber"
+                        }
+                      >
+                        {myAttendance.checked_in_via === "mesa"
+                          ? "Validado pela Mesa"
+                          : livePinNeedsRefresh
+                            ? "Novo PIN exigido"
+                            : "PIN Presencial Ativo"}
+                      </Badge>
+                    )}
                     {isPresident && <Badge variant="amber">Presidência da Sessão</Badge>}
                   </div>
                 )}
@@ -351,21 +381,26 @@ function TerminalVotacaoContent() {
                 <CardHeader>
                   <CardTitle className="text-sm flex items-center gap-2">
                     <KeyRound className="h-4 w-4 text-[#C6A23D]" />
-                    Confirmar Presença em Plenário (RI Art. 32)
+                    Autenticação Presencial em Plenário (Celular / Tablet — RI Art. 32)
                   </CardTitle>
                 </CardHeader>
-                <CardContent>
-                  <form onSubmit={handleConfirmPresence} className="flex flex-wrap gap-2 items-end">
+                <CardContent className="space-y-3">
+                  <p className="text-xs text-muted">
+                    Digite o código de 6 dígitos exibido agora nos Telões do Plenário para confirmar sua presença física na votação.
+                  </p>
+                  <form onSubmit={handleConfirmPresence} className="flex flex-col sm:flex-row gap-2.5 sm:items-end">
                     <Input
-                      label="PIN da Sessão (fornecido no Plenário) *"
+                      label="PIN Presencial do Telão *"
+                      inputMode="numeric"
+                      maxLength={6}
                       placeholder="6 dígitos..."
                       value={pinInput}
                       onChange={(e) => setPinInput(e.target.value)}
-                      className="max-w-[200px]"
+                      className="w-full sm:max-w-[200px] min-h-[48px] text-center text-lg font-mono tracking-[0.2em]"
                       required
                     />
-                    <Button type="submit" variant="primary" disabled={busy}>
-                      <CheckCircle2 className="h-4 w-4 mr-1.5" /> Confirmar Presença
+                    <Button type="submit" variant="primary" size="lg" className="w-full sm:w-auto" disabled={busy}>
+                      <CheckCircle2 className="h-4 w-4 mr-1.5" /> Autenticar Presença
                     </Button>
                   </form>
                 </CardContent>
@@ -502,11 +537,29 @@ function TerminalVotacaoContent() {
                           </button>
                         </div>
 
+                        {(pendingCandidateId && (livePinNeedsRefresh || needsLivePinPrompt)) && (
+                          <div className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 space-y-2">
+                            <div className="text-xs font-bold text-ink">
+                              Confirmação Presencial na Hora da Votação
+                            </div>
+                            <Input
+                              label="PIN de 6 dígitos exibido agora no Telão *"
+                              inputMode="numeric"
+                              maxLength={6}
+                              placeholder="Ex.: 482910"
+                              value={liveVotePin}
+                              onChange={(e) => setLiveVotePin(e.target.value)}
+                              className="min-h-[48px] text-center font-mono text-lg tracking-[0.2em]"
+                              required
+                            />
+                          </div>
+                        )}
+
                         {pendingCandidateId && (
                           <Button
                             variant="primary"
                             size="lg"
-                            className="w-full"
+                            className="w-full min-h-[52px]"
                             disabled={busy}
                             onClick={handleConfirmVote}
                           >
@@ -516,35 +569,35 @@ function TerminalVotacaoContent() {
                       </div>
                     ) : (
                       <div className="space-y-3">
-                        <div className="grid grid-cols-3 gap-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                           <button
                             type="button"
                             onClick={() => setPendingChoice("sim")}
-                            className={`p-4 rounded-xl border font-bold text-sm flex flex-col items-center gap-2 transition ${
+                            className={`min-h-[56px] sm:min-h-[82px] p-4 rounded-xl border font-bold text-sm flex sm:flex-col items-center justify-center gap-2 transition ${
                               pendingChoice === "sim"
-                                ? "bg-[#176B52] text-white border-[#176B52]"
+                                ? "bg-[#176B52] text-white border-[#176B52] shadow-md"
                                 : "border-line hover:border-[#176B52] text-[#34D399]"
                             }`}
                           >
-                            <ThumbsUp className="h-6 w-6" /> SIM (Aprovar)
+                            <ThumbsUp className="h-5 w-5 sm:h-6 sm:w-6" /> SIM (Aprovar)
                           </button>
                           <button
                             type="button"
                             onClick={() => setPendingChoice("nao")}
-                            className={`p-4 rounded-xl border font-bold text-sm flex flex-col items-center gap-2 transition ${
+                            className={`min-h-[56px] sm:min-h-[82px] p-4 rounded-xl border font-bold text-sm flex sm:flex-col items-center justify-center gap-2 transition ${
                               pendingChoice === "nao"
-                                ? "bg-[#DC2626] text-white border-[#DC2626]"
+                                ? "bg-[#DC2626] text-white border-[#DC2626] shadow-md"
                                 : "border-line hover:border-[#DC2626] text-[#F87171]"
                             }`}
                           >
-                            <ThumbsDown className="h-6 w-6" /> NÃO (Rejeitar)
+                            <ThumbsDown className="h-5 w-5 sm:h-6 sm:w-6" /> NÃO (Rejeitar)
                           </button>
                           <button
                             type="button"
                             onClick={() => setPendingChoice("abstencao")}
-                            className={`p-4 rounded-xl border font-bold text-sm flex flex-col items-center gap-2 transition ${
+                            className={`min-h-[56px] sm:min-h-[82px] p-4 rounded-xl border font-bold text-sm flex sm:flex-col items-center justify-center gap-2 transition ${
                               pendingChoice === "abstencao"
-                                ? "bg-[#D97706] text-white border-[#D97706]"
+                                ? "bg-[#D97706] text-white border-[#D97706] shadow-md"
                                 : "border-line hover:border-[#D97706] text-[#FBBF24]"
                             }`}
                           >
@@ -552,11 +605,29 @@ function TerminalVotacaoContent() {
                           </button>
                         </div>
 
+                        {(pendingChoice && (livePinNeedsRefresh || needsLivePinPrompt)) && (
+                          <div className="p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 space-y-2">
+                            <div className="text-xs font-bold text-ink">
+                              Confirmação Presencial Exigida (PIN Rotacionado / Remoto)
+                            </div>
+                            <Input
+                              label="PIN de 6 dígitos exibido agora no Telão *"
+                              inputMode="numeric"
+                              maxLength={6}
+                              placeholder="Ex.: 482910"
+                              value={liveVotePin}
+                              onChange={(e) => setLiveVotePin(e.target.value)}
+                              className="min-h-[48px] text-center font-mono text-lg tracking-[0.2em]"
+                              required
+                            />
+                          </div>
+                        )}
+
                         {pendingChoice && (
                           <Button
                             variant="primary"
                             size="lg"
-                            className="w-full"
+                            className="w-full min-h-[52px]"
                             disabled={busy}
                             onClick={handleConfirmVote}
                           >

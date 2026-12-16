@@ -335,6 +335,9 @@ export async function addOrInviteClientMemberAction(input: {
   roleTitle?: string;
   phone?: string;
   password?: string;
+  seatNumber?: number | null;
+  party?: string;
+  registrationNumber?: string;
 }) {
   if (!UUID_REGEX.test(input.organizationId)) {
     return { success: false as const, error: "Organização inválida." };
@@ -354,12 +357,10 @@ export async function addOrInviteClientMemberAction(input: {
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient, admin } = auth.ctx;
-  const usersRes = await adminClient.auth.admin.listUsers({ page: 1, perPage: 1000 });
-  const existingUser = usersRes.data?.users?.find(
-    (u) => (u.email || "").toLowerCase() === cleanEmail
-  );
-
-  let targetUserId: string | null = existingUser?.id || null;
+  const { data: foundUserId } = await adminClient.rpc("find_auth_user_id_by_email", {
+    p_email: cleanEmail,
+  });
+  let targetUserId: string | null = typeof foundUserId === "string" ? foundUserId : null;
   let memberStatus: "active" | "invited" = "active";
 
   if (!targetUserId) {
@@ -445,6 +446,57 @@ export async function addOrInviteClientMemberAction(input: {
 
   if (memMut.error) {
     return { success: false as const, error: memMut.error.message };
+  }
+
+  // Sincronização automática caso adicione um vereador diretamente pela Câmara no Master
+  if (cleanRole === "councilor" || cleanRole === "parliamentarian") {
+    const { data: orgInfo } = await adminClient
+      .from("organizations")
+      .select("id, kind, parent_chamber_org_id")
+      .eq("id", input.organizationId)
+      .maybeSingle();
+
+    const targetChamberId =
+      orgInfo?.kind === "chamber" ? orgInfo.id : orgInfo?.parent_chamber_org_id || null;
+
+    if (targetChamberId) {
+      const { data: leg } = await adminClient
+        .from("chamber_legislatures")
+        .select("id")
+        .eq("chamber_organization_id", targetChamberId)
+        .eq("status", "active")
+        .order("starts_on", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (leg?.id) {
+        const { data: existingCouncilor } = await adminClient
+          .from("chamber_councilors")
+          .select("id")
+          .eq("legislature_id", leg.id)
+          .eq("user_id", targetUserId)
+          .maybeSingle();
+
+        if (!existingCouncilor?.id) {
+          await adminClient.from("chamber_councilors").insert({
+            chamber_organization_id: targetChamberId,
+            legislature_id: leg.id,
+            cabinet_organization_id: orgInfo?.kind === "individual" ? orgInfo.id : null,
+            user_id: targetUserId,
+            seat_number: input.seatNumber && input.seatNumber > 0 ? input.seatNumber : null,
+            full_name: cleanName,
+            parliamentary_name: cleanName,
+            party: input.party?.trim() || null,
+            registration_number: input.registrationNumber?.trim() || null,
+            phone: input.phone?.trim() || null,
+            institutional_email: cleanEmail,
+            mandate_status: "titular",
+            is_voting_active: memberStatus === "active",
+            joined_on: "2025-01-01",
+          });
+        }
+      }
+    }
   }
 
   await logPlatformAuditEvent({

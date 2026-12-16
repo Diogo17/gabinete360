@@ -18,12 +18,7 @@ import {
   CardTitle,
   Badge,
   Button,
-  Table,
-  Thead,
-  Tbody,
-  Tr,
-  Th,
-  Td,
+  ResponsiveTable,
   Avatar,
   Modal,
   Input,
@@ -356,83 +351,105 @@ export default function EquipePage() {
               ))}
             </div>
           </CardHeader>
-          <div className="overflow-x-auto">
-            <Table>
-              <Thead>
-                <Tr>
-                  <Th>Membro da Equipe</Th>
-                  <Th>Cargo no Gabinete</Th>
-                  <Th>Papel RBAC</Th>
-                  <Th>Demandas Atribuídas</Th>
-                  <Th>Status</Th>
-                  <Th className="text-right">Ações</Th>
-                </Tr>
-              </Thead>
-              <Tbody>
-                {members
-                  .filter((m) => statusFilter === "all" || m.status === statusFilter)
-                  .map((m) => (
-                  <Tr key={m.id}>
-                    <Td>
-                      <div className="flex items-center gap-2">
-                        <Avatar name={m.name} size="sm" />
-                        <div>
-                          <div className="font-semibold text-ink text-sm">{m.name}</div>
-                          {(m.email || m.phone) && (
-                            <div className="text-[11px] text-muted flex items-center gap-1 font-mono">
-                              <Mail className="h-3 w-3 text-muted" /> {m.email || m.phone}
-                            </div>
-                          )}
-                        </div>
+          <div className="p-3 md:p-0">
+            <ResponsiveTable
+              data={members.filter((m) => statusFilter === "all" || m.status === statusFilter)}
+              keyExtractor={(m) => m.id}
+              emptyMessage="Nenhum integrante encontrado para o filtro selecionado."
+              columns={[
+                {
+                  key: "member",
+                  header: "Membro da Equipe",
+                  mobileRole: "title",
+                  cell: (m) => (
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Avatar name={m.name} size="sm" />
+                      <div className="min-w-0">
+                        <div className="font-semibold text-ink text-sm truncate">{m.name}</div>
+                        {(m.email || m.phone) && (
+                          <div className="text-[11px] text-muted flex items-center gap-1 font-mono truncate">
+                            <Mail className="h-3 w-3 text-muted shrink-0" />{" "}
+                            <span className="truncate">{m.email || m.phone}</span>
+                          </div>
+                        )}
                       </div>
-                    </Td>
-                    <Td>
-                      <span className="text-xs text-ink font-medium">{m.role_title}</span>
-                    </Td>
-                    <Td>{getRoleBadge(m.role)}</Td>
-                    <Td>
-                      <span className="text-xs font-semibold text-green">
-                        {m.active_demands} demandas · {m.active_tasks} tarefas
-                      </span>
-                    </Td>
-                    <Td>
-                      <Badge variant={m.status === "active" ? "green" : m.status === "suspended" ? "red" : "amber"}>
-                        {m.status === "active" ? "Ativo" : m.status === "suspended" ? "Suspenso" : "Convidado"}
-                      </Badge>
-                    </Td>
-                    <Td className="text-right">
-                      <div className="flex items-center justify-end gap-1">
-                        {(isLeader || m.user_id === currentMembership?.user_id) && (
+                    </div>
+                  ),
+                },
+                {
+                  key: "role_title",
+                  header: "Cargo no Gabinete",
+                  mobileLabel: "Cargo",
+                  cell: (m) => (
+                    <span className="text-xs text-ink font-medium">{m.role_title}</span>
+                  ),
+                },
+                {
+                  key: "role",
+                  header: "Papel RBAC",
+                  mobileLabel: "Papel",
+                  cell: (m) => getRoleBadge(m.role),
+                },
+                {
+                  key: "workload",
+                  header: "Demandas Atribuídas",
+                  mobileLabel: "Carga Atual",
+                  cell: (m) => (
+                    <span className="text-xs font-semibold text-green">
+                      {m.active_demands} demandas · {m.active_tasks} tarefas
+                    </span>
+                  ),
+                },
+                {
+                  key: "status",
+                  header: "Status",
+                  mobileRole: "badge",
+                  cell: (m) => (
+                    <Badge variant={m.status === "active" ? "green" : m.status === "suspended" ? "red" : "amber"}>
+                      {m.status === "active" ? "Ativo" : m.status === "suspended" ? "Suspenso" : "Convidado"}
+                    </Badge>
+                  ),
+                },
+                {
+                  key: "actions",
+                  header: "Ações",
+                  headerClassName: "text-right",
+                  className: "text-right",
+                  mobileRole: "actions",
+                  cell: (m) => (
+                    <div className="flex items-center justify-end gap-1.5">
+                      {(isLeader || m.user_id === currentMembership?.user_id) && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleEditOpen(m)}
+                          className="text-xs text-muted hover:text-ink"
+                          title="Editar Perfil e Acesso"
+                        >
+                          <Edit2 className="h-3.5 w-3.5" />
+                          <span className="md:hidden ml-1">Editar</span>
+                        </Button>
+                      )}
+                      {isLeader &&
+                        m.user_id !== currentMembership?.user_id &&
+                        m.role !== "owner" &&
+                        m.role !== ("parliamentarian" as any) && (
                           <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => handleEditOpen(m)}
-                            className="text-xs text-muted hover:text-ink h-7 px-2"
-                            title="Editar Perfil e Acesso"
+                            onClick={() => handleDeleteMember(m.id, m.name)}
+                            className="text-xs text-red hover:bg-red/10"
+                            title="Remover Acesso"
                           >
-                            <Edit2 className="h-3.5 w-3.5" />
+                            <Trash2 className="h-3.5 w-3.5" />
+                            <span className="md:hidden ml-1">Remover</span>
                           </Button>
                         )}
-                        {isLeader &&
-                          m.user_id !== currentMembership?.user_id &&
-                          m.role !== "owner" &&
-                          m.role !== ("parliamentarian" as any) && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => handleDeleteMember(m.id, m.name)}
-                              className="text-xs text-red hover:bg-red/10 h-7 px-2"
-                              title="Remover Acesso"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          )}
-                      </div>
-                    </Td>
-                  </Tr>
-                ))}
-              </Tbody>
-            </Table>
+                    </div>
+                  ),
+                },
+              ]}
+            />
           </div>
         </Card>
       </div>

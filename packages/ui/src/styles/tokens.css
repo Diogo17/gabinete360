@@ -261,7 +261,7 @@
 
   h1, h2, h3, h4, h5, h6 {
     font-family: var(--font-manrope);
-    color: var(--foreground);
+    color: inherit;
     letter-spacing: -0.02em;
     word-break: break-word;
     overflow-wrap: anywhere;

@@ -51,7 +51,7 @@ export function Modal({
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-6"
     >
       {/* Backdrop */}
       <div
@@ -62,17 +62,17 @@ export function Modal({
       {/* Modal Dialog */}
       <div
         className={cn(
-          "relative z-10 w-full rounded-xl border border-line bg-surface shadow-modal transition-all animate-in zoom-in-95 duration-200 flex flex-col max-h-[90vh]",
-          size === "sm" && "max-w-md",
-          size === "md" && "max-w-lg",
-          size === "lg" && "max-w-2xl",
-          size === "xl" && "max-w-4xl",
+          "relative z-10 w-full rounded-t-2xl sm:rounded-xl border border-line bg-surface shadow-modal transition-all animate-in zoom-in-95 duration-200 flex flex-col max-h-[92dvh] sm:max-h-[90dvh]",
+          size === "sm" && "sm:max-w-md",
+          size === "md" && "sm:max-w-lg",
+          size === "lg" && "sm:max-w-2xl",
+          size === "xl" && "sm:max-w-4xl",
           className
         )}
       >
         {/* Header */}
-        <div className="flex items-start justify-between border-b border-line px-5 py-4">
-          <div className="space-y-1 pr-6">
+        <div className="flex items-start justify-between gap-2 border-b border-line px-4 py-3.5 sm:px-5 sm:py-4">
+          <div className="space-y-1 min-w-0 pr-2">
             {title && (
               <h2 className="font-heading text-base font-bold text-ink">
                 {title}
@@ -85,7 +85,7 @@ export function Modal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-sm p-1 text-muted hover:text-ink hover:bg-paper transition-colors"
+            className="inline-flex h-[44px] w-[44px] min-h-[44px] min-w-[44px] lg:h-9 lg:w-9 lg:min-h-[36px] lg:min-w-[36px] shrink-0 items-center justify-center rounded-lg text-muted hover:text-ink hover:bg-paper transition-colors cursor-pointer"
             aria-label="Fechar"
           >
             <X className="h-4 w-4" />
@@ -93,13 +93,13 @@ export function Modal({
         </div>
 
         {/* Content */}
-        <div className="overflow-y-auto px-5 py-4 text-sm text-ink flex-1">
+        <div className="overflow-y-auto px-4 py-4 sm:px-5 text-sm text-ink flex-1 min-w-0">
           {children}
         </div>
 
         {/* Footer */}
         {footer && (
-          <div className="flex items-center justify-end gap-2 border-t border-line bg-paper/40 px-5 py-3">
+          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-line bg-paper/40 px-4 py-3 sm:px-5">
             {footer}
           </div>
         )}

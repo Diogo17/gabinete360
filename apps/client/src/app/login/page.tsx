@@ -49,6 +49,10 @@ export default function LoginPage() {
         formData.append("password", password);
         formData.append("redirectedFrom", redirectedFrom);
         const res = await signInWithPassword(formData);
+        if (res && res.success) {
+          window.location.assign(res.redirectTo || redirectedFrom || "/");
+          return;
+        }
         if (res && !res.success) {
           setErrorMsg(res.error || "Falha na autenticação.");
         }

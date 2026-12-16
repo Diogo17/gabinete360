@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { createClient } from "../supabase/server";
+import { normAmendmentSchema, normArticleCreateSchema } from "../validation/schemas";
 import type {
   NormChangeKind,
   NormDocument,
@@ -156,18 +157,16 @@ export async function registerNormNodeAmendmentAction(input: {
   newText?: string;
   sourceLegislativeItemId?: string | null;
 }): Promise<{ success: boolean; error?: string }> {
-  if (!UUID_REGEX.test(input.normNodeId)) {
-    return { success: false, error: "Dispositivo normativo inválido." };
-  }
-  const amendingNorm = input.amendingNormTitle.trim();
-  const effectiveDate = input.effectiveDate.trim();
-  const summary = input.changeSummary.trim();
-  if (amendingNorm.length < 3 || !effectiveDate || summary.length < 3) {
+  const parsed = normAmendmentSchema.safeParse(input);
+  if (!parsed.success) {
     return {
       success: false,
-      error: "Informe a norma alteradora, a data de vigência e o resumo do que foi alterado.",
+      error: parsed.error.issues[0]?.message || "Dados de alteração normativa inválidos.",
     };
   }
+  const amendingNorm = parsed.data.amendingNormTitle;
+  const effectiveDate = parsed.data.effectiveDate;
+  const summary = parsed.data.changeSummary;
 
   const supabase = await createClient();
   const {
@@ -300,15 +299,16 @@ export async function createNormArticleNodeAction(input: {
   effectiveDate: string;
   changeSummary: string;
 }): Promise<{ success: boolean; error?: string; nodeId?: string }> {
-  if (!UUID_REGEX.test(input.normDocumentId)) {
-    return { success: false, error: "Documento normativo inválido." };
+  const parsed = normArticleCreateSchema.safeParse(input);
+  if (!parsed.success) {
+    return {
+      success: false,
+      error: parsed.error.issues[0]?.message || "Preencha código do artigo, texto e norma criadora.",
+    };
   }
-  const codeLabel = input.codeLabel.trim();
-  const textContent = input.textContent.trim();
-  const amendingNormTitle = input.amendingNormTitle.trim();
-  if (codeLabel.length < 3 || textContent.length < 5 || amendingNormTitle.length < 3) {
-    return { success: false, error: "Preencha código do artigo, texto e norma criadora." };
-  }
+  const codeLabel = parsed.data.codeLabel;
+  const textContent = parsed.data.textContent;
+  const amendingNormTitle = parsed.data.amendingNormTitle;
 
   const supabase = await createClient();
   const {

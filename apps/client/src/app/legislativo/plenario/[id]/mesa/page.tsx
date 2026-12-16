@@ -11,6 +11,7 @@ import {
   castPlenaryVoteAction,
   controlPlenaryVotingAction,
   deletePlenaryAgendaItemAction,
+  getCurrentNetworkIpAction,
   getPlenarySessionBundleAction,
   listPlenarySessionsAction,
   managePlenarySpeakerAction,
@@ -632,6 +633,119 @@ export default function PlenaryMesaConsolePage() {
               >
                 +30m ({session.extension_minutes}m)
               </Button>
+            </div>
+            {/* Presença / Telão & Autenticação */}
+            <div className="md:col-span-2 lg:col-span-5 border-t border-line pt-3 mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={session.show_councilor_photos !== false ? "secondary" : "outline"}
+                  disabled={busy}
+                  onClick={() =>
+                    void runSessionPatch(
+                      { showCouncilorPhotos: session.show_councilor_photos === false },
+                      session.show_councilor_photos === false
+                        ? "Fotos dos vereadores reativadas no Telão Principal."
+                        : "Fotos ocultadas no Telão: exibindo apenas nome, partido e voto."
+                    )
+                  }
+                >
+                  {session.show_councilor_photos !== false
+                    ? "Fotos no Telão: Exibindo"
+                    : "Fotos no Telão: Ocultas"}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={session.require_live_pin_to_vote !== false ? "primary" : "outline"}
+                  disabled={busy}
+                  onClick={() =>
+                    void runSessionPatch(
+                      { requireLivePinToVote: session.require_live_pin_to_vote === false },
+                      session.require_live_pin_to_vote === false
+                        ? "Autenticação presencial por PIN do Telão exigida para votar pelo celular."
+                        : "Exigência de PIN rotativo relaxada (validação por chamada aberta)."
+                    )
+                  }
+                >
+                  {session.require_live_pin_to_vote !== false
+                    ? "Voto Celular: Exige PIN Ao Vivo"
+                    : "Voto Celular: Chamada Livre"}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={session.show_presence_pin_on_display !== false ? "secondary" : "ghost"}
+                  disabled={busy}
+                  onClick={() =>
+                    void runSessionPatch(
+                      { showPresencePinOnDisplay: session.show_presence_pin_on_display === false },
+                      "Exibição do PIN nos Telões atualizada."
+                    )
+                  }
+                >
+                  {session.show_presence_pin_on_display !== false
+                    ? "PIN Visível nos Telões"
+                    : "PIN Oculto nos Telões"}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    void runSessionPatch(
+                      { rotateAttendancePin: true },
+                      "Novo PIN presencial gerado e atualizado nos Telões em tempo real!"
+                    )
+                  }
+                >
+                  Rotacionar PIN Agora ({session.attendance_pin})
+                </Button>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-muted">
+                  {session.allowed_network_ip
+                    ? `Wi-Fi restrito: ${session.allowed_network_ip}`
+                    : "Wi-Fi: Qualquer rede + PIN"}
+                </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  disabled={busy}
+                  onClick={async () => {
+                    const ipRes = await getCurrentNetworkIpAction();
+                    if (!ipRes.ip) {
+                      setError("Não foi possível detectar o IP público desta rede (ambiente localhost). Informe manualmente se desejar restringir em produção.");
+                      return;
+                    }
+                    await runSessionPatch(
+                      { allowedNetworkIp: ipRes.ip },
+                      `Restrição configurada para a rede/IP atual da Câmara (${ipRes.ip}).`
+                    );
+                  }}
+                >
+                  Travar Wi-Fi Atual
+                </Button>
+                {session.allowed_network_ip && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() =>
+                      void runSessionPatch(
+                        { allowedNetworkIp: null },
+                        "Trava de IP removida (4G/Wi-Fi pessoal com PIN do Telão liberado)."
+                      )
+                    }
+                  >
+                    Liberar 4G/Redes
+                  </Button>
+                )}
+              </div>
             </div>
           </CardContent>
         </Card>

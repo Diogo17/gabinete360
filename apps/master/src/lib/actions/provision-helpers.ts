@@ -1,70 +1,7 @@
+import { DEFAULT_DEMAND_CATEGORIES } from "@gabinete360/types";
 import { cpQuery } from "../supabase/control-plane";
 
-export const DEFAULT_DEMAND_CATEGORIES = [
-  {
-    category_key: "infraestrutura",
-    name: "Infraestrutura e Obras",
-    description: "Pavimentação, iluminação pública, estradas vicinais e saneamento",
-    icon: "construction",
-    color: "#0284c7",
-    sla_hours: 72,
-    is_active: true,
-  },
-  {
-    category_key: "saude",
-    name: "Saúde e Saneamento",
-    description: "UBS, medicamentos, agendamentos médicos e vigilância sanitária",
-    icon: "heart-pulse",
-    color: "#16a34a",
-    sla_hours: 24,
-    is_active: true,
-  },
-  {
-    category_key: "educacao",
-    name: "Educação e Cultura",
-    description: "Escolas municipais, creches, transporte escolar e esporte",
-    icon: "graduation-cap",
-    color: "#ca8a04",
-    sla_hours: 48,
-    is_active: true,
-  },
-  {
-    category_key: "seguranca",
-    name: "Segurança e Trânsito",
-    description: "Sinalização viária, patrulhamento e iluminação preventiva",
-    icon: "shield",
-    color: "#dc2626",
-    sla_hours: 48,
-    is_active: true,
-  },
-  {
-    category_key: "assistencia",
-    name: "Assistência Social",
-    description: "CRAS, benefícios eventuais e proteção social",
-    icon: "users",
-    color: "#7c3aed",
-    sla_hours: 48,
-    is_active: true,
-  },
-  {
-    category_key: "rural",
-    name: "Desenvolvimento Rural",
-    description: "Estradas rurais, poços artesianos e assistência ao produtor",
-    icon: "sprout",
-    color: "#15803d",
-    sla_hours: 72,
-    is_active: true,
-  },
-  {
-    category_key: "outros",
-    name: "Outros Assuntos",
-    description: "Demandas administrativas e solicitações diversas",
-    icon: "inbox",
-    color: "#64748b",
-    sla_hours: 72,
-    is_active: true,
-  },
-] as const;
+export { DEFAULT_DEMAND_CATEGORIES };
 
 export interface OperationalBootstrapInput {
   organizationId: string;

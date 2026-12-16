@@ -1,6 +1,5 @@
 "use server";
 
-import { redirect } from "next/navigation";
 import { cookies, headers } from "next/headers";
 import { createClient } from "../supabase/server";
 
@@ -19,6 +18,7 @@ export interface AuthActionResult {
   success: boolean;
   error?: string | null;
   message?: string;
+  redirectTo?: string;
 }
 
 /**
@@ -45,7 +45,7 @@ export async function signInWithPassword(
     return { success: false, error: error.message || "Credenciais inválidas." };
   }
 
-  redirect(redirectedFrom);
+  return { success: true, redirectTo: redirectedFrom };
 }
 
 /**
@@ -96,10 +96,14 @@ export async function signInWithOtp(
 /**
  * Sign out current user.
  */
-export async function signOut(): Promise<void> {
+export async function signOut(): Promise<AuthActionResult> {
   const supabase = await createClient();
   await supabase.auth.signOut();
-  redirect("/login");
+  try {
+    const cookieStore = await cookies();
+    cookieStore.delete("gabinete360_org_id");
+  } catch {}
+  return { success: true, redirectTo: "/login" };
 }
 
 /**

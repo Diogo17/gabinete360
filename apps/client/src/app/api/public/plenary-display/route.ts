@@ -157,7 +157,7 @@ export async function GET(req: NextRequest) {
 
     const [legRes, councilorsRes, attRes, agendaRes, speakersRes, normRes] = await Promise.all([
       admin.from("chamber_legislatures").select("id, name, total_seats").eq("id", sessionRow.legislature_id).maybeSingle(),
-      admin.from("chamber_councilors").select("id, seat_number, full_name, parliamentary_name, party, birth_date, mandate_status, is_voting_active").eq("chamber_organization_id", chamberOrg.id),
+      admin.from("chamber_councilors").select("id, seat_number, full_name, parliamentary_name, party, birth_date, avatar_url, mandate_status, is_voting_active").eq("chamber_organization_id", chamberOrg.id),
       admin.from("plenary_attendance").select("councilor_id, status, arrival_phase, checked_in_at").eq("session_id", sessionRow.id),
       admin.from("plenary_agenda_items").select("*").eq("session_id", sessionRow.id).order("order_index", { ascending: true }),
       admin.from("plenary_speakers").select("*").eq("session_id", sessionRow.id).order("order_index", { ascending: true }),
@@ -211,9 +211,19 @@ export async function GET(req: NextRequest) {
       return item;
     });
 
-    // Não expõe PIN nem display_access_token no endpoint público de exibição!
+    // Não expõe PIN nem display_access_token para contas comuns fora do Telão pareado!
+    const isPairedDisplayScreen = Boolean(
+      tokenParam && tokenParam === sessionRow.display_access_token
+    );
+    const canShowLivePin = Boolean(
+      sessionRow.show_presence_pin_on_display !== false &&
+        !sessionRow.is_secret_session &&
+        (sessionRow.status === "open" || sessionRow.status === "in_voting") &&
+        (isController || isPairedDisplayScreen)
+    );
+
     const {
-      attendance_pin: _pin,
+      attendance_pin: livePin,
       display_access_token: _tok,
       ...safeSession
     } = sessionRow;
@@ -223,6 +233,7 @@ export async function GET(req: NextRequest) {
       chamber: { id: chamberOrg.id, name: chamberOrg.name, slug: chamberOrg.slug },
       legislature: legRes.data ?? { name: "Legislatura 2025–2028", total_seats: 15 },
       session: safeSession,
+      livePresencePin: canShowLivePin ? livePin : null,
       councilors: sortCouncilorsForSeats((councilorsRes.data ?? []) as ChamberCouncilor[]),
       attendance: (attRes.data ?? []) as PlenaryAttendance[],
       agendaItems: sanitizedAgenda,

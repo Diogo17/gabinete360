@@ -2,6 +2,13 @@
 
 import { randomUUID } from "crypto";
 import { revalidatePath } from "next/cache";
+import {
+  encryptCpfWithSecret,
+  hashCpfWithSecret,
+  isValidBrazilianCpf,
+  maskCpfLgpd,
+  stripCpfDigits,
+} from "@gabinete360/types";
 import { cpQuery, requireVerifiedMasterContext } from "../supabase/control-plane";
 import { MASTER_PERMISSIONS, logPlatformAuditEvent } from "../rbac";
 import {
@@ -263,6 +270,10 @@ type CreateTenantInput = {
   parent_chamber_org_id?: string | null;
   seat_number?: number | null;
   birth_date?: string | null;
+  registration_number?: string | null;
+  cpf?: string | null;
+  hide_cpf_lgpd?: boolean;
+  office_room?: string | null;
   legal_name?: string;
   city?: string;
   state?: string;
@@ -338,6 +349,32 @@ function validateCreateTenantInput(input: CreateTenantInput) {
     return { ok: false as const, error: "Telefone do contato muito longo (máximo 40 caracteres)." };
   }
 
+  const owner_email =
+    typeof input.owner_email === "string" ? input.owner_email.trim().toLowerCase() : undefined;
+  if (owner_email && !EMAIL_REGEX.test(owner_email)) {
+    return { ok: false as const, error: "E-mail do titular inválido." };
+  }
+
+  const owner_password =
+    typeof input.owner_password === "string" ? input.owner_password : undefined;
+  if (owner_password && owner_password.length < 8) {
+    return { ok: false as const, error: "Senha inicial deve ter no mínimo 8 caracteres." };
+  }
+
+  if (
+    input.seat_number !== undefined &&
+    input.seat_number !== null &&
+    (!Number.isInteger(Number(input.seat_number)) || Number(input.seat_number) < 1 || Number(input.seat_number) > 100)
+  ) {
+    return { ok: false as const, error: "Cadeira plenária deve ser um inteiro entre 1 e 100." };
+  }
+
+  const registration_number =
+    typeof input.registration_number === "string" ? input.registration_number.trim() : undefined;
+  if (registration_number && registration_number.length > 60) {
+    return { ok: false as const, error: "Matrícula funcional muito longa (máximo 60 caracteres)." };
+  }
+
   return {
     ok: true as const,
     data: {
@@ -351,6 +388,7 @@ function validateCreateTenantInput(input: CreateTenantInput) {
       contact_name,
       contact_email,
       contact_phone,
+      owner_email,
     },
   };
 }
@@ -402,6 +440,10 @@ export async function createTenantAction(input: CreateTenantInput) {
         error: "Todo vereador/gabinete individual deve ser obrigatoriamente vinculado a uma Câmara Municipal.",
       };
     }
+    const cleanCpf = stripCpfDigits(input.cpf);
+    if (cleanCpf && !isValidBrazilianCpf(cleanCpf)) {
+      return { success: false as const, error: "CPF do vereador inválido. Verifique os 11 dígitos." };
+    }
     const { data: chamberRow } = await adminClient
       .from("organizations")
       .select("id, name, kind, platform_tenant_id, municipality, state")
@@ -447,6 +489,27 @@ export async function createTenantAction(input: CreateTenantInput) {
       error: orgErr?.message || "Não foi possível criar a organização operacional (slug duplicado?).",
     };
   }
+
+  let createdAuthUserId: string | null = null;
+  const rollbackTenantCreation = async () => {
+    try {
+      await cpQuery(adminClient, "tenant_module_entitlements", (t) => t.delete().eq("tenant_id", newTenantId));
+      await cpQuery(adminClient, "tenant_subscriptions", (t) => t.delete().eq("tenant_id", newTenantId));
+      await cpQuery(adminClient, "platform_tenants", (t) => t.delete().eq("id", newTenantId));
+    } catch {}
+    try {
+      await adminClient.from("parliamentary_profiles").delete().eq("organization_id", orgRow.id);
+      await adminClient.from("demand_categories").delete().eq("organization_id", orgRow.id);
+      await adminClient.from("memberships").delete().eq("organization_id", orgRow.id);
+      await adminClient.from("workspaces").delete().eq("organization_id", orgRow.id);
+      await adminClient.from("organizations").delete().eq("id", orgRow.id);
+    } catch {}
+    if (createdAuthUserId) {
+      await adminClient.from("memberships").delete().eq("user_id", createdAuthUserId);
+      await adminClient.from("profiles").delete().eq("user_id", createdAuthUserId);
+      await adminClient.auth.admin.deleteUser(createdAuthUserId).catch(() => {});
+    }
+  };
 
   await ensureOrganizationOperationalDefaults(adminClient, {
     organizationId: orgRow.id,
@@ -550,11 +613,10 @@ export async function createTenantAction(input: CreateTenantInput) {
     const ownerName = input.owner_name?.trim() || cleanLegislatorName;
     const ownerRole = input.owner_role === "chief_of_staff" ? "chief_of_staff" : "parliamentarian";
     const ownerPass = input.owner_password?.trim() || "";
-    const usersList = await adminClient.auth.admin.listUsers({ page: 1, perPage: 1000 });
-    const existingAuth = usersList.data?.users?.find(
-      (u) => (u.email || "").toLowerCase() === ownerEmail
-    );
-    let targetUserId = existingAuth?.id || null;
+    const { data: foundUserId } = await adminClient.rpc("find_auth_user_id_by_email", {
+      p_email: ownerEmail,
+    });
+    let targetUserId: string | null = typeof foundUserId === "string" ? foundUserId : null;
     let memStatus: "active" | "invited" = "active";
 
     if (!targetUserId) {
@@ -566,12 +628,14 @@ export async function createTenantAction(input: CreateTenantInput) {
           user_metadata: { display_name: ownerName, institutional_role: ownerRole },
         });
         targetUserId = createdUser.data?.user?.id || null;
+        createdAuthUserId = targetUserId;
         memStatus = "active";
       } else {
         const invitedUser = await adminClient.auth.admin.inviteUserByEmail(ownerEmail, {
           data: { display_name: ownerName, institutional_role: ownerRole },
         });
         targetUserId = invitedUser.data?.user?.id || null;
+        createdAuthUserId = targetUserId;
         memStatus = "invited";
       }
     }
@@ -600,7 +664,7 @@ export async function createTenantAction(input: CreateTenantInput) {
           {
             organization_id: parentChamberOrg.id,
             user_id: targetUserId,
-            role: "parliamentarian",
+            role: "councilor",
             status: memStatus,
             joined_at: memStatus === "active" ? new Date().toISOString() : null,
           },
@@ -638,20 +702,72 @@ export async function createTenantAction(input: CreateTenantInput) {
     }
 
     if (leg?.id) {
-      await adminClient.from("chamber_councilors").insert({
-        chamber_organization_id: parentChamberOrg.id,
-        legislature_id: leg.id,
-        cabinet_organization_id: orgRow.id,
-        user_id: resolvedOwnerUserId,
-        seat_number: input.seat_number && input.seat_number > 0 ? input.seat_number : null,
-        full_name: (input.owner_name || cleanLegislatorName).trim(),
-        parliamentary_name: cleanLegislatorName,
-        party: input.party?.trim() || null,
-        birth_date: input.birth_date || null,
-        mandate_status: "titular",
-        is_voting_active: resolvedOwnerStatus === "active",
-        joined_on: "2025-01-01",
-      });
+      const cpfDigits = stripCpfDigits(input.cpf);
+      const { data: councilorRow, error: councilorErr } = await adminClient
+        .from("chamber_councilors")
+        .insert({
+          chamber_organization_id: parentChamberOrg.id,
+          legislature_id: leg.id,
+          cabinet_organization_id: orgRow.id,
+          user_id: resolvedOwnerUserId,
+          seat_number: input.seat_number && input.seat_number > 0 ? input.seat_number : null,
+          full_name: (input.owner_name || cleanLegislatorName).trim(),
+          parliamentary_name: cleanLegislatorName,
+          party: input.party?.trim() || null,
+          birth_date: input.birth_date || null,
+          registration_number: input.registration_number?.trim() || null,
+          cpf_masked: cpfDigits ? maskCpfLgpd(cpfDigits) : null,
+          hide_cpf_lgpd: input.hide_cpf_lgpd ?? true,
+          phone: parsed.data.contact_phone || null,
+          institutional_email: ownerEmail || parsed.data.contact_email || null,
+          office_room: input.office_room?.trim() || null,
+          mandate_status: "titular",
+          is_voting_active: resolvedOwnerStatus === "active",
+          joined_on: "2025-01-01",
+        })
+        .select("id")
+        .single();
+
+      if (councilorErr || !councilorRow?.id) {
+        await rollbackTenantCreation();
+        const msg = (councilorErr?.message || "").toLowerCase();
+        return {
+          success: false as const,
+          error: msg.includes("seat")
+            ? "Esta cadeira já está ocupada nesta Câmara Municipal."
+            : msg.includes("reg")
+              ? "Esta matrícula já está vinculada a outro vereador."
+              : councilorErr?.message || "Não foi possível vincular o vereador na legislatura da Câmara.",
+        };
+      }
+
+      if (cpfDigits) {
+        const secret =
+          process.env.CPF_ENCRYPTION_SECRET ||
+          process.env.SUPABASE_SERVICE_ROLE_KEY ||
+          "gabinete360-dev-fallback";
+        const [cpfHash, cpfEncrypted] = await Promise.all([
+          hashCpfWithSecret(cpfDigits, secret),
+          encryptCpfWithSecret(cpfDigits, secret),
+        ]);
+        const { error: cpfErr } = await adminClient
+          .from("chamber_councilor_sensitive_docs")
+          .upsert({
+            councilor_id: councilorRow.id,
+            chamber_organization_id: parentChamberOrg.id,
+            cpf_hash: cpfHash,
+            cpf_encrypted: cpfEncrypted,
+            updated_by: admin.id,
+            updated_at: new Date().toISOString(),
+          });
+        if (cpfErr) {
+          await rollbackTenantCreation();
+          return {
+            success: false as const,
+            error: "Este CPF já está cadastrado na Câmara Municipal selecionada.",
+          };
+        }
+      }
     }
   }
 
@@ -751,6 +867,16 @@ export async function updateTenantAction(
         state: input.state?.trim().toUpperCase() || null,
       })
       .eq("id", upd.data.external_runtime_org_id);
+
+    await adminClient
+      .from("parliamentary_profiles")
+      .update({
+        cabinet_name: input.name.trim(),
+        portal_slug: cleanSlug,
+        ...(input.city?.trim() ? { municipality: input.city.trim() } : {}),
+        ...(input.state?.trim() ? { state: input.state.trim().toUpperCase() } : {}),
+      })
+      .eq("organization_id", upd.data.external_runtime_org_id);
   }
 
   if (input.plan_key) {

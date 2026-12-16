@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isValidBrazilianCpf, stripCpfDigits } from "@gabinete360/types";
 
 // ============================================================================
 // REGEX PATTERNS (aligned with tests/e2e/tier2-boundaries/01-input-validation.test.ts)
@@ -261,3 +262,296 @@ export function validateForm<T>(
   }
   return { success: false, errors };
 }
+
+// ============================================================================
+// 6. CHAMBER COUNCILOR SCHEMA (Cadastro Completo + LGPD)
+// ============================================================================
+export const councilorRegistrationSchema = z.object({
+  legislatureId: z.string().uuid("Legislatura inválida.").optional(),
+  fullName: z
+    .string()
+    .trim()
+    .min(3, "Informe o nome completo civil (mín. 3 caracteres).")
+    .max(160, "Nome completo muito longo."),
+  parliamentaryName: z
+    .string()
+    .trim()
+    .min(2, "Informe o nome parlamentar para o Telão/Portal.")
+    .max(120, "Nome parlamentar muito longo."),
+  party: z.string().trim().max(40).optional().nullable(),
+  seatNumber: z
+    .number()
+    .int("Nº da cadeira deve ser inteiro.")
+    .min(1, "Nº da cadeira mínimo é 1.")
+    .max(100, "Nº da cadeira máximo é 100.")
+    .optional()
+    .nullable(),
+  birthDate: z
+    .string()
+    .trim()
+    .refine((v) => !v || /^\d{4}-\d{2}-\d{2}$/.test(v), "Data de nascimento inválida.")
+    .optional()
+    .nullable(),
+  joinedOn: z
+    .string()
+    .trim()
+    .refine((v) => !v || /^\d{4}-\d{2}-\d{2}$/.test(v), "Data de posse inválida.")
+    .optional()
+    .nullable(),
+  mandateStatus: z
+    .enum(["titular", "suplente_exercicio", "licenciado", "afastado", "extinto"])
+    .default("titular"),
+  isVotingActive: z.boolean().default(true),
+  replacedCouncilorId: z.string().uuid().optional().nullable(),
+  statusReason: z.string().trim().max(400).optional().nullable(),
+  avatarUrl: z.string().trim().max(1000).optional().nullable(),
+  registrationNumber: z
+    .string()
+    .trim()
+    .max(60, "Matrícula excede 60 caracteres.")
+    .optional()
+    .nullable(),
+  cpf: z
+    .string()
+    .trim()
+    .refine((v) => !v || isValidBrazilianCpf(v), "CPF inválido. Verifique os dígitos.")
+    .transform((v) => (v ? stripCpfDigits(v) : ""))
+    .optional()
+    .nullable(),
+  hideCpfLgpd: z.boolean().default(true),
+  phone: z
+    .string()
+    .trim()
+    .refine((v) => !v || PHONE_REGEX.test(v), "Telefone institucional inválido.")
+    .optional()
+    .nullable(),
+  institutionalEmail: z
+    .string()
+    .trim()
+    .refine((v) => !v || EMAIL_REGEX.test(v), "E-mail institucional inválido.")
+    .optional()
+    .nullable(),
+  officeRoom: z.string().trim().max(100).optional().nullable(),
+  bio: z.string().trim().max(1200).optional().nullable(),
+  socialLinks: z
+    .object({
+      instagram: z.string().trim().max(255).optional(),
+      facebook: z.string().trim().max(255).optional(),
+      youtube: z.string().trim().max(255).optional(),
+      website: z.string().trim().max(255).optional(),
+    })
+    .optional()
+    .nullable(),
+  email: z
+    .string()
+    .trim()
+    .refine((v) => !v || EMAIL_REGEX.test(v), "E-mail de login inválido.")
+    .optional()
+    .nullable(),
+  password: z
+    .string()
+    .trim()
+    .refine((v) => !v || v.length >= 8, "Senha inicial deve ter pelo menos 8 caracteres.")
+    .optional()
+    .nullable(),
+  cabinetMode: z.enum(["none", "link_existing", "create_new"]).default("none"),
+  cabinetOrganizationId: z.string().uuid().optional().nullable(),
+  newCabinetName: z.string().trim().max(160).optional().nullable(),
+  newCabinetSlug: z.string().trim().max(80).optional().nullable(),
+  newCabinetPlanKey: z.enum(["basic", "pro", "premium"]).default("pro"),
+  newCabinetPortalEnabled: z.boolean().default(true),
+});
+
+export const councilorUpdateSchema = z.object({
+  fullName: z.string().trim().min(3).max(160).optional(),
+  parliamentaryName: z.string().trim().min(2).max(120).optional(),
+  party: z.string().trim().max(40).optional().nullable(),
+  seatNumber: z.number().int().min(1).max(100).optional().nullable(),
+  birthDate: z
+    .string()
+    .trim()
+    .refine((v) => !v || /^\d{4}-\d{2}-\d{2}$/.test(v), "Data de nascimento inválida.")
+    .optional()
+    .nullable(),
+  endedOn: z
+    .string()
+    .trim()
+    .refine((v) => !v || /^\d{4}-\d{2}-\d{2}$/.test(v), "Data de encerramento inválida.")
+    .optional()
+    .nullable(),
+  mandateStatus: z
+    .enum(["titular", "suplente_exercicio", "licenciado", "afastado", "extinto"])
+    .optional(),
+  isVotingActive: z.boolean().optional(),
+  replacedCouncilorId: z.string().uuid().optional().nullable(),
+  statusReason: z.string().trim().max(400).optional().nullable(),
+  avatarUrl: z.string().trim().max(1000).optional().nullable(),
+  registrationNumber: z.string().trim().max(60).optional().nullable(),
+  cpf: z
+    .string()
+    .trim()
+    .refine((v) => !v || isValidBrazilianCpf(v), "CPF inválido. Verifique os dígitos.")
+    .transform((v) => (v ? stripCpfDigits(v) : ""))
+    .optional()
+    .nullable(),
+  hideCpfLgpd: z.boolean().optional(),
+  phone: z
+    .string()
+    .trim()
+    .refine((v) => !v || PHONE_REGEX.test(v), "Telefone inválido.")
+    .optional()
+    .nullable(),
+  institutionalEmail: z
+    .string()
+    .trim()
+    .refine((v) => !v || EMAIL_REGEX.test(v), "E-mail institucional inválido.")
+    .optional()
+    .nullable(),
+  officeRoom: z.string().trim().max(100).optional().nullable(),
+  bio: z.string().trim().max(1200).optional().nullable(),
+  socialLinks: z
+    .object({
+      instagram: z.string().trim().max(255).optional(),
+      facebook: z.string().trim().max(255).optional(),
+      youtube: z.string().trim().max(255).optional(),
+      website: z.string().trim().max(255).optional(),
+    })
+    .optional()
+    .nullable(),
+  newPassword: z
+    .string()
+    .trim()
+    .refine((v) => !v || v.length >= 8, "Nova senha deve ter pelo menos 8 caracteres.")
+    .optional()
+    .nullable(),
+});
+
+const UUID_STRING = z.string().trim().uuid();
+
+export const plenarySessionCreateSchema = z.object({
+  sessionType: z.enum([
+    "ordinaria",
+    "extraordinaria",
+    "solene",
+    "preparatoria_posse",
+    "eleicao_mesa",
+    "secreta",
+  ]),
+  sessionNumber: z.coerce.number().int().min(1).max(9999),
+  sessionYear: z.coerce.number().int().min(2000).max(2100),
+  title: z.string().trim().min(3, "Informe o título da sessão plenária (mín. 3 caracteres).").max(220),
+  scheduledFor: z.string().trim().min(10, "Informe a data/hora prevista da sessão.").max(64),
+  convocationNoticeDate: z.string().trim().max(64).optional().nullable(),
+  convocationSource: z
+    .enum(["regimental", "prefeito", "presidente", "terco_vereadores"])
+    .optional()
+    .nullable(),
+  convocationMeetingLimit: z.coerce.number().int().min(1).max(30).optional().nullable(),
+  includeVice2: z.boolean().optional(),
+  targetBiennium: z.string().trim().max(40).optional().nullable(),
+  notes: z.string().trim().max(4000).optional().nullable(),
+});
+
+export const plenaryAgendaItemSchema = z.object({
+  legislativeItemId: UUID_STRING.optional().nullable(),
+  parentAgendaItemId: UUID_STRING.optional().nullable(),
+  phase: z
+    .enum(["pequeno_expediente", "ordem_do_dia", "grande_expediente", "eleicao_mesa"])
+    .optional(),
+  itemKind: z.enum([
+    "propositura",
+    "emenda",
+    "substitutivo",
+    "requerimento_incidental",
+    "veto",
+    "redacao_final",
+    "ata",
+    "eleicao_cargo",
+  ]),
+  codeLabel: z.string().trim().min(1, "Informe o código/número da matéria.").max(80),
+  title: z.string().trim().min(3, "Informe o título da matéria na pauta.").max(260),
+  summary: z.string().trim().max(3000).default(""),
+  authorName: z.string().trim().max(160).optional().nullable(),
+  authorCouncilorId: UUID_STRING.optional().nullable(),
+  originalText: z.string().trim().max(40000).optional().nullable(),
+  proposedText: z.string().trim().max(40000).optional().nullable(),
+  commissionOpinions: z.array(z.any()).max(20).optional(),
+  quorumRule: z.enum(["maioria_simples", "maioria_absoluta", "dois_tercos"]),
+  votingMode: z.enum(["nominal", "simbolica", "secreta"]),
+  turnNumber: z.union([z.literal(1), z.literal(2)]).optional(),
+});
+
+export const plenaryAttendanceInputSchema = z.object({
+  councilorId: UUID_STRING.optional().nullable(),
+  status: z.enum(["presente", "ausente", "licenciado", "impedido"]),
+  arrivalPhase: z
+    .enum(["chamada_inicial", "pequeno_expediente", "ordem_do_dia", "apos_tolerancia"])
+    .optional(),
+  via: z.enum(["terminal", "mesa", "pin"]).optional(),
+  pin: z.string().trim().max(12).optional().nullable(),
+});
+
+export const plenaryVoteInputSchema = z.object({
+  choice: z.enum(["sim", "nao", "abstencao", "impedido"]).optional(),
+  candidateId: UUID_STRING.optional().nullable(),
+  asTiebreak: z.boolean().optional(),
+  councilorIdOverride: UUID_STRING.optional().nullable(),
+  pin: z.string().trim().max(12).optional().nullable(),
+});
+
+export const officialBookEntrySchema = z.object({
+  bookCode: z.enum([
+    "book_1_atas_plenario",
+    "book_2_atas_comissoes",
+    "book_3_leis_decretos_resolucoes",
+    "book_4_autografos_sancao",
+    "book_5_leis_promulgadas",
+    "book_6_atos_mesa_presidencia",
+    "book_7_termos_posse",
+    "book_8_contratos",
+    "book_9_precedentes_regimentais",
+  ]),
+  title: z.string().trim().min(3, "Preencha o título (mín. 3 caracteres).").max(240),
+  summary: z.string().trim().max(1000).default(""),
+  fullContent: z.string().trim().min(5, "Preencha o teor integral do registro oficial.").max(100000),
+  legalBasis: z.string().trim().max(240).optional().nullable(),
+  recordedOn: z
+    .string()
+    .trim()
+    .refine((v) => !v || /^\d{4}-\d{2}-\d{2}$/.test(v), "Data de escrituração inválida.")
+    .optional()
+    .nullable(),
+  status: z.enum(["draft", "signed", "promulgated", "archived"]).optional(),
+});
+
+export const normConsolidationSchema = z.object({
+  normCode: z.enum(["LOM", "RI"]),
+  amendingNormTitle: z.string().trim().min(3, "Informe a norma alteradora.").max(240),
+  effectiveDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "Data de vigência inválida (YYYY-MM-DD)."),
+  sourceText: z.string().trim().min(10, "Informe o texto promulgado (mín. 10 caracteres).").max(100000),
+  sessionId: UUID_STRING.optional().nullable(),
+  legislativeItemId: UUID_STRING.optional().nullable(),
+});
+
+export const normAmendmentSchema = z.object({
+  normNodeId: UUID_STRING,
+  changeKind: z.enum(["redacao_dada", "inclusao", "revogacao", "suspensao_adi", "renumeracao"]),
+  amendingNormTitle: z.string().trim().min(3, "Informe a norma alteradora.").max(240),
+  effectiveDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "Data de vigência inválida."),
+  changeSummary: z.string().trim().min(3, "Informe o resumo do que foi alterado.").max(1200),
+  newText: z.string().trim().max(40000).optional().nullable(),
+  sourceLegislativeItemId: UUID_STRING.optional().nullable(),
+});
+
+export const normArticleCreateSchema = z.object({
+  normDocumentId: UUID_STRING,
+  parentId: UUID_STRING.optional().nullable(),
+  codeLabel: z.string().trim().min(3, "Preencha o código do artigo.").max(80),
+  heading: z.string().trim().max(240).optional().nullable(),
+  textContent: z.string().trim().min(5, "Preencha o texto do artigo.").max(40000),
+  amendingNormTitle: z.string().trim().min(3, "Informe a norma criadora.").max(240),
+  effectiveDate: z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, "Data de vigência inválida."),
+  changeSummary: z.string().trim().min(3, "Informe o resumo da inclusão.").max(1200),
+});
+
+

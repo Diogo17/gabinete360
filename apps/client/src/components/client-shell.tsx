@@ -7,7 +7,7 @@ import { useOrganization } from "../lib/tenant/context";
 import { OrganizationSwitcher } from "./org-switcher";
 import { signOut } from "../lib/auth/actions";
 import { createClient } from "../lib/supabase/client";
-import { AppShell, ForbiddenState } from "@gabinete360/ui";
+import { AppShell, ForbiddenState, Modal } from "@gabinete360/ui";
 import type { BreadcrumbCrumb, NavGroup, AppNotification } from "@gabinete360/ui";
 import { QuickNormDrawer } from "./quick-norm-drawer";
 import {
@@ -76,6 +76,7 @@ export function ClientShell({
   const [readIds, setReadIds] = useState<string[]>([]);
   const [globalQuery, setGlobalQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
+  const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
   const [searching, setSearching] = useState(false);
   const [normLookupTick, setNormLookupTick] = useState(0);
   const [searchResults, setSearchResults] = useState<{
@@ -564,123 +565,154 @@ export function ClientShell({
       }}
       showDemoWatermark={false}
       onLogoutClick={async () => {
-        await signOut();
+        try {
+          await signOut();
+        } finally {
+          window.location.assign("/login");
+        }
       }}
       onProfileClick={() => {
         router.push("/configuracoes");
       }}
       topbarSearch={
         orgId ? (
-          <div className="relative hidden lg:block w-56">
-            <div className="relative">
-              <Search className="h-3.5 w-3.5 text-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <input
-                type="search"
-                value={globalQuery}
-                onFocus={() => {
-                  if (searchResults) setSearchOpen(true);
-                }}
-                onBlur={() => setTimeout(() => setSearchOpen(false), 180)}
-                onChange={(e) => setGlobalQuery(e.target.value)}
-                placeholder="Buscar demandas, cidadãos..."
-                aria-label="Busca global do gabinete"
-                className="h-8 w-full rounded-full border border-line bg-paper/70 pl-8 pr-3 text-xs text-ink placeholder:text-muted focus:border-green focus:outline-none"
-              />
-            </div>
-            {searchOpen && globalQuery.trim().length >= 2 && (
-              <div className="absolute right-0 mt-1.5 w-80 rounded-xl border border-line bg-card shadow-floating z-50 p-2 text-xs space-y-2 max-h-80 overflow-y-auto">
-                {searching ? (
-                  <div className="p-2 text-muted text-center">Buscando no gabinete...</div>
-                ) : searchResults ? (
-                  <>
-                    {searchResults.demands.length === 0 &&
-                    searchResults.citizens.length === 0 &&
-                    searchResults.legislative.length === 0 ? (
-                      <div className="p-2 text-muted text-center">
-                        Nenhum resultado para &ldquo;{globalQuery}&rdquo;.
-                      </div>
-                    ) : (
-                      <>
-                        {searchResults.demands.length > 0 && (
-                          <div>
-                            <div className="px-2 py-0.5 text-[10px] font-bold uppercase text-muted">
-                              Demandas
-                            </div>
-                            {searchResults.demands.map((d) => (
-                              <button
-                                key={d.id}
-                                type="button"
-                                onMouseDown={() => router.push("/demandas")}
-                                className="w-full text-left px-2 py-1.5 rounded hover:bg-mint/30 text-ink truncate block cursor-pointer"
-                              >
-                                <span className="font-mono text-[10px] text-green mr-1">{d.protocol}</span>
-                                {d.title}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        {searchResults.citizens.length > 0 && (
-                          <div>
-                            <div className="px-2 py-0.5 text-[10px] font-bold uppercase text-muted">
-                              Munícipes
-                            </div>
-                            {searchResults.citizens.map((c) => (
-                              <button
-                                key={c.id}
-                                type="button"
-                                onMouseDown={() => router.push("/cidadaos")}
-                                className="w-full text-left px-2 py-1.5 rounded hover:bg-mint/30 text-ink truncate block cursor-pointer"
-                              >
-                                {c.name} {c.neighborhood ? `· ${c.neighborhood}` : ""}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        {searchResults.legislative.length > 0 && (
-                          <div>
-                            <div className="px-2 py-0.5 text-[10px] font-bold uppercase text-muted">
-                              Legislativo
-                            </div>
-                            {searchResults.legislative.map((l) => (
-                              <button
-                                key={l.id}
-                                type="button"
-                                onMouseDown={() => router.push("/legislativo")}
-                                className="w-full text-left px-2 py-1.5 rounded hover:bg-mint/30 text-ink truncate block cursor-pointer"
-                              >
-                                <span className="font-mono text-[10px] text-blue mr-1">{l.number}</span>
-                                {l.title}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </>
-                    )}
-                  </>
-                ) : null}
+          <div className="flex items-center">
+            <button
+              type="button"
+              onClick={() => setMobileSearchOpen(true)}
+              className="lg:hidden inline-flex h-[44px] w-[44px] min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-full border border-line bg-card text-muted hover:text-ink hover:border-green/40 transition-colors"
+              aria-label="Abrir busca global"
+              title="Buscar no gabinete"
+            >
+              <Search className="h-4 w-4" />
+            </button>
+            <div className="relative hidden lg:block w-44 xl:w-56">
+              <div className="relative">
+                <Search className="h-3.5 w-3.5 text-muted absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={globalQuery}
+                  onFocus={() => {
+                    if (searchResults) setSearchOpen(true);
+                  }}
+                  onBlur={() => setTimeout(() => setSearchOpen(false), 180)}
+                  onChange={(e) => setGlobalQuery(e.target.value)}
+                  placeholder="Buscar demandas, cidadãos..."
+                  aria-label="Busca global do gabinete"
+                  className="h-8 w-full rounded-full border border-line bg-paper/70 pl-8 pr-3 text-xs text-ink placeholder:text-muted focus:border-green focus:outline-none"
+                />
               </div>
-            )}
+              {searchOpen && globalQuery.trim().length >= 2 && (
+                <div className="absolute right-0 mt-1.5 w-80 rounded-xl border border-line bg-card shadow-floating z-50 p-2 text-xs space-y-2 max-h-80 overflow-y-auto">
+                  {searching ? (
+                    <div className="p-2 text-muted text-center">Buscando no gabinete...</div>
+                  ) : searchResults ? (
+                    <>
+                      {searchResults.demands.length === 0 &&
+                      searchResults.citizens.length === 0 &&
+                      searchResults.legislative.length === 0 ? (
+                        <div className="p-2 text-muted text-center">
+                          Nenhum resultado para &ldquo;{globalQuery}&rdquo;.
+                        </div>
+                      ) : (
+                        <>
+                          {searchResults.demands.length > 0 && (
+                            <div>
+                              <div className="px-2 py-0.5 text-[10px] font-bold uppercase text-muted">
+                                Demandas
+                              </div>
+                              {searchResults.demands.map((d) => (
+                                <button
+                                  key={d.id}
+                                  type="button"
+                                  onMouseDown={() => router.push("/demandas")}
+                                  className="w-full text-left px-2 py-1.5 rounded hover:bg-mint/30 text-ink truncate block cursor-pointer"
+                                >
+                                  <span className="font-mono text-[10px] text-green mr-1">{d.protocol}</span>
+                                  {d.title}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          {searchResults.citizens.length > 0 && (
+                            <div>
+                              <div className="px-2 py-0.5 text-[10px] font-bold uppercase text-muted">
+                                Munícipes
+                              </div>
+                              {searchResults.citizens.map((c) => (
+                                <button
+                                  key={c.id}
+                                  type="button"
+                                  onMouseDown={() => router.push("/cidadaos")}
+                                  className="w-full text-left px-2 py-1.5 rounded hover:bg-mint/30 text-ink truncate block cursor-pointer"
+                                >
+                                  {c.name} {c.neighborhood ? `· ${c.neighborhood}` : ""}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                          {searchResults.legislative.length > 0 && (
+                            <div>
+                              <div className="px-2 py-0.5 text-[10px] font-bold uppercase text-muted">
+                                Legislativo
+                              </div>
+                              {searchResults.legislative.map((l) => (
+                                <button
+                                  key={l.id}
+                                  type="button"
+                                  onMouseDown={() => router.push("/legislativo")}
+                                  className="w-full text-left px-2 py-1.5 rounded hover:bg-mint/30 text-ink truncate block cursor-pointer"
+                                >
+                                  <span className="font-mono text-[10px] text-blue mr-1">{l.number}</span>
+                                  {l.title}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </>
+                  ) : null}
+                </div>
+              )}
+            </div>
           </div>
         ) : undefined
       }
       topbarActions={
-        <div className="flex items-center gap-2">
+        <div className="hidden sm:flex items-center gap-1.5 lg:gap-2 shrink-0">
           <button
             type="button"
             onClick={() => setNormLookupTick((t) => t + 1)}
-            className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full border border-green/30 bg-mint/30 hover:bg-mint/60 text-[11px] font-semibold text-tag-greenText cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 min-h-[44px] lg:min-h-0 lg:h-8 px-2.5 rounded-full border border-green/30 bg-mint/30 hover:bg-mint/60 text-[11px] font-semibold text-tag-greenText cursor-pointer whitespace-nowrap shrink-0"
             title="Abrir consulta rápida ao vivo da LOM e Regimento Interno (Ctrl+K)"
           >
             <BookOpen className="h-3.5 w-3.5 shrink-0" />
             <span>LOM / RI</span>
-            <kbd className="text-[10px] px-1 py-0.5 rounded bg-card border border-line text-muted font-mono">
+            <kbd className="hidden xl:inline text-[10px] px-1 py-0.5 rounded bg-card border border-line text-muted font-mono">
               Ctrl+K
             </kbd>
           </button>
           <OrganizationSwitcher />
-          {topbarActions}
         </div>
       }
+      mobileContextBar={
+        <div className="flex items-center justify-between gap-2 w-full min-w-0">
+          <div className="flex-1 min-w-0">
+            <OrganizationSwitcher fullWidth />
+          </div>
+          <button
+            type="button"
+            onClick={() => setNormLookupTick((t) => t + 1)}
+            className="inline-flex min-h-[44px] items-center gap-1.5 px-3 rounded-lg border border-green/30 bg-mint/30 hover:bg-mint/60 text-xs font-semibold text-tag-greenText cursor-pointer whitespace-nowrap shrink-0"
+            title="Abrir consulta rápida LOM e Regimento"
+          >
+            <BookOpen className="h-3.5 w-3.5 shrink-0" />
+            <span>LOM / RI</span>
+          </button>
+        </div>
+      }
+      pageActions={topbarActions}
       sidebarFooter={
         <div className="rounded-md bg-paper border border-line p-2 text-center text-[10px] text-muted">
           <span className="font-semibold text-tag-greenText">Gabinete 360°</span> v1.0 MVP
@@ -701,6 +733,89 @@ export function ClientShell({
         children
       )}
       <QuickNormDrawer externalOpenSignal={normLookupTick} />
+      <Modal
+        isOpen={mobileSearchOpen}
+        onClose={() => setMobileSearchOpen(false)}
+        title="Busca Rápida no Gabinete"
+        description="Pesquise demandas, munícipes e proposituras legislativas"
+        size="sm"
+      >
+        <div className="space-y-3">
+          <div className="relative">
+            <Search className="h-4 w-4 text-muted absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              autoFocus
+              value={globalQuery}
+              onChange={(e) => setGlobalQuery(e.target.value)}
+              placeholder="Digite pelo menos 2 caracteres..."
+              className="min-h-[44px] w-full rounded-lg border border-line bg-paper pl-9 pr-3 text-sm text-ink placeholder:text-muted focus:border-green focus:outline-none"
+            />
+          </div>
+          {searching ? (
+            <div className="py-4 text-center text-xs text-muted">Buscando no gabinete...</div>
+          ) : globalQuery.trim().length < 2 ? (
+            <div className="py-4 text-center text-xs text-muted">
+              Informe protocolo, nome do cidadão ou número de propositura.
+            </div>
+          ) : searchResults ? (
+            <div className="space-y-3 max-h-72 overflow-y-auto text-xs">
+              {searchResults.demands.length === 0 &&
+              searchResults.citizens.length === 0 &&
+              searchResults.legislative.length === 0 ? (
+                <div className="py-4 text-center text-muted">
+                  Nenhum resultado para &ldquo;{globalQuery}&rdquo;.
+                </div>
+              ) : (
+                <>
+                  {searchResults.demands.map((d) => (
+                    <button
+                      key={d.id}
+                      type="button"
+                      onClick={() => {
+                        setMobileSearchOpen(false);
+                        router.push("/demandas");
+                      }}
+                      className="flex w-full min-h-[44px] items-center justify-between gap-2 rounded-lg border border-line px-3 py-2 text-left hover:bg-mint/30"
+                    >
+                      <span className="truncate font-medium text-ink">{d.title}</span>
+                      <span className="font-mono text-[10px] text-green shrink-0">{d.protocol}</span>
+                    </button>
+                  ))}
+                  {searchResults.citizens.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => {
+                        setMobileSearchOpen(false);
+                        router.push("/cidadaos");
+                      }}
+                      className="flex w-full min-h-[44px] items-center justify-between gap-2 rounded-lg border border-line px-3 py-2 text-left hover:bg-mint/30"
+                    >
+                      <span className="truncate font-medium text-ink">{c.name}</span>
+                      {c.neighborhood && <span className="text-[10px] text-muted shrink-0">{c.neighborhood}</span>}
+                    </button>
+                  ))}
+                  {searchResults.legislative.map((l) => (
+                    <button
+                      key={l.id}
+                      type="button"
+                      onClick={() => {
+                        setMobileSearchOpen(false);
+                        router.push("/legislativo");
+                      }}
+                      className="flex w-full min-h-[44px] items-center justify-between gap-2 rounded-lg border border-line px-3 py-2 text-left hover:bg-mint/30"
+                    >
+                      <span className="truncate font-medium text-ink">{l.title}</span>
+                      <span className="font-mono text-[10px] text-blue shrink-0">{l.number}</span>
+                    </button>
+                  ))}
+                </>
+              )}
+            </div>
+          ) : null}
+        </div>
+      </Modal>
     </AppShell>
   );
 }

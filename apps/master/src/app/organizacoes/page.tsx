@@ -169,10 +169,13 @@ export default function OrganizationsManagementPage() {
   const [newMember, setNewMember] = useState({
     displayName: "",
     email: "",
-    role: "parliamentarian",
-    roleTitle: "Vereador / Titular",
+    role: "councilor",
+    roleTitle: "Vereador / Parlamentar",
     phone: "",
     password: "",
+    seatNumber: "",
+    party: "",
+    registrationNumber: "",
   });
   const [editingMember, setEditingMember] = useState<OrgMemberRow | null>(null);
   const [memberEditForm, setMemberEditForm] = useState({
@@ -418,7 +421,15 @@ export default function OrganizationsManagementPage() {
     try {
       const res = await addOrInviteClientMemberAction({
         organizationId: membersOrg.id,
-        ...newMember,
+        displayName: newMember.displayName,
+        email: newMember.email,
+        role: newMember.role,
+        roleTitle: newMember.roleTitle,
+        phone: newMember.phone,
+        password: newMember.password,
+        seatNumber: newMember.seatNumber.trim() ? Number(newMember.seatNumber.trim()) : null,
+        party: newMember.party,
+        registrationNumber: newMember.registrationNumber,
       });
       if (!res.success) {
         setModalError(res.error);
@@ -431,6 +442,9 @@ export default function OrganizationsManagementPage() {
         roleTitle: "Assessor Parlamentar",
         phone: "",
         password: "",
+        seatNumber: "",
+        party: "",
+        registrationNumber: "",
       });
       setActionSuccess("Integrante adicionado/atualizado no gabinete.");
       await openMembersManager(membersOrg);
@@ -584,7 +598,7 @@ export default function OrganizationsManagementPage() {
                 aria-label="Filtrar por topologia"
                 value={kindFilter}
                 onChange={(e) => setKindFilter(e.target.value as "all" | "chamber" | "individual")}
-                className="min-w-[230px]"
+                className="w-full sm:w-auto sm:min-w-[230px]"
                 options={[
                   { value: "all", label: "Todas as Topologias" },
                   { value: "chamber", label: "Câmaras Municipais (Multi-Gabinetes)" },
@@ -1195,7 +1209,8 @@ export default function OrganizationsManagementPage() {
                   value={memberEditForm.role}
                   onChange={(e) => setMemberEditForm({ ...memberEditForm, role: e.target.value })}
                   options={[
-                    { value: "parliamentarian", label: "Parlamentar / Vereador" },
+                    { value: "councilor", label: "Vereador (Câmara Municipal)" },
+                    { value: "parliamentarian", label: "Parlamentar / Titular" },
                     { value: "president", label: "Presidente da Câmara" },
                     { value: "mesa_secretary", label: "Secretário da Mesa" },
                     { value: "session_operator", label: "Operador de Plenário" },
@@ -1259,12 +1274,14 @@ export default function OrganizationsManagementPage() {
                   value={newMember.role}
                   onChange={(e) => setNewMember({ ...newMember, role: e.target.value })}
                   options={[
-                    { value: "parliamentarian", label: "Parlamentar / Vereador" },
+                    { value: "councilor", label: "Vereador (Câmara Municipal)" },
+                    { value: "parliamentarian", label: "Parlamentar / Titular" },
                     { value: "president", label: "Presidente da Câmara" },
                     { value: "mesa_secretary", label: "Secretário da Mesa" },
                     { value: "session_operator", label: "Operador de Plenário" },
                     { value: "legislative_clerk", label: "Secretário Legislativo" },
                     { value: "legal_counsel", label: "Procurador Jurídico" },
+                    { value: "councilor_advisor", label: "Assessor de Bancada" },
                     { value: "chief_of_staff", label: "Chefe de Gabinete" },
                     { value: "advisor", label: "Assessor" },
                     { value: "staff", label: "Equipe" },
@@ -1272,6 +1289,31 @@ export default function OrganizationsManagementPage() {
                   ]}
                 />
               </div>
+              {(newMember.role === "councilor" || newMember.role === "parliamentarian") && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-mint/20 p-2.5 rounded-lg border border-green/20">
+                  <Input
+                    label="Nº da Cadeira na Câmara"
+                    type="number"
+                    min={1}
+                    max={50}
+                    placeholder="Ex.: 3"
+                    value={newMember.seatNumber}
+                    onChange={(e) => setNewMember({ ...newMember, seatNumber: e.target.value })}
+                  />
+                  <Input
+                    label="Partido"
+                    placeholder="Ex.: PSD"
+                    value={newMember.party}
+                    onChange={(e) => setNewMember({ ...newMember, party: e.target.value })}
+                  />
+                  <Input
+                    label="Matrícula"
+                    placeholder="Ex.: VER-2025-003"
+                    value={newMember.registrationNumber}
+                    onChange={(e) => setNewMember({ ...newMember, registrationNumber: e.target.value })}
+                  />
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <Input
                   label="Cargo / Função"

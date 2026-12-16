@@ -16,6 +16,7 @@ export * from "./components/input";
 export * from "./components/textarea";
 export * from "./components/select";
 export * from "./components/table";
+export * from "./components/responsive-table";
 export * from "./components/modal";
 export * from "./components/avatar";
 export * from "./components/tooltip";

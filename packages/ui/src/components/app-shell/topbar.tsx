@@ -139,18 +139,18 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
       <header
         ref={ref}
         className={cn(
-          "sticky top-0 z-30 flex h-14 md:h-16 w-full shrink-0 items-center justify-between border-b border-line bg-card/95 px-3 md:px-6 backdrop-blur-xs select-none transition-all",
+          "sticky top-0 z-30 flex min-h-[3.5rem] md:min-h-[4rem] w-full max-w-full shrink-0 items-center justify-between gap-2 border-b border-line bg-card/95 px-2.5 sm:px-4 md:px-6 py-1 backdrop-blur-xs select-none transition-all",
           className
         )}
         {...props}
       >
-        {/* Left: Mobile hamburger + Breadcrumbs */}
-        <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 mr-2">
+        {/* Left: Mobile/Tablet hamburger + Breadcrumbs */}
+        <div className="flex items-center gap-1.5 sm:gap-3 min-w-0 flex-1">
           {onMobileMenuClick && (
             <button
               type="button"
               onClick={onMobileMenuClick}
-              className="md:hidden flex h-10 w-10 items-center justify-center rounded-md p-2 text-muted hover:text-ink hover:bg-muted-bg transition-colors"
+              className="lg:hidden inline-flex h-[44px] w-[44px] min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg text-muted hover:text-ink hover:bg-muted-bg transition-colors"
               aria-label="Abrir menu lateral"
             >
               <Menu className="h-5 w-5" />
@@ -158,56 +158,63 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
           )}
 
           {breadcrumbs.length > 0 && (
-            <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 sm:gap-2 text-xs truncate">
-              {breadcrumbs.map((crumb, idx) => (
-                <React.Fragment key={idx}>
-                  {idx > 0 && <span className="text-muted/60">/</span>}
-                  {crumb.href && !crumb.current ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (onBreadcrumbClick) {
-                          onBreadcrumbClick(crumb);
-                        } else if (crumb.href) {
-                          window.location.assign(crumb.href);
-                        }
-                      }}
-                      className="truncate font-medium text-[11px] sm:text-xs text-muted hover:text-foreground transition-colors cursor-pointer"
-                    >
-                      {crumb.label}
-                    </button>
-                  ) : (
-                    <span
-                      className={cn(
-                        "truncate font-medium text-[11px] sm:text-xs",
-                        crumb.current ? "font-bold text-foreground" : "text-muted"
-                      )}
-                    >
-                      {crumb.label}
-                    </span>
-                  )}
-                </React.Fragment>
-              ))}
+            <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 sm:gap-2 text-xs min-w-0 flex-1 overflow-hidden">
+              {breadcrumbs.map((crumb, idx) => {
+                const isLast = idx === breadcrumbs.length - 1;
+                return (
+                  <React.Fragment key={idx}>
+                    {idx > 0 && <span className="hidden sm:inline text-muted/60 shrink-0">/</span>}
+                    {crumb.href && !crumb.current ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (onBreadcrumbClick) {
+                            onBreadcrumbClick(crumb);
+                          } else if (crumb.href) {
+                            window.location.assign(crumb.href);
+                          }
+                        }}
+                        className={cn(
+                          "truncate font-medium text-xs text-muted hover:text-foreground transition-colors cursor-pointer",
+                          isLast ? "inline min-w-0" : "hidden sm:inline min-w-0"
+                        )}
+                      >
+                        {crumb.label}
+                      </button>
+                    ) : (
+                      <span
+                        className={cn(
+                          "truncate font-medium text-xs min-w-0",
+                          crumb.current ? "font-bold text-foreground" : "text-muted",
+                          isLast ? "inline" : "hidden sm:inline"
+                        )}
+                      >
+                        {crumb.label}
+                      </span>
+                    )}
+                  </React.Fragment>
+                );
+              })}
             </nav>
           )}
         </div>
 
         {/* Right: Global Search, Actions, Demo Watermark, Theme Toggle, Notifications, Profile */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-2 min-w-0 shrink-0">
           {searchSlot}
           {showDemoWatermark && (
-            <div className="hidden sm:block">
+            <div className="hidden md:block">
               <DemoWatermark size="sm" />
             </div>
           )}
 
           {actions}
 
-          {/* Theme Toggle Button (Modo Escuro / Noturno) */}
+          {/* Theme Toggle Button (Modo Escuro / Noturno — no < sm fica também no drawer móvel) */}
           <button
             type="button"
             onClick={toggleTheme}
-            className="flex h-9 w-9 items-center justify-center rounded-full border border-line bg-card text-muted hover:border-primary hover:text-foreground transition-colors shadow-2xs"
+            className="hidden sm:flex h-[44px] w-[44px] min-h-[44px] min-w-[44px] lg:h-9 lg:w-9 lg:min-h-[36px] lg:min-w-[36px] shrink-0 items-center justify-center rounded-full border border-line bg-card text-muted hover:border-primary hover:text-foreground transition-colors shadow-2xs"
             aria-label={isDark ? "Mudar para modo claro" : "Mudar para modo escuro"}
             title={isDark ? "Modo Claro" : "Modo Noturno"}
           >
@@ -215,7 +222,7 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
           </button>
 
           {/* Notifications Button + Popover */}
-          <div className="relative" ref={notifRef}>
+          <div className="relative shrink-0" ref={notifRef}>
             <button
               type="button"
               onClick={() => {
@@ -223,7 +230,7 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
                 onNotificationClick?.();
               }}
               className={cn(
-                "relative flex h-9 w-9 items-center justify-center rounded-full border border-line bg-card text-muted hover:border-muted hover:text-foreground transition-colors shadow-2xs",
+                "relative flex h-[44px] w-[44px] min-h-[44px] min-w-[44px] lg:h-9 lg:w-9 lg:min-h-[36px] lg:min-w-[36px] items-center justify-center rounded-full border border-line bg-card text-muted hover:border-muted hover:text-foreground transition-colors shadow-2xs",
                 notifOpen && "border-primary text-foreground"
               )}
               aria-label="Notificações"
@@ -232,7 +239,7 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
             >
               <Bell className="h-4 w-4" />
               {effectiveCount > 0 && (
-                <span className="absolute -top-0.5 -right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red px-1 text-[9px] font-extrabold text-white">
+                <span className="absolute top-0.5 right-0.5 lg:-top-0.5 lg:-right-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red px-1 text-[9px] font-extrabold text-white">
                   {effectiveCount > 99 ? "99+" : effectiveCount}
                 </span>
               )}
@@ -242,7 +249,7 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
               <div
                 role="region"
                 aria-label="Central de Notificações"
-                className="absolute right-0 mt-2 w-80 sm:w-96 rounded-xl border border-line bg-popover text-popover-foreground shadow-floating z-50 overflow-hidden"
+                className="absolute right-0 mt-2 w-[min(22rem,calc(100vw-1rem))] sm:w-96 rounded-xl border border-line bg-popover text-popover-foreground shadow-floating z-50 overflow-hidden"
               >
                 <div className="flex items-center justify-between border-b border-line px-4 py-3 bg-muted-bg/60">
                   <div>
@@ -318,11 +325,11 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
           </div>
 
           {/* User Profile Pill */}
-          <div className="flex items-center gap-1.5 sm:gap-2 pl-1 border-l border-line ml-0.5 sm:ml-1">
+          <div className="flex items-center gap-1 sm:gap-1.5 pl-1 border-l border-line ml-0.5 shrink-0">
             <button
               type="button"
               onClick={onProfileClick}
-              className="flex min-h-[38px] items-center gap-1.5 sm:gap-2 text-left p-1 rounded-md hover:bg-muted-bg transition-colors"
+              className="flex min-h-[44px] min-w-[44px] lg:min-h-[38px] lg:min-w-0 items-center justify-center lg:justify-start gap-1.5 sm:gap-2 text-left p-1 rounded-md hover:bg-muted-bg transition-colors"
               title="Meu Perfil e Acessos"
             >
               <Avatar
@@ -332,7 +339,7 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
                 size="md"
                 paletteIndex={0}
               />
-              <div className="hidden lg:flex flex-col text-left min-w-0 max-w-[155px]">
+              <div className="hidden xl:flex flex-col text-left min-w-0 max-w-[155px]">
                 <span className="text-xs font-bold text-foreground leading-tight hover:underline truncate">
                   {userName}
                 </span>
@@ -349,7 +356,7 @@ export const Topbar = React.forwardRef<HTMLElement, TopbarProps>(
               <button
                 type="button"
                 onClick={onLogoutClick}
-                className="flex h-9 w-9 items-center justify-center rounded-full border border-line bg-card text-muted hover:border-red hover:text-red hover:bg-red/5 transition-colors shadow-2xs ml-0.5"
+                className="flex h-[44px] w-[44px] min-h-[44px] min-w-[44px] lg:h-9 lg:w-9 lg:min-h-[36px] lg:min-w-[36px] shrink-0 items-center justify-center rounded-full border border-line bg-card text-muted hover:border-red hover:text-red hover:bg-red/5 transition-colors shadow-2xs"
                 title="Sair do Sistema (Logout)"
                 aria-label="Sair do Sistema"
               >

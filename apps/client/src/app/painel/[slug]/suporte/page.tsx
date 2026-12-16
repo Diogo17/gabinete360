@@ -9,7 +9,7 @@ import { PlenaryCountdown } from "@/components/plenary/plenary-countdown";
 import { PLENARY_AGENDA_KIND_LABELS } from "@/lib/legislative/plenary-rules";
 import { QUORUM_LABELS } from "@/lib/legislative/document-matrix";
 import { computeWordDiffTokens } from "@/lib/legislative/version-compare";
-import { BookOpen, Clock, FileDiff, FileText, GitMerge, ListChecks } from "lucide-react";
+import { BookOpen, Clock, FileDiff, FileText, GitMerge, KeyRound, ListChecks } from "lucide-react";
 
 function TelaoSuporteContent() {
   const params = useParams<{ slug: string }>();
@@ -171,8 +171,27 @@ function TelaoSuporteContent() {
             )}
           </div>
 
-          {/* Coluna Lateral Técnica: Cronômetro, Emendas Vinculadas, Incidentais e LOM/RI Ao Vivo */}
-          <div className="xl:col-span-4 space-y-5">
+          {/* Coluna Lateral Técnica: PIN Presencial, Cronômetro, Emendas, Incidentais e LOM/RI Ao Vivo */}
+          <div className="xl:col-span-4 space-y-5 min-w-0">
+            {data.livePresencePin && (
+              <div className="rounded-2xl border-2 border-[#C6A23D]/70 bg-gradient-to-br from-[#0D1628] to-[#1A2438] p-4 space-y-2">
+                <div className="text-[11px] font-bold uppercase tracking-wider text-[#FBBF24] flex items-center gap-1.5">
+                  <KeyRound className="h-4 w-4" /> Autenticação Presencial · Celular / Tablet
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs text-slate-300">Código ao vivo em Plenário:</div>
+                    <div className="text-[11px] text-slate-400">
+                      Acesse <strong>/plenario/votar</strong> para validar presença e voto.
+                    </div>
+                  </div>
+                  <div className="font-mono text-2xl sm:text-3xl font-extrabold tracking-[0.2em] text-white bg-[#060B16] border border-[#C6A23D]/50 rounded-xl px-4 py-2 shrink-0">
+                    {data.livePresencePin}
+                  </div>
+                </div>
+              </div>
+            )}
+
             {/* Mini Cronômetro Sincronizado */}
             <div className="rounded-2xl border border-slate-700/80 bg-[#0D1628] p-4 flex items-center justify-between">
               <div>

@@ -379,43 +379,43 @@ function NormasVivasContent() {
               )}
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 pt-2 border-t border-line items-center">
-              <div className="md:col-span-5 relative">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 pt-2 border-t border-line items-center min-w-0">
+              <div className="lg:col-span-5 relative min-w-0">
                 <Search className="h-4 w-4 text-muted absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Filtrar artigo (Art. 52, 125-A), capítulo ou palavra..."
-                  className="h-9 w-full rounded-lg border border-line bg-surface pl-9 pr-3 text-xs text-ink focus:border-green focus:outline-none"
+                  className="min-h-[44px] lg:min-h-0 lg:h-9 w-full rounded-lg border border-line bg-surface pl-9 pr-3 text-xs text-ink focus:border-green focus:outline-none"
                 />
               </div>
 
-              <div className="md:col-span-3 flex items-center gap-1.5 text-xs">
+              <div className="lg:col-span-3 flex items-center gap-1.5 text-xs min-w-0">
                 <CalendarClock className="h-3.5 w-3.5 text-muted shrink-0" />
                 <input
                   type="date"
                   value={asOfDate}
                   onChange={(e) => setAsOfDate(e.target.value)}
                   title="Viajar no tempo: ver texto como estava até esta data"
-                  className="h-9 flex-1 rounded-lg border border-line bg-surface px-2.5 text-xs text-ink"
+                  className="min-h-[44px] lg:min-h-0 lg:h-9 w-full min-w-0 flex-1 rounded-lg border border-line bg-surface px-2.5 text-xs text-ink"
                 />
                 {asOfDate && (
                   <button
                     type="button"
                     onClick={() => setAsOfDate("")}
-                    className="text-[11px] text-green underline cursor-pointer"
+                    className="text-[11px] text-green underline cursor-pointer shrink-0"
                   >
                     Hoje
                   </button>
                 )}
               </div>
 
-              <div className="md:col-span-4 flex flex-wrap items-center justify-end gap-1.5 text-xs">
+              <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center justify-start lg:justify-end gap-1.5 text-xs min-w-0">
                 <button
                   type="button"
                   onClick={() => setOnlyChanged((p) => !p)}
-                  className={`px-2.5 py-1.5 rounded-md border font-semibold cursor-pointer ${
+                  className={`min-h-[40px] lg:min-h-0 px-2.5 py-1.5 rounded-md border font-semibold cursor-pointer ${
                     onlyChanged
                       ? "bg-tag-amberBg border-gold/40 text-tag-amberText"
                       : "bg-paper border-line text-ink hover:bg-card"
@@ -426,7 +426,7 @@ function NormasVivasContent() {
                 <button
                   type="button"
                   onClick={() => setViewMode("consolidated")}
-                  className={`px-2.5 py-1.5 rounded-md border font-semibold cursor-pointer ${
+                  className={`min-h-[40px] lg:min-h-0 px-2.5 py-1.5 rounded-md border font-semibold cursor-pointer ${
                     viewMode === "consolidated"
                       ? "bg-mint/50 border-green text-tag-greenText"
                       : "bg-paper border-line text-muted"
@@ -437,7 +437,7 @@ function NormasVivasContent() {
                 <button
                   type="button"
                   onClick={() => setViewMode("clean")}
-                  className={`px-2.5 py-1.5 rounded-md border font-semibold cursor-pointer ${
+                  className={`min-h-[40px] lg:min-h-0 px-2.5 py-1.5 rounded-md border font-semibold cursor-pointer ${
                     viewMode === "clean"
                       ? "bg-mint/50 border-green text-tag-greenText"
                       : "bg-paper border-line text-muted"
@@ -453,9 +453,9 @@ function NormasVivasContent() {
         {loading ? (
           <SkeletonLoader variant="card" count={4} />
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start min-w-0">
             {/* Esquerda: Índice Estrutural */}
-            <Card className="lg:col-span-3 lg:sticky lg:top-20 max-h-[75vh] flex flex-col">
+            <Card className="lg:col-span-3 lg:sticky lg:top-20 max-h-[50vh] lg:max-h-[75vh] flex flex-col min-w-0">
               <CardHeader className="py-3 border-b border-line">
                 <CardTitle className="text-xs flex items-center gap-1.5">
                   <ListTree className="h-3.5 w-3.5 text-green" /> Estrutura da Norma ({structuralNodes.length})

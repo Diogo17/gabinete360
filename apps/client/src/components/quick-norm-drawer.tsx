@@ -177,7 +177,7 @@ export function QuickNormDrawer({
           ))}
         </div>
 
-        <div className="flex items-center justify-between gap-2 pt-1 border-t border-line">
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-line">
           <label className="flex items-center gap-1.5 text-[11px] font-semibold text-ink cursor-pointer">
             <input
               type="checkbox"
@@ -214,8 +214,8 @@ export function QuickNormDrawer({
         </div>
 
         {/* Lista + Detalhe lado a lado */}
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 max-h-[430px]">
-          <div className="md:col-span-5 border border-line rounded-lg overflow-y-auto max-h-[420px] divide-y divide-line bg-paper/30">
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 md:max-h-[430px] min-w-0">
+          <div className="md:col-span-5 min-w-0 border border-line rounded-lg overflow-y-auto max-h-[220px] md:max-h-[420px] divide-y divide-line bg-paper/30">
             {loading ? (
               <div className="p-4 text-center text-muted">Consultando LOM & RI...</div>
             ) : items.length === 0 ? (
@@ -247,7 +247,7 @@ export function QuickNormDrawer({
             )}
           </div>
 
-          <div className="md:col-span-7 border border-line rounded-lg p-3 overflow-y-auto max-h-[420px] bg-card space-y-3">
+          <div className="md:col-span-7 min-w-0 border border-line rounded-lg p-3 overflow-y-auto max-h-[260px] md:max-h-[420px] bg-card space-y-3">
             {selected ? (
               <>
                 <div className="flex flex-wrap items-start justify-between gap-2 pb-2 border-b border-line">

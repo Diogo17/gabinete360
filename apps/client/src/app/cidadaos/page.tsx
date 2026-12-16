@@ -12,12 +12,7 @@ import {
   Badge,
   FilterChip,
   Button,
-  Table,
-  Thead,
-  Tbody,
-  Tr,
-  Th,
-  Td,
+  ResponsiveTable,
   Avatar,
   Modal,
   Input,
@@ -554,102 +549,123 @@ export default function CidadaosPage() {
 
         {/* Tabela Principal de Munícipes */}
         {uiState === "normal" && (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div className={selectedCitizen ? "lg:col-span-2" : "lg:col-span-3"}>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 min-w-0">
+            <div className={selectedCitizen ? "lg:col-span-2 min-w-0" : "lg:col-span-3 min-w-0"}>
               <Card>
                 <CardHeader className="py-3 px-4 border-b border-line flex flex-row items-center justify-between">
                   <CardTitle className="text-sm font-semibold">
                     Cidadãos Cadastrados ({filteredCitizens.length})
                   </CardTitle>
                 </CardHeader>
-                <div className="overflow-x-auto">
-                  <Table>
-                    <Thead>
-                      <Tr>
-                        <Th>Munícipe</Th>
-                        <Th>Contato</Th>
-                        <Th>Localidade</Th>
-                        <Th>Tags / Perfil</Th>
-                        <Th>Demandas</Th>
-                        <Th className="text-right">Ação</Th>
-                      </Tr>
-                    </Thead>
-                    <Tbody>
-                      {filteredCitizens.length === 0 ? (
-                        <Tr>
-                          <Td colSpan={6} className="text-center py-8 text-xs text-muted">
-                            Nenhum munícipe encontrado para os filtros aplicados.
-                          </Td>
-                        </Tr>
-                      ) : (
-                        filteredCitizens.map((citizen) => (
-                        <Tr
-                          key={citizen.id}
-                          className={`cursor-pointer hover:bg-paper/50 ${
-                            selectedCitizen?.id === citizen.id ? "bg-mint/30 font-medium" : ""
-                          }`}
-                          onClick={() => setSelectedCitizen(citizen)}
-                        >
-                          <Td>
-                            <div className="flex items-center gap-2">
-                              <Avatar name={citizen.name} size="sm" />
-                              <div>
-                                <div className="font-semibold text-ink text-sm">{citizen.name}</div>
-                                <div className="text-[11px] text-muted">Cadastrado no mandato</div>
-                              </div>
+                <div className="p-3 md:p-0">
+                  <ResponsiveTable
+                    data={filteredCitizens}
+                    keyExtractor={(c) => c.id}
+                    emptyMessage="Nenhum munícipe encontrado para os filtros aplicados."
+                    onRowClick={(c) => setSelectedCitizen(c)}
+                    rowClassName={(c) =>
+                      selectedCitizen?.id === c.id ? "bg-mint/30 font-medium" : ""
+                    }
+                    cardClassName={(c) =>
+                      selectedCitizen?.id === c.id ? "border-green bg-mint/20" : ""
+                    }
+                    columns={[
+                      {
+                        key: "name",
+                        header: "Munícipe",
+                        mobileRole: "title",
+                        cell: (citizen) => (
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Avatar name={citizen.name} size="sm" />
+                            <div className="min-w-0">
+                              <div className="font-semibold text-ink text-sm truncate">{citizen.name}</div>
+                              <div className="text-[11px] text-muted">Cadastrado no mandato</div>
                             </div>
-                          </Td>
-                          <Td>
-                            <div className="text-xs text-ink font-mono flex items-center gap-1">
-                              <Phone className="h-3 w-3 text-muted" /> {citizen.phone || "Não informado"}
+                          </div>
+                        ),
+                      },
+                      {
+                        key: "contact",
+                        header: "Contato",
+                        mobileLabel: "Contato",
+                        cell: (citizen) => (
+                          <div className="space-y-0.5">
+                            <div className="text-xs text-ink font-mono flex items-center justify-end md:justify-start gap-1">
+                              <Phone className="h-3 w-3 text-muted shrink-0" />{" "}
+                              <span>{citizen.phone || "Não informado"}</span>
                             </div>
                             {citizen.email && (
-                              <div className="text-[11px] text-muted flex items-center gap-1">
-                                <Mail className="h-3 w-3 text-muted" /> {citizen.email}
+                              <div className="text-[11px] text-muted flex items-center justify-end md:justify-start gap-1 truncate">
+                                <Mail className="h-3 w-3 text-muted shrink-0" />{" "}
+                                <span className="truncate">{citizen.email}</span>
                               </div>
                             )}
-                          </Td>
-                          <Td>
-                            <div className="text-xs text-ink flex items-center gap-1">
-                              <MapPin className="h-3 w-3 text-muted" /> {citizen.neighborhood || "Não informado"}
+                          </div>
+                        ),
+                      },
+                      {
+                        key: "neighborhood",
+                        header: "Localidade",
+                        mobileLabel: "Localidade",
+                        cell: (citizen) => (
+                          <div>
+                            <div className="text-xs text-ink flex items-center justify-end md:justify-start gap-1">
+                              <MapPin className="h-3 w-3 text-muted shrink-0" />{" "}
+                              <span>{citizen.neighborhood || "Não informado"}</span>
                             </div>
                             {(citizen.city || citizen.state) && (
                               <div className="text-[10px] text-muted">
                                 {[citizen.city, citizen.state].filter(Boolean).join(" / ")}
                               </div>
                             )}
-                          </Td>
-                          <Td>
-                            <div className="flex flex-wrap gap-1">
-                              {(citizen.tags ?? []).map((t) => (
-                                <Badge key={t} variant={String(t).includes("Liderança") ? "amber" : "neutral"}>
-                                  {t}
-                                </Badge>
-                              ))}
-                            </div>
-                          </Td>
-                          <Td>
-                            <span className="font-semibold text-green text-xs">
-                              {citizen.demands_count} registradas
-                            </span>
-                          </Td>
-                          <Td className="text-right">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setSelectedCitizen(citizen);
-                              }}
-                            >
-                              Ver Perfil
-                            </Button>
-                          </Td>
-                        </Tr>
-                      ))
-                      )}
-                    </Tbody>
-                  </Table>
+                          </div>
+                        ),
+                      },
+                      {
+                        key: "tags",
+                        header: "Tags / Perfil",
+                        mobileRole: "badge",
+                        cell: (citizen) => (
+                          <div className="flex flex-wrap gap-1 justify-end md:justify-start">
+                            {(citizen.tags ?? []).map((t) => (
+                              <Badge key={t} variant={String(t).includes("Liderança") ? "amber" : "neutral"}>
+                                {t}
+                              </Badge>
+                            ))}
+                          </div>
+                        ),
+                      },
+                      {
+                        key: "demands",
+                        header: "Demandas",
+                        mobileLabel: "Demandas",
+                        cell: (citizen) => (
+                          <span className="font-semibold text-green text-xs">
+                            {citizen.demands_count} registradas
+                          </span>
+                        ),
+                      },
+                      {
+                        key: "actions",
+                        header: "Ação",
+                        headerClassName: "text-right",
+                        className: "text-right",
+                        mobileRole: "actions",
+                        cell: (citizen) => (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSelectedCitizen(citizen);
+                            }}
+                          >
+                            Ver Perfil
+                          </Button>
+                        ),
+                      },
+                    ]}
+                  />
                 </div>
               </Card>
             </div>

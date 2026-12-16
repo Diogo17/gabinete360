@@ -8,6 +8,7 @@ import { buildOfficialPdfBuffer } from "../signature/pdf-artifact";
 import { PLENARY_SESSION_TYPE_LABELS } from "../legislative/plenary-rules";
 import { registerNormNodeAmendmentAction } from "./living-norms";
 import { OFFICIAL_BOOK_CATALOG } from "../legislative/official-books-catalog";
+import { normConsolidationSchema, officialBookEntrySchema } from "../validation/schemas";
 import type {
   ChamberBookCode,
   ChamberBookEntry,
@@ -146,48 +147,57 @@ async function archivePdfToDossiers(params: {
   return { bucket: "plenary-dossiers", path: storagePath, sha256 };
 }
 
-export async function getOfficialBooksOverviewAction(organizationId: string): Promise<{
+export async function getOfficialBooksOverviewAction(
+  organizationId: string,
+  options?: { page?: number; pageSize?: number }
+): Promise<{
   success: boolean;
   error?: string;
   chamberName?: string;
   books?: ChamberOfficialBook[];
   entries?: ChamberBookEntry[];
+  entriesTotal?: number;
   sessions?: PlenarySession[];
   approvedAgendaItems?: Array<PlenaryAgendaItem & { session_title?: string }>;
   proposals?: NormConsolidationProposal[];
   normDocuments?: Array<{ id: string; norm_code: string; title: string }>;
 }> {
   try {
+    const page = Math.max(1, options?.page ?? 1);
+    const pageSize = Math.min(Math.max(1, options?.pageSize ?? 120), 200);
+    const from = (page - 1) * pageSize;
+    const to = from + pageSize - 1;
+
     const { chamberId, chamberName, admin } = await requireChamberForBooks(organizationId, false);
     const books = await ensureNineBooksSeeded(admin, chamberId);
 
     const [entriesRes, sessionsRes, approvedItemsRes, proposalsRes, normDocsRes] = await Promise.all([
       admin
         .from("chamber_book_entries")
-        .select("*")
+        .select("*", { count: "exact" })
         .eq("chamber_organization_id", chamberId)
         .order("entry_year", { ascending: false })
         .order("entry_number", { ascending: false })
-        .limit(120),
+        .range(from, to),
       admin
         .from("plenary_sessions")
         .select("*")
         .eq("chamber_organization_id", chamberId)
         .order("scheduled_for", { ascending: false })
-        .limit(30),
+        .range(0, 29),
       admin
         .from("plenary_agenda_items")
         .select("*")
         .eq("chamber_organization_id", chamberId)
         .eq("voting_status", "approved")
         .order("closed_at", { ascending: false, nullsFirst: false })
-        .limit(40),
+        .range(0, 39),
       admin
         .from("norm_consolidation_proposals")
         .select("*")
         .eq("chamber_organization_id", chamberId)
         .order("created_at", { ascending: false })
-        .limit(40),
+        .range(0, 39),
       admin
         .from("norm_documents")
         .select("id, norm_code, title")
@@ -204,6 +214,7 @@ export async function getOfficialBooksOverviewAction(organizationId: string): Pr
       chamberName,
       books,
       entries: (entriesRes.data ?? []) as ChamberBookEntry[],
+      entriesTotal: entriesRes.count ?? (entriesRes.data?.length ?? 0),
       sessions: sessionsList,
       approvedAgendaItems: ((approvedItemsRes.data ?? []) as PlenaryAgendaItem[]).map((it) => ({
         ...it,
@@ -483,16 +494,19 @@ export async function createManualBookEntryAction(
   }
 ) {
   try {
+    const parsedEntry = officialBookEntrySchema.safeParse(input);
+    if (!parsedEntry.success) {
+      return { success: false, error: parsedEntry.error.issues[0]?.message || "Dados do registro inválidos." };
+    }
+    const clean = parsedEntry.data;
+
     const { user, chamberId, chamberName, admin } = await requireChamberForBooks(organizationId, true);
     const books = await ensureNineBooksSeeded(admin, chamberId);
-    const book = books.find((b) => b.book_code === input.bookCode);
+    const book = books.find((b) => b.book_code === clean.bookCode);
     if (!book) return { success: false, error: "Livro oficial não encontrado." };
 
-    const title = input.title.trim();
-    const fullContent = input.fullContent.trim();
-    if (title.length < 3 || fullContent.length < 5) {
-      return { success: false, error: "Preencha o título e o teor integral do registro oficial." };
-    }
+    const title = clean.title;
+    const fullContent = clean.fullContent;
 
     const recDate = input.recordedOn || new Date().toISOString().slice(0, 10);
     const entryYear = Number(recDate.slice(0, 4)) || new Date().getFullYear();
@@ -585,16 +599,22 @@ export async function extractNormAmendmentsProposalAction(
   }
 ) {
   try {
+    const parsedConsol = normConsolidationSchema.safeParse(input);
+    if (!parsedConsol.success) {
+      return { success: false, error: parsedConsol.error.issues[0]?.message || "Dados de consolidação inválidos." };
+    }
+    const cleanConsol = parsedConsol.data;
+
     const { user, chamberId, admin } = await requireChamberForBooks(organizationId, true);
     const { data: normDoc } = await admin
       .from("norm_documents")
       .select("id, norm_code, title")
       .eq("organization_id", chamberId)
-      .eq("norm_code", input.normCode)
+      .eq("norm_code", cleanConsol.normCode)
       .maybeSingle();
 
     if (!normDoc) {
-      return { success: false, error: `Norma ${input.normCode} não localizada para esta Câmara.` };
+      return { success: false, error: `Norma ${cleanConsol.normCode} não localizada para esta Câmara.` };
     }
 
     const { data: nodes } = await admin
@@ -604,10 +624,7 @@ export async function extractNormAmendmentsProposalAction(
       .eq("node_type", "artigo");
 
     const articleNodes = (nodes ?? []) as Array<Pick<NormNode, "id" | "code_label" | "node_type" | "clean_text">>;
-    const cleanSource = input.sourceText.trim();
-    if (cleanSource.length < 10) {
-      return { success: false, error: "Informe o texto promulgado da Emenda à LOM ou Resolução." };
-    }
+    const cleanSource = cleanConsol.sourceText;
 
     // Extração inteligente (Gemini + fallback determinístico por regex de artigo)
     let extracted: Array<{

@@ -322,6 +322,14 @@ function TelaoPrincipalContent() {
                           const presence = attMap.get(c.id) || "ausente";
                           const openV = openVoteMap.get(c.id);
                           const hasSec = secretSet.has(c.id);
+                          const showPhoto = session.show_councilor_photos !== false;
+                          const initials = c.parliamentary_name
+                            .replace(/^ver\.?\s*/i, "")
+                            .trim()
+                            .split(/\s+/)
+                            .slice(0, 2)
+                            .map((w) => w[0]?.toUpperCase() || "")
+                            .join("") || "VR";
 
                           let statusLabel = "AUSENTE";
                           let cardStyle = "border-slate-800 bg-[#0A1122] text-slate-400";
@@ -370,14 +378,31 @@ function TelaoPrincipalContent() {
                           return (
                             <div
                               key={c.id}
-                              className={`rounded-xl border p-3.5 flex flex-col justify-between gap-2 ${cardStyle}`}
+                              className={`rounded-xl border p-3.5 flex flex-col justify-between gap-2.5 ${cardStyle}`}
                             >
-                              <div>
-                                <div className="text-[11px] font-mono opacity-70">
-                                  {c.seat_number ? `CADEIRA #${c.seat_number}` : "VEREADOR(A)"}
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                {showPhoto && (
+                                  <div className="h-11 w-11 shrink-0 rounded-full overflow-hidden border border-slate-600/70 bg-slate-800 flex items-center justify-center text-xs font-extrabold text-white">
+                                    {c.avatar_url ? (
+                                      <img
+                                        src={c.avatar_url}
+                                        alt={c.parliamentary_name}
+                                        className="h-full w-full object-cover"
+                                      />
+                                    ) : (
+                                      <span>{initials}</span>
+                                    )}
+                                  </div>
+                                )}
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-[11px] font-mono text-slate-300">
+                                    {c.seat_number ? `CADEIRA #${c.seat_number}` : "VEREADOR(A)"}
+                                  </div>
+                                  <div className="font-bold text-sm text-white truncate">
+                                    {c.parliamentary_name}
+                                  </div>
+                                  <div className="text-[11px] text-slate-300">{c.party || "S/P"}</div>
                                 </div>
-                                <div className="font-bold text-sm truncate">{c.parliamentary_name}</div>
-                                <div className="text-[11px] opacity-75">{c.party || "S/P"}</div>
                               </div>
                               <div className={`px-2.5 py-1 rounded-md text-[11px] font-extrabold text-center ${pillStyle}`}>
                                 {statusLabel}

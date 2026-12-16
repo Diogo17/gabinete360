@@ -21,11 +21,11 @@ export const buttonVariants = cva(
           "bg-gold text-white hover:bg-gold-hover active:bg-gold/90 shadow-sm",
       },
       size: {
-        sm: "h-8 px-3 text-xs rounded-sm gap-1.5",
-        md: "h-10 px-4 text-sm rounded-md gap-2",
+        sm: "min-h-[44px] lg:min-h-0 lg:h-8 px-3 text-xs rounded-sm gap-1.5",
+        md: "min-h-[44px] lg:min-h-0 lg:h-10 px-4 text-sm rounded-md gap-2",
         lg: "h-12 px-6 text-base rounded-lg gap-2.5",
-        icon: "h-9 w-9 rounded-full p-0 flex items-center justify-center",
-        circle: "h-[34px] w-[34px] rounded-full border border-line bg-surface text-muted hover:text-ink hover:border-muted p-0 flex items-center justify-center shadow-sm",
+        icon: "h-[44px] w-[44px] min-h-[44px] min-w-[44px] lg:h-9 lg:w-9 lg:min-h-[36px] lg:min-w-[36px] rounded-full p-0 flex items-center justify-center shrink-0",
+        circle: "h-[44px] w-[44px] min-h-[44px] min-w-[44px] lg:h-[34px] lg:w-[34px] lg:min-h-[34px] lg:min-w-[34px] rounded-full border border-line bg-surface text-muted hover:text-ink hover:border-muted p-0 flex items-center justify-center shadow-sm shrink-0",
       },
     },
     defaultVariants: {

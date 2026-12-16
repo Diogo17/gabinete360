@@ -617,7 +617,7 @@ export default function PlansAndModulesPage() {
                       aria-label="Inquilino para gerenciar módulos"
                       value={selectedTenantId}
                       onChange={(e) => setSelectedTenantId(e.target.value)}
-                      className="min-w-[260px]"
+                      className="w-full sm:w-auto sm:min-w-[260px]"
                     >
                       {tenants.length === 0 ? (
                         <option value="">Nenhum tenant cadastrado</option>

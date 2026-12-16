@@ -582,9 +582,9 @@ export default function ClientDashboardPage() {
             </div>
 
             {/* Content Grid: Left (Demandas) + Right (Agenda, Ações Rápidas & Território) */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start">
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start min-w-0">
               {/* Left Column: Recent Demands (2 Spans) */}
-              <Card className="lg:col-span-2">
+              <Card className="lg:col-span-2 min-w-0">
                 <CardHeader className="flex-col sm:flex-row sm:items-center gap-3">
                   <div>
                     <CardTitle>Atendimentos Recentes</CardTitle>
@@ -626,7 +626,7 @@ export default function ClientDashboardPage() {
                 </CardHeader>
                 <CardContent className="p-0">
                   {/* Visualização em Tabela para Tablet e Desktop */}
-                  <div className="hidden sm:block overflow-x-auto">
+                  <div className="hidden md:block overflow-x-auto">
                     <Table>
                       <Thead>
                         <Tr>
@@ -707,7 +707,7 @@ export default function ClientDashboardPage() {
                   </div>
 
                   {/* Visualização em Cards para Mobile / Smartphone */}
-                  <div className="sm:hidden divide-y divide-line">
+                  <div className="md:hidden divide-y divide-line">
                     {filteredDemands.length === 0 ? (
                       <div className="p-4 text-center text-xs text-muted">
                         Nenhum atendimento encontrado para o filtro selecionado.

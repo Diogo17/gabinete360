@@ -69,10 +69,10 @@ export function PlenaryDisplayShell({
               <KeyRound className="h-5 w-5 text-[#34D399]" />
             </div>
             <div>
-              <h1 className="text-base font-bold">
+              <h1 className="text-lg font-bold text-white">
                 Parear {variant === "principal" ? "Telão Principal" : "Telão de Suporte"}
               </h1>
-              <p className="text-xs text-slate-400">{data.chamber?.name || "Câmara Municipal"}</p>
+              <p className="text-xs text-slate-300">{data.chamber?.name || "Câmara Municipal"}</p>
             </div>
           </div>
 
@@ -110,10 +110,12 @@ export function PlenaryDisplayShell({
   if (data?.noSessionYet || !data?.session) {
     return (
       <div className="min-h-screen bg-[#060B16] text-white flex items-center justify-center p-8 text-center">
-        <div className="space-y-3 max-w-lg">
-          <Landmark className="h-12 w-12 text-[#C6A23D] mx-auto" />
-          <h1 className="text-2xl font-bold">{data?.chamber?.name || "Câmara Municipal Digital"}</h1>
-          <p className="text-sm text-slate-400">
+        <div className="space-y-4 max-w-xl">
+          <Landmark className="h-14 w-14 text-[#C6A23D] mx-auto" />
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
+            {data?.chamber?.name || "Câmara Municipal Digital"}
+          </h1>
+          <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
             Nenhuma sessão plenária agendada ou aberta no momento. Assim que a Mesa Diretora iniciar uma sessão, este telão será sincronizado automaticamente.
           </p>
         </div>
@@ -185,27 +187,37 @@ export function PlenaryDisplayShell({
                 {PHASE_LABELS[sess.current_phase] || sess.current_phase}
               </span>
             </div>
-            <h1 className="text-lg sm:text-2xl font-extrabold tracking-tight text-white truncate">
+            <h1 className="text-lg sm:text-2xl xl:text-3xl font-extrabold tracking-tight text-white truncate">
               {data.chamber?.name} — {sess.title}
             </h1>
-            <div className="text-xs text-slate-400">
+            <div className="text-xs text-slate-300">
               {PLENARY_SESSION_TYPE_LABELS[sess.session_type]} nº {sess.session_number}/{sess.session_year} ·{" "}
               {data.legislature?.name || "Legislatura 2025–2028"}
             </div>
           </div>
         </div>
 
-        {/* Bloco Quórum + Relógio */}
-        <div className="flex items-center gap-5 shrink-0">
+        {/* Bloco PIN Presencial + Quórum + Relógio */}
+        <div className="flex flex-wrap items-center gap-3 sm:gap-5 shrink-0">
+          {data.livePresencePin && (
+            <div className="rounded-xl border border-[#C6A23D]/60 bg-[#C6A23D]/15 px-3.5 py-2 text-center">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-amber-200">
+                PIN PRESENCIAL PLENÁRIO
+              </div>
+              <div className="font-mono text-xl sm:text-2xl font-extrabold tracking-[0.18em] text-white">
+                {data.livePresencePin}
+              </div>
+            </div>
+          )}
           <div className="rounded-xl border border-slate-700/80 bg-[#060B16] px-4 py-2 text-right">
-            <div className="text-[11px] text-slate-400 flex items-center justify-end gap-1.5">
+            <div className="text-[11px] text-slate-300 flex items-center justify-end gap-1.5">
               <Users className="h-3.5 w-3.5 text-[#34D399]" />
               QUÓRUM EM PLENÁRIO
             </div>
             <div className="text-xl font-extrabold text-white">
-              {presentCount} <span className="text-slate-400 text-sm font-normal">/ {totalSeats}</span>
+              {presentCount} <span className="text-slate-300 text-sm font-normal">/ {totalSeats}</span>
             </div>
-            <div className="text-[10px] text-slate-400">
+            <div className="text-[10px] text-slate-300">
               1/3 ({thresholds.oneThird}) · Abs ({thresholds.absoluteMajority}) · 2/3 ({thresholds.twoThirds})
             </div>
           </div>
@@ -213,7 +225,7 @@ export function PlenaryDisplayShell({
             <div className="font-mono text-2xl sm:text-3xl font-extrabold text-[#34D399] leading-none">
               {nowClock}
             </div>
-            <div className="text-[11px] text-slate-400 mt-1">
+            <div className="text-[11px] text-slate-300 mt-1">
               {new Date().toLocaleDateString("pt-BR")}
             </div>
           </div>

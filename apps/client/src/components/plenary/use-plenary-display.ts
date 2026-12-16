@@ -34,6 +34,7 @@ export interface PlenaryDisplayPayload {
   chamber?: { id: string; name: string; slug: string };
   legislature?: { id?: string; name: string; total_seats: number };
   session?: Omit<PlenarySession, "attendance_pin" | "display_access_token">;
+  livePresencePin?: string | null;
   councilors?: ChamberCouncilor[];
   attendance?: PlenaryAttendance[];
   agendaItems?: PlenaryAgendaItem[];

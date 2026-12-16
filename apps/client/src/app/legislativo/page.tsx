@@ -34,12 +34,7 @@ import {
   Badge,
   FilterChip,
   Button,
-  Table,
-  Thead,
-  Tbody,
-  Tr,
-  Th,
-  Td,
+  ResponsiveTable,
   Modal,
   Input,
   Textarea,
@@ -470,72 +465,72 @@ export default function LegislativoPage() {
       }
     >
       <div className="space-y-6">
-        <div className="bg-mint/60 border border-green/30 rounded-lg p-3 text-xs text-ink flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <FileSpreadsheet className="h-4 w-4 shrink-0 text-tag-greenText" />
-            <span>
+        <div className="bg-mint/60 border border-green/30 rounded-xl p-3.5 text-xs text-ink flex flex-col gap-3 min-w-0">
+          <div className="flex items-start gap-2 min-w-0">
+            <FileSpreadsheet className="h-4 w-4 shrink-0 text-tag-greenText mt-0.5" />
+            <span className="min-w-0">
               <strong>Produção Legislativa do Mandato</strong> — Proposituras marcadas como{" "}
               <strong className="text-tag-greenText">Públicas</strong> (e não rascunho) são exibidas automaticamente no Portal da Transparência.
             </span>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 w-full min-w-0">
             <Link
               href="/legislativo/importar-pdf"
-              className="px-2.5 py-1 rounded border border-green/40 bg-mint/40 hover:bg-mint/70 font-semibold text-tag-greenText whitespace-nowrap"
+              className="inline-flex items-center min-h-[40px] lg:min-h-0 px-2.5 py-1.5 rounded-lg border border-green/40 bg-mint/40 hover:bg-mint/70 font-semibold text-tag-greenText whitespace-nowrap"
             >
               Importar PDF (IA)
             </Link>
             <Link
               href="/legislativo/vereadores"
-              className="px-2.5 py-1 rounded border border-green/40 bg-card hover:bg-mint/40 font-semibold text-green whitespace-nowrap"
+              className="inline-flex items-center min-h-[40px] lg:min-h-0 px-2.5 py-1.5 rounded-lg border border-green/40 bg-card hover:bg-mint/40 font-semibold text-green whitespace-nowrap"
             >
               Vereadores & Mesa
             </Link>
             <Link
               href="/legislativo/plenario"
-              className="px-2.5 py-1 rounded border border-green/40 bg-card hover:bg-mint/40 font-semibold text-green whitespace-nowrap"
+              className="inline-flex items-center min-h-[40px] lg:min-h-0 px-2.5 py-1.5 rounded-lg border border-green/40 bg-card hover:bg-mint/40 font-semibold text-green whitespace-nowrap"
             >
               Plenário & Telões
             </Link>
             <Link
               href="/legislativo/livros"
-              className="px-2.5 py-1 rounded border border-green/40 bg-card hover:bg-mint/40 font-semibold text-green whitespace-nowrap"
+              className="inline-flex items-center min-h-[40px] lg:min-h-0 px-2.5 py-1.5 rounded-lg border border-green/40 bg-card hover:bg-mint/40 font-semibold text-green whitespace-nowrap"
             >
               Livros & Autógrafos
             </Link>
             <Link
               href="/normas"
-              className="px-2.5 py-1 rounded border border-blue/30 bg-card hover:bg-blue/10 font-semibold text-blue whitespace-nowrap"
+              className="inline-flex items-center min-h-[40px] lg:min-h-0 px-2.5 py-1.5 rounded-lg border border-blue/30 bg-card hover:bg-blue/10 font-semibold text-blue whitespace-nowrap"
             >
               LOM & Regimento
             </Link>
             <Link
               href="/legislativo/destinatarios"
-              className="px-2.5 py-1 rounded border border-line bg-card hover:bg-paper font-semibold text-ink whitespace-nowrap"
+              className="inline-flex items-center min-h-[40px] lg:min-h-0 px-2.5 py-1.5 rounded-lg border border-line bg-card hover:bg-paper font-semibold text-ink whitespace-nowrap"
             >
               Destinatários
             </Link>
             <Link
               href="/legislativo/protocolos"
-              className="px-2.5 py-1 rounded border border-line bg-card hover:bg-paper font-semibold text-ink whitespace-nowrap"
+              className="inline-flex items-center min-h-[40px] lg:min-h-0 px-2.5 py-1.5 rounded-lg border border-line bg-card hover:bg-paper font-semibold text-ink whitespace-nowrap"
             >
               Protocolos
             </Link>
             <Link
               href="/legislativo/emendas"
-              className="px-2.5 py-1 rounded border border-line bg-card hover:bg-paper font-semibold text-ink whitespace-nowrap"
+              className="inline-flex items-center min-h-[40px] lg:min-h-0 px-2.5 py-1.5 rounded-lg border border-line bg-card hover:bg-paper font-semibold text-ink whitespace-nowrap"
             >
               Emendas Impositivas
             </Link>
             <Link
               href="/legislativo/prazos"
-              className="px-2.5 py-1 rounded border border-line bg-card hover:bg-paper font-semibold text-ink whitespace-nowrap"
+              className="inline-flex items-center min-h-[40px] lg:min-h-0 px-2.5 py-1.5 rounded-lg border border-line bg-card hover:bg-paper font-semibold text-ink whitespace-nowrap"
             >
               Prazos LOM/RI
             </Link>
             <Link
               href="/legislativo/januaria"
-              className="px-2.5 py-1 rounded border border-line bg-card hover:bg-paper font-semibold text-ink whitespace-nowrap"
+              className="inline-flex items-center min-h-[40px] lg:min-h-0 px-2.5 py-1.5 rounded-lg border border-line bg-card hover:bg-paper font-semibold text-ink whitespace-nowrap"
             >
               Modelos Januária-MG
             </Link>
@@ -606,143 +601,154 @@ export default function LegislativoPage() {
 
         {/* Tabela de Proposituras */}
         <Card>
-          <div className="overflow-x-auto">
+          <div className="p-3 md:p-0">
             {loading ? (
               <div className="p-6 space-y-3">
                 <SkeletonLoader variant="table-row" count={5} />
               </div>
             ) : (
-              <Table>
-                <Thead>
-                  <Tr>
-                    <Th>Identificação</Th>
-                    <Th>Tipo</Th>
-                    <Th>Ementa / Título</Th>
-                    <Th>Situação</Th>
-                    <Th>Portal Público</Th>
-                  </Tr>
-                </Thead>
-                <Tbody>
-                  {filteredItems.length === 0 ? (
-                    <Tr>
-                      <Td colSpan={5} className="py-10 text-center text-xs text-muted">
-                        Nenhuma propositura encontrada para este gabinete.
-                      </Td>
-                    </Tr>
-                  ) : (
-                    filteredItems.map((item) => (
-                      <Tr key={item.id}>
-                        <Td>
-                          <div className="font-mono font-bold text-ink text-sm">{item.number}</div>
-                          <div className="text-[10px] text-muted">
-                            {item.authorship || defaultAuthor}
-                          </div>
-                        </Td>
-                        <Td>{getKindBadge(item.type)}</Td>
-                        <Td>
-                          <div className="font-semibold text-ink text-xs flex items-center gap-1.5">
-                            <span>{item.title}</span>
-                            {safeHttpUrl(item.official_source_url) && (
-                              <a
-                                href={safeHttpUrl(item.official_source_url)!}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="text-green hover:opacity-80"
-                                title="Abrir fonte oficial"
-                              >
-                                <ExternalLink className="h-3 w-3" />
-                              </a>
-                            )}
-                          </div>
-                          <div className="text-[11px] text-muted line-clamp-1">{item.summary}</div>
-                        </Td>
-                        <Td>{getStatusBadge(item.status)}</Td>
-                        <Td>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleTogglePublic(item)}
-                              className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold border transition-colors whitespace-nowrap shrink-0 ${
-                                item.is_public
-                                  ? "bg-tag-greenBg border-green/30 text-tag-greenText"
-                                  : "bg-paper border-line text-muted hover:text-ink"
-                              }`}
-                              title="Alternar exibição no Portal Público"
+              <ResponsiveTable
+                data={filteredItems}
+                keyExtractor={(item) => item.id}
+                emptyMessage="Nenhuma propositura encontrada para este gabinete."
+                columns={[
+                  {
+                    key: "id_number",
+                    header: "Identificação",
+                    mobileRole: "title",
+                    cell: (item) => (
+                      <div>
+                        <div className="font-mono font-bold text-ink text-sm">{item.number}</div>
+                        <div className="text-[10px] text-muted">
+                          {item.authorship || defaultAuthor}
+                        </div>
+                      </div>
+                    ),
+                  },
+                  {
+                    key: "type",
+                    header: "Tipo",
+                    mobileRole: "badge",
+                    cell: (item) => getKindBadge(item.type),
+                  },
+                  {
+                    key: "title",
+                    header: "Ementa / Título",
+                    mobileRole: "subtitle",
+                    cell: (item) => (
+                      <div className="min-w-0">
+                        <div className="font-semibold text-ink text-xs flex items-center gap-1.5 flex-wrap">
+                          <span>{item.title}</span>
+                          {safeHttpUrl(item.official_source_url) && (
+                            <a
+                              href={safeHttpUrl(item.official_source_url)!}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-green hover:opacity-80"
+                              title="Abrir fonte oficial"
                             >
-                              <Globe className="h-3 w-3 shrink-0" />
-                              {item.is_public ? "Público" : "Interno"}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleToggleFeatured(item)}
-                              className={`p-1 rounded border transition-colors shrink-0 ${
-                                item.is_featured
-                                  ? "bg-tag-amberBg border-gold/30 text-tag-amberText"
-                                  : "bg-paper border-line text-muted hover:text-ink"
-                              }`}
-                              title="Destacar na capa do Portal Público"
-                            >
-                              <Star className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openChecklistModal(item)}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold border border-line bg-paper text-ink hover:bg-card transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                              title="Checklist regimental e anexos privados"
-                            >
-                              <CheckSquare className="h-3 w-3 text-blue shrink-0" />
-                              Anexos
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setSignTarget(item);
-                                setSignLevel("advanced_native");
-                                setSignContent(
-                                  item.content?.trim() || `${item.title}\n\n${item.summary}`
-                                );
-                                setSignError(null);
-                              }}
-                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold border border-green/30 bg-card text-green hover:bg-mint/40 transition-colors whitespace-nowrap shrink-0"
-                              title="Enviar para Assinatura 360°"
-                            >
-                              <PenTool className="h-3 w-3 shrink-0" />
-                              Assinar 360°
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handlePrintItem(item)}
-                              className="p-1 rounded border border-line bg-paper text-muted hover:text-ink shrink-0 cursor-pointer"
-                              title="Imprimir / Salvar PDF oficial"
-                            >
-                              <Printer className="h-3.5 w-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => openEditItem(item)}
-                              className="p-1 rounded border border-line bg-paper text-muted hover:text-green shrink-0 cursor-pointer"
-                              title="Editar propositura"
-                            >
-                              <Edit2 className="h-3.5 w-3.5" />
-                            </button>
-                            {isLeader && (
-                              <button
-                                type="button"
-                                disabled={deletingId === item.id}
-                                onClick={() => handleDeleteItem(item)}
-                                className="p-1 rounded border border-line bg-paper text-muted hover:text-red-700 shrink-0 cursor-pointer"
-                                title="Excluir propositura"
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-                          </div>
-                        </Td>
-                      </Tr>
-                    ))
-                  )}
-                </Tbody>
-              </Table>
+                              <ExternalLink className="h-3 w-3" />
+                            </a>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-muted line-clamp-2 md:line-clamp-1">{item.summary}</div>
+                      </div>
+                    ),
+                  },
+                  {
+                    key: "status",
+                    header: "Situação",
+                    mobileLabel: "Situação",
+                    cell: (item) => getStatusBadge(item.status),
+                  },
+                  {
+                    key: "portal_actions",
+                    header: "Portal Público",
+                    mobileRole: "actions",
+                    cell: (item) => (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleTogglePublic(item)}
+                          className={`inline-flex min-h-[40px] md:min-h-0 items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold border transition-colors whitespace-nowrap shrink-0 ${
+                            item.is_public
+                              ? "bg-tag-greenBg border-green/30 text-tag-greenText"
+                              : "bg-paper border-line text-muted hover:text-ink"
+                          }`}
+                          title="Alternar exibição no Portal Público"
+                        >
+                          <Globe className="h-3 w-3 shrink-0" />
+                          {item.is_public ? "Público" : "Interno"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleFeatured(item)}
+                          className={`inline-flex min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 items-center justify-center p-1.5 md:p-1 rounded border transition-colors shrink-0 ${
+                            item.is_featured
+                              ? "bg-tag-amberBg border-gold/30 text-tag-amberText"
+                              : "bg-paper border-line text-muted hover:text-ink"
+                          }`}
+                          title="Destacar na capa do Portal Público"
+                        >
+                          <Star className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openChecklistModal(item)}
+                          className="inline-flex min-h-[40px] md:min-h-0 items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold border border-line bg-paper text-ink hover:bg-card transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                          title="Checklist regimental e anexos privados"
+                        >
+                          <CheckSquare className="h-3 w-3 text-blue shrink-0" />
+                          Anexos
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSignTarget(item);
+                            setSignLevel("advanced_native");
+                            setSignContent(
+                              item.content?.trim() || `${item.title}\n\n${item.summary}`
+                            );
+                            setSignError(null);
+                          }}
+                          className="inline-flex min-h-[40px] md:min-h-0 items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold border border-green/30 bg-card text-green hover:bg-mint/40 transition-colors whitespace-nowrap shrink-0"
+                          title="Enviar para Assinatura 360°"
+                        >
+                          <PenTool className="h-3 w-3 shrink-0" />
+                          Assinar 360°
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handlePrintItem(item)}
+                          className="inline-flex min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 items-center justify-center p-1.5 md:p-1 rounded border border-line bg-paper text-muted hover:text-ink shrink-0 cursor-pointer"
+                          title="Imprimir / Salvar PDF oficial"
+                        >
+                          <Printer className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openEditItem(item)}
+                          className="inline-flex min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 items-center justify-center p-1.5 md:p-1 rounded border border-line bg-paper text-muted hover:text-green shrink-0 cursor-pointer"
+                          title="Editar propositura"
+                        >
+                          <Edit2 className="h-3.5 w-3.5" />
+                        </button>
+                        {isLeader && (
+                          <button
+                            type="button"
+                            disabled={deletingId === item.id}
+                            onClick={() => handleDeleteItem(item)}
+                            className="inline-flex min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 items-center justify-center p-1.5 md:p-1 rounded border border-line bg-paper text-muted hover:text-red-700 shrink-0 cursor-pointer"
+                            title="Excluir propositura"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    ),
+                  },
+                ]}
+              />
             )}
           </div>
         </Card>
@@ -758,7 +764,7 @@ export default function LegislativoPage() {
           {formError && (
             <div className="p-2.5 rounded border border-red/30 bg-red/5 text-red">{formError}</div>
           )}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="font-semibold block mb-1">Número / Código *</label>
               <Input

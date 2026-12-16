@@ -317,8 +317,8 @@ export default function AgendaPage() {
           </div>
         )}
 
-        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
             <Button
               variant="secondary"
               size="sm"
@@ -335,7 +335,7 @@ export default function AgendaPage() {
               <button
                 type="button"
                 aria-label="Mês anterior"
-                className="p-1.5 hover:bg-paper text-muted"
+                className="inline-flex h-11 w-11 lg:h-8 lg:w-8 items-center justify-center hover:bg-paper text-muted rounded-l-lg"
                 onClick={() => {
                   const nextDate = new Date(viewYear, viewMonth - 1, 1);
                   setViewMonthDate(nextDate);
@@ -350,7 +350,7 @@ export default function AgendaPage() {
               <button
                 type="button"
                 aria-label="Próximo mês"
-                className="p-1.5 hover:bg-paper text-muted"
+                className="inline-flex h-11 w-11 lg:h-8 lg:w-8 items-center justify-center hover:bg-paper text-muted rounded-r-lg"
                 onClick={() => {
                   const nextDate = new Date(viewYear, viewMonth + 1, 1);
                   setViewMonthDate(nextDate);
@@ -362,7 +362,7 @@ export default function AgendaPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 overflow-x-auto text-xs w-full sm:w-auto">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs w-full lg:w-auto min-w-0">
             <FilterChip label="Todos" active={typeFilter === "all"} onClick={() => setTypeFilter("all")} />
             <FilterChip label="Sessões" active={typeFilter === "session"} onClick={() => setTypeFilter("session")} />
             <FilterChip label="Visitas" active={typeFilter === "visit"} onClick={() => setTypeFilter("visit")} />
@@ -372,17 +372,17 @@ export default function AgendaPage() {
         </div>
 
         {viewMode === "month" && (
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div className="lg:col-span-2">
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 min-w-0">
+            <div className="lg:col-span-2 min-w-0">
               <Card>
-                <CardHeader className="py-3 px-4 border-b border-line bg-paper/40 flex flex-row items-center justify-between">
+                <CardHeader className="py-3 px-4 border-b border-line bg-paper/40 flex flex-wrap items-center justify-between gap-2">
                   <CardTitle className="text-sm font-semibold flex items-center gap-2 capitalize">
                     <CalendarIcon className="h-4 w-4 text-green" /> Calendário Mensal — {currentMonthLabel}
                   </CardTitle>
                   <span className="text-xs text-muted">Clique em um dia para ver os detalhes</span>
                 </CardHeader>
-                <CardContent className="p-4">
-                  <div className="grid grid-cols-7 gap-1 text-center font-bold text-xs text-muted mb-2">
+                <CardContent className="p-3 sm:p-4">
+                  <div className="grid grid-cols-7 gap-1 text-center font-bold text-[11px] sm:text-xs text-muted mb-2">
                     {weekDays.map((d) => (
                       <div key={d} className="py-1">
                         {d}
@@ -390,9 +390,9 @@ export default function AgendaPage() {
                     ))}
                   </div>
 
-                  <div className="grid grid-cols-7 gap-1.5">
+                  <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
                     {Array.from({ length: firstDayOffset }, (_, idx) => (
-                      <div key={`pad-${idx}`} className="min-h-[72px] rounded-lg border border-transparent" />
+                      <div key={`pad-${idx}`} className="min-h-[48px] sm:min-h-[72px] rounded-lg border border-transparent" />
                     ))}
                     {daysInMonth.map((day) => {
                       const dayEvents = filteredEvents.filter((ev) =>
@@ -550,8 +550,8 @@ export default function AgendaPage() {
                 Visão Semanal — {currentMonthLabel}
               </CardTitle>
             </CardHeader>
-            <CardContent className="p-4 overflow-x-auto">
-              <div className="grid grid-cols-7 gap-2 min-w-[700px]">
+            <CardContent className="p-3 sm:p-4">
+              <div className="grid grid-cols-1 md:grid-cols-7 gap-2 min-w-0">
                 {Array.from({ length: 7 }, (_, idx) => {
                   const colDate = new Date(viewYear, viewMonth, selectedDay - 3 + idx);
                   const colYear = colDate.getFullYear();

@@ -28,6 +28,8 @@ export interface AppShellProps {
   onNotificationItemClick?: (notification: AppNotification) => void;
   onMarkAllNotificationsRead?: () => void;
   topbarActions?: React.ReactNode;
+  pageActions?: React.ReactNode;
+  mobileContextBar?: React.ReactNode;
   sidebarFooter?: React.ReactNode;
   showDemoWatermark?: boolean;
   onLogoutClick?: () => void;
@@ -59,6 +61,8 @@ export function AppShell({
   onNotificationItemClick,
   onMarkAllNotificationsRead,
   topbarActions,
+  pageActions,
+  mobileContextBar,
   sidebarFooter,
   showDemoWatermark = true,
   onLogoutClick,
@@ -70,9 +74,9 @@ export function AppShell({
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
 
   return (
-    <div className="flex min-h-screen w-full bg-paper text-ink font-body">
+    <div className="flex min-h-screen w-full overflow-x-clip bg-paper text-ink font-body">
       {/* Desktop Persistent Sidebar */}
-      <div className="hidden md:flex">
+      <div className="hidden lg:flex shrink-0">
         <Sidebar
           brandTitle={brandTitle}
           brandSubtitle={brandSubtitle}
@@ -102,7 +106,7 @@ export function AppShell({
       />
 
       {/* Main Column */}
-      <div className="flex flex-1 flex-col min-w-0">
+      <div className="flex flex-1 flex-col min-w-0 max-w-full">
         <Topbar
           breadcrumbs={breadcrumbs}
           userName={userName}
@@ -124,12 +128,23 @@ export function AppShell({
           showDemoWatermark={showDemoWatermark}
         />
 
+        {mobileContextBar && (
+          <div className="sm:hidden w-full border-b border-line bg-card/80 px-3 py-2">
+            {mobileContextBar}
+          </div>
+        )}
+
         <main
           className={cn(
-            "flex-1 w-full max-w-[1360px] mx-auto px-4 py-6 sm:px-6 md:px-8 md:py-8",
+            "flex-1 w-full min-w-0 max-w-[1360px] mx-auto px-3.5 py-4 sm:px-6 sm:py-6 md:px-8 md:py-7",
             className
           )}
         >
+          {pageActions && (
+            <div className="mb-4 sm:mb-5 flex w-full min-w-0 flex-wrap items-center justify-start sm:justify-end gap-2 [&>*]:max-w-full [&_div]:flex-wrap">
+              {pageActions}
+            </div>
+          )}
           {children}
         </main>
       </div>

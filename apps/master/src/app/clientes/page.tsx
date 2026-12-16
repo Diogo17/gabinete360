@@ -11,12 +11,7 @@ import {
   Input,
   Select,
   Badge,
-  Table,
-  Thead,
-  Tbody,
-  Tr,
-  Th,
-  Td,
+  ResponsiveTable,
   Modal,
   NoticeBanner,
   SkeletonLoader,
@@ -106,6 +101,9 @@ export default function ClientsManagementPage() {
     parent_chamber_org_id: "",
     seat_number: "",
     birth_date: "",
+    registration_number: "",
+    cpf: "",
+    hide_cpf_lgpd: true,
     legal_name: "",
     cnpj: "",
     city: "",
@@ -183,6 +181,9 @@ export default function ClientsManagementPage() {
       parent_chamber_org_id: defaultChamber?.external_runtime_org_id || "",
       seat_number: "",
       birth_date: "",
+      registration_number: "",
+      cpf: "",
+      hide_cpf_lgpd: true,
       legal_name: "",
       cnpj: "",
       city: defaultChamber?.city || "",
@@ -260,6 +261,9 @@ export default function ClientsManagementPage() {
       parent_chamber_org_id: tenant.parent_chamber_org_id || "",
       seat_number: "",
       birth_date: "",
+      registration_number: "",
+      cpf: "",
+      hide_cpf_lgpd: true,
       legal_name: tenant.legal_name || "",
       cnpj: tenant.cnpj || "",
       city: tenant.city || "",
@@ -302,6 +306,9 @@ export default function ClientsManagementPage() {
           formData.customer_type === "individual_cabinet" ? formData.parent_chamber_org_id : null,
         seat_number: parsedSeat && Number.isFinite(parsedSeat) ? parsedSeat : null,
         birth_date: formData.birth_date || null,
+        registration_number: formData.registration_number.trim() || null,
+        cpf: formData.cpf.trim() || null,
+        hide_cpf_lgpd: formData.hide_cpf_lgpd,
         legal_name: legalLabel,
         city: formData.city,
         state: formData.state,
@@ -489,12 +496,12 @@ export default function ClientsManagementPage() {
                 className="h-10 w-full pl-9 pr-4 rounded-md border border-line bg-surface text-xs text-ink placeholder:text-muted/60 focus:outline-none focus:ring-2 focus:ring-green"
               />
             </div>
-            <div className="flex items-center gap-2 w-full md:w-auto">
+            <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full md:w-auto">
               <Select
                 aria-label="Filtrar por tipo de cliente"
                 value={typeFilter}
                 onChange={(e) => setTypeFilter(e.target.value)}
-                className="min-w-[175px]"
+                className="w-full sm:w-auto sm:min-w-[175px]"
                 options={[
                   { value: "all", label: "Todos os Tipos" },
                   { value: "municipal_chamber", label: "Câmara Municipal" },
@@ -506,7 +513,7 @@ export default function ClientsManagementPage() {
                 aria-label="Filtrar por status"
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
-                className="min-w-[155px]"
+                className="w-full sm:w-auto sm:min-w-[155px]"
                 options={[
                   { value: "all", label: "Todos os Status" },
                   { value: "active", label: "Ativo" },
@@ -545,154 +552,184 @@ export default function ClientsManagementPage() {
             </div>
             <Badge variant="green" dot>Control Plane Ativo</Badge>
           </CardHeader>
-          <CardContent className="p-0 overflow-x-auto">
-            <Table>
-              <Thead>
-                <Tr>
-                  <Th className="px-2.5">Inquilino</Th>
-                  <Th className="px-2.5">Tipo</Th>
-                  <Th className="px-2.5">Plano</Th>
-                  <Th className="px-2.5 hidden xl:table-cell">Localidade</Th>
-                  <Th className="px-2.5">Contatos / Domínios</Th>
-                  <Th className="px-2.5">Status</Th>
-                  <Th className="px-2.5 text-right">Ações</Th>
-                </Tr>
-              </Thead>
-              <Tbody>
-                {filteredClients.map((client) => (
-                  <Tr key={client.id} className="hover:bg-paper/40 transition-colors">
-                    <Td className="px-2.5 max-w-[220px]">
-                      <div className="font-semibold text-ink text-xs truncate" title={client.name}>{client.name}</div>
-                      <div className="text-[10px] text-muted font-mono truncate">
-                        {client.slug}
+          <CardContent className="p-3 md:p-0">
+            <ResponsiveTable
+              data={filteredClients}
+              keyExtractor={(client) => client.id}
+              emptyMessage="Nenhum cliente localizado para os filtros informados."
+              columns={[
+                {
+                  key: "client",
+                  header: "Inquilino",
+                  mobileRole: "title",
+                  headerClassName: "px-2.5",
+                  className: "px-2.5 max-w-[220px]",
+                  cell: (client) => (
+                    <div className="min-w-0">
+                      <div className="font-semibold text-ink text-xs truncate" title={client.name}>
+                        {client.name}
                       </div>
+                      <div className="text-[10px] text-muted font-mono truncate">{client.slug}</div>
                       {client.parent_chamber_name && (
                         <div className="text-[10px] text-green font-semibold truncate mt-0.5">
                           ↳ {client.parent_chamber_name}
                         </div>
                       )}
-                    </Td>
-                    <Td className="px-2.5">
-                      <Badge variant={client.customer_type === "municipal_chamber" ? "blue" : "neutral"}>
-                        {client.customer_type === "municipal_chamber" ? "Câmara" : "Gabinete"}
-                      </Badge>
-                    </Td>
-                    <Td className="px-2.5">
-                      <span className="font-semibold text-[11px] text-ink uppercase tracking-wide whitespace-nowrap">
-                        {client.plan_key === "chamber"
-                          ? "Enterprise 360°"
-                          : client.plan_key === "premium"
-                            ? "Premium 360°"
-                            : client.plan_key === "pro"
-                              ? "Profissional"
-                              : "Essencial"}
-                      </span>
-                    </Td>
-                    <Td className="px-2.5 text-xs text-muted hidden xl:table-cell whitespace-nowrap">
-                      {client.city ? `${client.city} / ${client.state || ""}` : "Não informada"}
-                    </Td>
-                    <Td className="px-2.5 whitespace-nowrap">
-                      <div className="flex flex-col gap-0.5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setModalError(null);
-                            setViewContactsClient(client);
-                          }}
-                          className="text-xs text-green hover:underline font-medium flex items-center gap-1"
+                    </div>
+                  ),
+                },
+                {
+                  key: "type",
+                  header: "Tipo",
+                  mobileLabel: "Tipo",
+                  headerClassName: "px-2.5",
+                  className: "px-2.5",
+                  cell: (client) => (
+                    <Badge variant={client.customer_type === "municipal_chamber" ? "blue" : "neutral"}>
+                      {client.customer_type === "municipal_chamber" ? "Câmara" : "Gabinete"}
+                    </Badge>
+                  ),
+                },
+                {
+                  key: "plan",
+                  header: "Plano",
+                  mobileLabel: "Plano",
+                  headerClassName: "px-2.5",
+                  className: "px-2.5",
+                  cell: (client) => (
+                    <span className="font-semibold text-[11px] text-ink uppercase tracking-wide whitespace-nowrap">
+                      {client.plan_key === "chamber"
+                        ? "Enterprise 360°"
+                        : client.plan_key === "premium"
+                          ? "Premium 360°"
+                          : client.plan_key === "pro"
+                            ? "Profissional"
+                            : "Essencial"}
+                    </span>
+                  ),
+                },
+                {
+                  key: "city",
+                  header: "Localidade",
+                  mobileLabel: "Localidade",
+                  headerClassName: "px-2.5 hidden xl:table-cell",
+                  className: "px-2.5 text-xs text-muted hidden xl:table-cell whitespace-nowrap",
+                  cell: (client) =>
+                    client.city ? `${client.city} / ${client.state || ""}` : "Não informada",
+                },
+                {
+                  key: "links",
+                  header: "Contatos / Domínios",
+                  mobileLabel: "Contatos / Domínios",
+                  headerClassName: "px-2.5",
+                  className: "px-2.5 whitespace-nowrap",
+                  cell: (client) => (
+                    <div className="flex flex-col items-end md:items-start gap-0.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModalError(null);
+                          setViewContactsClient(client);
+                        }}
+                        className="text-xs text-green hover:underline font-medium flex items-center gap-1"
+                      >
+                        <Users className="h-3.5 w-3.5" />
+                        {client.contacts?.length || 0} contato(s)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setModalError(null);
+                          setDomainsClient(client);
+                        }}
+                        className="text-[11px] text-blue hover:underline font-medium flex items-center gap-1"
+                      >
+                        <Globe className="h-3 w-3" />
+                        {client.domains?.length || 0} domínio(s)
+                      </button>
+                    </div>
+                  ),
+                },
+                {
+                  key: "status",
+                  header: "Status",
+                  mobileRole: "badge",
+                  headerClassName: "px-2.5",
+                  className: "px-2.5 whitespace-nowrap",
+                  cell: (client) =>
+                    client.status === "active" ? (
+                      <Badge variant="green" dot>Ativo</Badge>
+                    ) : client.status === "suspended" ? (
+                      <Badge variant="red" dot>Suspenso</Badge>
+                    ) : client.status === "archived" || client.status === "closing" ? (
+                      <Badge variant="neutral" dot>Arquivado</Badge>
+                    ) : (
+                      <Badge variant="amber" dot>Pendente</Badge>
+                    ),
+                },
+                {
+                  key: "actions",
+                  header: "Ações",
+                  mobileRole: "actions",
+                  headerClassName: "px-2.5 text-right",
+                  className: "px-2.5 text-right whitespace-nowrap",
+                  cell: (client) => (
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleOpenEdit(client)}
+                        title="Editar Dados Cadastrais"
+                        className="lg:h-7 lg:w-7 lg:p-0"
+                      >
+                        <Edit2 className="h-3.5 w-3.5 text-muted hover:text-ink" />
+                      </Button>
+
+                      {client.status !== "archived" && (
+                        <Button
+                          variant={client.status === "active" ? "ghost" : "secondary"}
+                          size="sm"
+                          onClick={() => handleToggleStatus(client)}
+                          title={client.status === "active" ? "Suspender Acesso" : "Reativar Cliente"}
+                          className={`lg:h-7 px-2 text-xs whitespace-nowrap ${
+                            client.status === "active" ? "text-amber-700 hover:bg-amber-50" : "text-green"
+                          }`}
                         >
-                          <Users className="h-3.5 w-3.5" />
-                          {client.contacts?.length || 0} contato(s)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setModalError(null);
-                            setDomainsClient(client);
-                          }}
-                          className="text-[11px] text-blue hover:underline font-medium flex items-center gap-1"
-                        >
-                          <Globe className="h-3 w-3" />
-                          {client.domains?.length || 0} domínio(s)
-                        </button>
-                      </div>
-                    </Td>
-                    <Td className="px-2.5 whitespace-nowrap">
-                      {client.status === "active" ? (
-                        <Badge variant="green" dot>Ativo</Badge>
-                      ) : client.status === "suspended" ? (
-                        <Badge variant="red" dot>Suspenso</Badge>
-                      ) : client.status === "archived" || client.status === "closing" ? (
-                        <Badge variant="neutral" dot>Arquivado</Badge>
-                      ) : (
-                        <Badge variant="amber" dot>Pendente</Badge>
+                          <Power className="h-3.5 w-3.5 mr-1" />
+                          {client.status === "active" ? "Suspender" : "Ativar"}
+                        </Button>
                       )}
-                    </Td>
-                    <Td className="px-2.5 text-right whitespace-nowrap">
-                      <div className="flex items-center justify-end gap-1">
+
+                      {client.status !== "archived" && (
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => handleOpenEdit(client)}
-                          title="Editar Dados Cadastrais"
-                          className="h-7 w-7 p-0"
+                          onClick={() => handleArchiveTenant(client)}
+                          title="Arquivar Cliente"
+                          className="lg:h-7 lg:w-7 lg:p-0 text-muted hover:text-ink"
                         >
-                          <Edit2 className="h-3.5 w-3.5 text-muted hover:text-ink" />
+                          <Archive className="h-3.5 w-3.5" />
                         </Button>
+                      )}
 
-                        {client.status !== "archived" && (
-                          <Button
-                            variant={client.status === "active" ? "ghost" : "secondary"}
-                            size="sm"
-                            onClick={() => handleToggleStatus(client)}
-                            title={client.status === "active" ? "Suspender Acesso" : "Reativar Cliente"}
-                            className={`h-7 px-2 text-xs whitespace-nowrap ${
-                              client.status === "active" ? "text-amber-700 hover:bg-amber-50" : "text-green"
-                            }`}
-                          >
-                            <Power className="h-3.5 w-3.5 mr-1" />
-                            {client.status === "active" ? "Suspender" : "Ativar"}
-                          </Button>
-                        )}
-
-                        {client.status !== "archived" && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => handleArchiveTenant(client)}
-                            title="Arquivar Cliente"
-                            className="h-7 w-7 p-0 text-muted hover:text-ink"
-                          >
-                            <Archive className="h-3.5 w-3.5" />
-                          </Button>
-                        )}
-
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => {
-                            setModalError(null);
-                            setConfirmSlug("");
-                            setDeleteTarget(client);
-                          }}
-                          title="Excluir Definitivamente"
-                          className="h-7 w-7 p-0 text-red hover:bg-red/10"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </Button>
-                      </div>
-                    </Td>
-                  </Tr>
-                ))}
-                {filteredClients.length === 0 && (
-                  <Tr>
-                    <Td colSpan={7} className="text-center py-8 text-muted text-xs">
-                      Nenhum cliente localizado para os filtros informados.
-                    </Td>
-                  </Tr>
-                )}
-              </Tbody>
-            </Table>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setModalError(null);
+                          setConfirmSlug("");
+                          setDeleteTarget(client);
+                        }}
+                        title="Excluir Definitivamente"
+                        className="lg:h-7 lg:w-7 lg:p-0 text-red hover:bg-red/10"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  ),
+                },
+              ]}
+            />
           </CardContent>
         </Card>
       )}
@@ -804,12 +841,37 @@ export default function ClientsManagementPage() {
                   onChange={(e) => setFormData({ ...formData, seat_number: e.target.value })}
                 />
               </div>
-              <Input
-                label="Data de Nascimento do Vereador (critério de desempate regimental RI Art. 8º § 2º)"
-                type="date"
-                value={formData.birth_date}
-                onChange={(e) => setFormData({ ...formData, birth_date: e.target.value })}
-              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Input
+                  label="Data de Nascimento do Vereador (critério de desempate regimental RI Art. 8º § 2º)"
+                  type="date"
+                  value={formData.birth_date}
+                  onChange={(e) => setFormData({ ...formData, birth_date: e.target.value })}
+                />
+                <Input
+                  label="Matrícula Funcional na Câmara"
+                  placeholder="Ex.: VER-2025-002"
+                  value={formData.registration_number}
+                  onChange={(e) => setFormData({ ...formData, registration_number: e.target.value })}
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+                <Input
+                  label="CPF do Vereador (Cofre LGPD)"
+                  placeholder="000.000.000-00"
+                  value={formData.cpf}
+                  onChange={(e) => setFormData({ ...formData, cpf: e.target.value })}
+                />
+                <label className="flex items-center gap-2 text-xs text-ink pt-4 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={formData.hide_cpf_lgpd}
+                    onChange={(e) => setFormData({ ...formData, hide_cpf_lgpd: e.target.checked })}
+                    className="h-4 w-4 accent-[#176B52]"
+                  />
+                  <span>Ocultar CPF pela LGPD (exibir só Matrícula nas listagens)</span>
+                </label>
+              </div>
             </div>
           )}
 

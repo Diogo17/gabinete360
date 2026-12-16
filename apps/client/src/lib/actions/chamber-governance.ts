@@ -1,20 +1,32 @@
 "use server";
 
+import { randomUUID } from "crypto";
 import { createClient as createAdminSupabase } from "@supabase/supabase-js";
 import { revalidatePath } from "next/cache";
 import { createClient } from "../supabase/server";
-import type {
-  ChamberCouncilor,
-  ChamberGovernanceContext,
-  ChamberLegislature,
-  ChamberMandateStatus,
-  ChamberMesaRole,
-  ChamberMesaTerm,
-  ChamberMesaTermStatus,
+import {
+  councilorRegistrationSchema,
+  councilorUpdateSchema,
+  EMAIL_REGEX,
+} from "../validation/schemas";
+import {
+  DEFAULT_DEMAND_CATEGORIES,
+  decryptCpfWithSecret,
+  encryptCpfWithSecret,
+  formatCpf,
+  hashCpfWithSecret,
+  maskCpfLgpd,
+  normalizeCabinetSlug,
+  type ChamberCouncilor,
+  type ChamberGovernanceContext,
+  type ChamberLegislature,
+  type ChamberMandateStatus,
+  type ChamberMesaRole,
+  type ChamberMesaTerm,
+  type ChamberMesaTermStatus,
 } from "@gabinete360/types";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function getAdminSupabase() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -23,12 +35,85 @@ function getAdminSupabase() {
   return createAdminSupabase(url, serviceKey);
 }
 
+function getCpfCryptoSecret(): string {
+  return (
+    process.env.CPF_ENCRYPTION_SECRET ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    "gabinete360-dev-fallback"
+  );
+}
+
+async function cpAdminQuery<T = any>(
+  adminClient: any,
+  table: string,
+  executor: (tableRef: any) => Promise<{ data: T | null; error: any }>
+): Promise<{ data: T | null; error: any }> {
+  const cpRes = await executor(adminClient.schema("control_plane").from(table));
+  if (!cpRes.error) return cpRes;
+  const msg = (cpRes.error?.message || "").toLowerCase();
+  if (
+    cpRes.error?.code === "PGRST106" ||
+    cpRes.error?.code === "42P01" ||
+    msg.includes("schema") ||
+    msg.includes("does not exist")
+  ) {
+    return executor(adminClient.from(table));
+  }
+  return cpRes;
+}
+
+function mapCouncilorDbError(rawMessage?: string): string {
+  const msg = (rawMessage || "").toLowerCase();
+  if (msg.includes("uq_chamber_councilors_legislature_seat")) {
+    return "Esta cadeira já está ocupada nesta legislatura. Escolha outra cadeira livre.";
+  }
+  if (msg.includes("uq_chamber_councilors_legislature_reg")) {
+    return "Esta matrícula funcional já está vinculada a outro vereador nesta legislatura.";
+  }
+  if (msg.includes("uq_councilor_sensitive_docs_chamber_cpf_hash")) {
+    return "Este CPF já está cadastrado para outro vereador desta Câmara.";
+  }
+  if (msg.includes("uq_chamber_councilors_legislature_user")) {
+    return "Este e-mail/usuário já possui vínculo como vereador nesta legislatura.";
+  }
+  if (msg.includes("uq_chamber_councilors_legislature_cabinet")) {
+    return "O gabinete selecionado já está vinculado a outro vereador desta legislatura.";
+  }
+  if (msg.includes("organizations_slug_key") || msg.includes("duplicate key") && msg.includes("slug")) {
+    return "O slug escolhido para o gabinete já está em uso. Altere o identificador URL do gabinete.";
+  }
+  return rawMessage || "Erro ao salvar os dados do parlamentar.";
+}
+
+async function findAuthUserIdByEmail(adminClient: any, email: string): Promise<string | null> {
+  const { data, error } = await adminClient.rpc("find_auth_user_id_by_email", {
+    p_email: email,
+  });
+  if (!error && typeof data === "string" && UUID_REGEX.test(data)) {
+    return data;
+  }
+  return null;
+}
+
+export interface ChamberAdvisorRow {
+  membership_id: string;
+  organization_id: string;
+  organization_name: string;
+  user_id: string;
+  display_name: string;
+  email: string;
+  role: string;
+  role_title: string;
+  status: string;
+}
+
 export async function getChamberGovernanceOverviewAction(organizationId: string): Promise<{
   success: boolean;
   error?: string;
   context?: ChamberGovernanceContext;
   legislatures?: ChamberLegislature[];
   councilors?: ChamberCouncilor[];
+  freeSeats?: number[];
   mesaTerms?: ChamberMesaTerm[];
   linkedCabinets?: Array<{
     id: string;
@@ -36,7 +121,10 @@ export async function getChamberGovernanceOverviewAction(organizationId: string)
     slug: string;
     parliamentarian_name: string | null;
     status: string;
+    portal_slug?: string | null;
+    portal_enabled?: boolean;
   }>;
+  advisors?: ChamberAdvisorRow[];
 }> {
   if (!UUID_REGEX.test(organizationId)) {
     return { success: false, error: "Organização inválida." };
@@ -68,8 +156,10 @@ export async function getChamberGovernanceOverviewAction(organizationId: string)
       context,
       legislatures: [],
       councilors: [],
+      freeSeats: [],
       mesaTerms: [],
       linkedCabinets: [],
+      advisors: [],
     };
   }
 
@@ -101,48 +191,209 @@ export async function getChamberGovernanceOverviewAction(organizationId: string)
       .order("name", { ascending: true }),
   ]);
 
+  const rawCouncilors = (councilorsRes.data ?? []) as ChamberCouncilor[];
+  const rawCabinets = (cabinetsRes.data ?? []) as Array<{
+    id: string;
+    name: string;
+    slug: string;
+    parliamentarian_name: string | null;
+    status: string;
+  }>;
+
+  const cpfPresenceSet = new Set<string>();
+  const loginEmailByUserId = new Map<string, string>();
+  const portalByOrgId = new Map<string, { portal_slug: string | null; portal_enabled: boolean }>();
+  const advisors: ChamberAdvisorRow[] = [];
+
+  if (adminClient) {
+    const [sensitiveRes, portalRes] = await Promise.all([
+      adminClient
+        .from("chamber_councilor_sensitive_docs")
+        .select("councilor_id, cpf_encrypted")
+        .eq("chamber_organization_id", chamberId),
+      rawCabinets.length > 0
+        ? adminClient
+            .from("parliamentary_profiles")
+            .select("organization_id, portal_slug, portal_enabled")
+            .in(
+              "organization_id",
+              rawCabinets.map((c) => c.id)
+            )
+        : Promise.resolve({ data: [] as any[] }),
+    ]);
+
+    for (const row of sensitiveRes.data ?? []) {
+      if (row.cpf_encrypted) cpfPresenceSet.add(row.councilor_id);
+    }
+    for (const p of portalRes.data ?? []) {
+      portalByOrgId.set(p.organization_id, {
+        portal_slug: p.portal_slug ?? null,
+        portal_enabled: Boolean(p.portal_enabled),
+      });
+    }
+
+    if (context.caller_can_manage_chamber) {
+      const userIds = Array.from(
+        new Set(rawCouncilors.map((c) => c.user_id).filter((id): id is string => Boolean(id)))
+      );
+      if (userIds.length > 0) {
+        await Promise.all(
+          userIds.map(async (uid) => {
+            const { data: uRes } = await adminClient.auth.admin.getUserById(uid);
+            if (uRes?.user?.email) {
+              loginEmailByUserId.set(uid, uRes.user.email);
+            }
+          })
+        );
+      }
+
+      const targetOrgIds = [chamberId, ...rawCabinets.map((c) => c.id)];
+      const orgNameMap = new Map<string, string>([
+        [chamberId, context.chamber.name],
+        ...rawCabinets.map((c) => [c.id, c.name] as [string, string]),
+      ]);
+
+      const { data: memRows } = await adminClient
+        .from("memberships")
+        .select("id, organization_id, user_id, role, status")
+        .in("organization_id", targetOrgIds)
+        .in("role", ["councilor_advisor", "advisor"]);
+
+      const memUserIds = Array.from(
+        new Set((memRows ?? []).map((m: any) => m.user_id).filter(Boolean))
+      );
+      const profilesMap = new Map<string, { display_name: string | null; institutional_role: string | null }>();
+      if (memUserIds.length > 0) {
+        const { data: profRows } = await adminClient
+          .from("profiles")
+          .select("user_id, display_name, institutional_role")
+          .in("user_id", memUserIds);
+        for (const p of profRows ?? []) {
+          profilesMap.set(p.user_id, p);
+        }
+        await Promise.all(
+          memUserIds.map(async (uid) => {
+            if (!loginEmailByUserId.has(uid)) {
+              const { data: uRes } = await adminClient.auth.admin.getUserById(uid);
+              if (uRes?.user?.email) loginEmailByUserId.set(uid, uRes.user.email);
+            }
+          })
+        );
+      }
+
+      for (const m of memRows ?? []) {
+        const prof = profilesMap.get(m.user_id);
+        advisors.push({
+          membership_id: m.id,
+          organization_id: m.organization_id,
+          organization_name: orgNameMap.get(m.organization_id) || "Câmara / Gabinete",
+          user_id: m.user_id,
+          display_name: prof?.display_name || "Assessor(a)",
+          email: loginEmailByUserId.get(m.user_id) || "",
+          role: m.role,
+          role_title: prof?.institutional_role || "Assessor de Bancada",
+          status: m.status,
+        });
+      }
+    }
+  }
+
+  const sanitizedCouncilors: ChamberCouncilor[] = rawCouncilors.map((c) => {
+    const canSeeCpfMask = Boolean(context.caller_can_manage_chamber) && c.hide_cpf_lgpd === false;
+    return {
+      ...c,
+      cpf_masked: canSeeCpfMask ? c.cpf_masked ?? null : null,
+      has_cpf_on_file: cpfPresenceSet.has(c.id),
+      login_email:
+        context.caller_can_manage_chamber && c.user_id
+          ? loginEmailByUserId.get(c.user_id) ?? null
+          : null,
+    };
+  });
+
+  const activeLegId = context.legislature?.id;
+  const totalSeats = context.legislature?.total_seats ?? 15;
+  const occupiedSeats = new Set(
+    rawCouncilors
+      .filter((c) => (!activeLegId || c.legislature_id === activeLegId) && c.seat_number != null)
+      .map((c) => Number(c.seat_number))
+  );
+  const freeSeats: number[] = [];
+  for (let s = 1; s <= totalSeats; s++) {
+    if (!occupiedSeats.has(s)) freeSeats.push(s);
+  }
+
   return {
     success: true,
     context,
     legislatures: (legRes.data ?? []) as ChamberLegislature[],
-    councilors: (councilorsRes.data ?? []) as ChamberCouncilor[],
+    councilors: sanitizedCouncilors,
+    freeSeats,
     mesaTerms: (mesaRes.data ?? []) as ChamberMesaTerm[],
-    linkedCabinets: (cabinetsRes.data ?? []) as Array<{
-      id: string;
-      name: string;
-      slug: string;
-      parliamentarian_name: string | null;
-      status: string;
-    }>,
+    linkedCabinets: rawCabinets.map((cab) => {
+      const portal = portalByOrgId.get(cab.id);
+      return {
+        ...cab,
+        portal_slug: portal?.portal_slug ?? cab.slug,
+        portal_enabled: portal?.portal_enabled ?? false,
+      };
+    }),
+    advisors,
   };
 }
 
 export async function registerChamberCouncilorAction(
   organizationId: string,
-  input: {
+  rawInput: {
     legislatureId?: string;
     fullName: string;
     parliamentaryName: string;
-    party?: string;
+    party?: string | null;
     seatNumber?: number | null;
     birthDate?: string | null;
+    joinedOn?: string | null;
     mandateStatus?: ChamberMandateStatus;
     isVotingActive?: boolean;
-    email?: string;
-    password?: string;
+    replacedCouncilorId?: string | null;
+    statusReason?: string | null;
+    avatarUrl?: string | null;
+    registrationNumber?: string | null;
+    cpf?: string | null;
+    hideCpfLgpd?: boolean;
+    phone?: string | null;
+    institutionalEmail?: string | null;
+    officeRoom?: string | null;
+    bio?: string | null;
+    socialLinks?: Record<string, string> | null;
+    email?: string | null;
+    password?: string | null;
+    cabinetMode?: "none" | "link_existing" | "create_new";
     cabinetOrganizationId?: string | null;
+    newCabinetName?: string | null;
+    newCabinetSlug?: string | null;
+    newCabinetPlanKey?: "basic" | "pro" | "premium";
+    newCabinetPortalEnabled?: boolean;
   }
 ) {
   if (!UUID_REGEX.test(organizationId)) {
     return { success: false, error: "Organização inválida." };
   }
-  const fullName = input.fullName.trim();
-  const parliamentaryName = input.parliamentaryName.trim();
-  if (fullName.length < 3 || parliamentaryName.length < 2) {
-    return { success: false, error: "Informe o nome completo e o nome parlamentar do vereador." };
+
+  const parsed = councilorRegistrationSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0];
+    return { success: false, error: firstIssue?.message || "Dados do vereador inválidos." };
   }
+  const input = parsed.data;
 
   const supabase = await createClient();
+  const {
+    data: { user: actorUser },
+  } = await supabase.auth.getUser();
+  if (!actorUser) {
+    return { success: false, error: "Usuário não autenticado." };
+  }
+
   const { data: ctxData, error: ctxErr } = await supabase.rpc("get_chamber_governance_context", {
     p_org_id: organizationId,
   });
@@ -168,121 +419,459 @@ export async function registerChamberCouncilorAction(
     return { success: false, error: "Nenhuma legislatura ativa encontrada para esta Câmara." };
   }
 
-  let resolvedUserId: string | null = null;
-  const cleanEmail = input.email?.trim().toLowerCase() || "";
-  if (cleanEmail) {
-    if (!EMAIL_REGEX.test(cleanEmail)) {
-      return { success: false, error: "E-mail do vereador inválido." };
+  // Pré-validação amigável de cadeira ocupada
+  if (input.seatNumber) {
+    const { data: seatHolder } = await adminClient
+      .from("chamber_councilors")
+      .select("id, parliamentary_name")
+      .eq("legislature_id", targetLegislatureId)
+      .eq("seat_number", input.seatNumber)
+      .maybeSingle();
+    if (seatHolder?.id) {
+      return {
+        success: false,
+        error: `A cadeira #${String(input.seatNumber).padStart(2, "0")} já está ocupada por ${seatHolder.parliamentary_name}. Selecione uma cadeira livre.`,
+      };
     }
-    const usersList = await adminClient.auth.admin.listUsers({ page: 1, perPage: 1000 });
-    const existingUser = usersList.data?.users?.find(
-      (u) => (u.email || "").toLowerCase() === cleanEmail
-    );
-    if (existingUser?.id) {
-      resolvedUserId = existingUser.id;
-    } else if (input.password && input.password.trim().length >= 8) {
-      const created = await adminClient.auth.admin.createUser({
-        email: cleanEmail,
-        password: input.password.trim(),
-        email_confirm: true,
-        user_metadata: {
-          display_name: parliamentaryName,
-          institutional_role: "Vereador (2025–2028)",
-          party: input.party?.trim() || null,
-        },
-      });
-      if (created.error || !created.data?.user?.id) {
-        return {
-          success: false,
-          error: created.error?.message || "Não foi possível criar login do vereador.",
-        };
+  }
+
+  // Pré-validação do gabinete a vincular/criar
+  let resolvedCabinetId: string | null = null;
+  if (input.cabinetMode === "link_existing" && input.cabinetOrganizationId) {
+    const { data: cabCheck } = await adminClient
+      .from("organizations")
+      .select("id, parent_chamber_org_id")
+      .eq("id", input.cabinetOrganizationId)
+      .maybeSingle();
+    if (!cabCheck || cabCheck.parent_chamber_org_id !== chamberId) {
+      return { success: false, error: "O gabinete selecionado não pertence a esta Câmara Municipal." };
+    }
+    resolvedCabinetId = cabCheck.id;
+  }
+
+  let newCabSlug = "";
+  let newCabName = "";
+  if (input.cabinetMode === "create_new") {
+    newCabName = (input.newCabinetName?.trim() || `Gabinete ${input.parliamentaryName}`).slice(0, 160);
+    newCabSlug = normalizeCabinetSlug(input.newCabinetSlug?.trim() || `gabinete-${input.parliamentaryName}`);
+    if (newCabSlug.length < 3) {
+      return { success: false, error: "Informe um slug válido (mínimo 3 caracteres) para o novo gabinete." };
+    }
+    const { data: slugClash } = await adminClient
+      .from("organizations")
+      .select("id")
+      .eq("slug", newCabSlug)
+      .maybeSingle();
+    if (slugClash?.id) {
+      return {
+        success: false,
+        error: `Já existe uma organização/gabinete com o slug "${newCabSlug}". Informe outro identificador URL.`,
+      };
+    }
+  }
+
+  // Rastreamento para rollback completo caso qualquer etapa falhe
+  let createdAuthUserId: string | null = null;
+  let createdCabinetOrgId: string | null = null;
+  let createdTenantId: string | null = null;
+  let createdCouncilorId: string | null = null;
+
+  const rollback = async () => {
+    if (createdCouncilorId) {
+      await adminClient.from("chamber_councilors").delete().eq("id", createdCouncilorId);
+    }
+    if (createdTenantId) {
+      await cpAdminQuery(adminClient, "tenant_module_entitlements", (t) => t.delete().eq("tenant_id", createdTenantId));
+      await cpAdminQuery(adminClient, "tenant_subscriptions", (t) => t.delete().eq("tenant_id", createdTenantId));
+      await cpAdminQuery(adminClient, "platform_tenants", (t) => t.delete().eq("id", createdTenantId));
+    }
+    if (createdCabinetOrgId) {
+      await adminClient.from("parliamentary_profiles").delete().eq("organization_id", createdCabinetOrgId);
+      await adminClient.from("demand_categories").delete().eq("organization_id", createdCabinetOrgId);
+      await adminClient.from("memberships").delete().eq("organization_id", createdCabinetOrgId);
+      await adminClient.from("workspaces").delete().eq("organization_id", createdCabinetOrgId);
+      await adminClient.from("organizations").delete().eq("id", createdCabinetOrgId);
+    }
+    if (createdAuthUserId) {
+      await adminClient.from("memberships").delete().eq("user_id", createdAuthUserId);
+      await adminClient.from("profiles").delete().eq("user_id", createdAuthUserId);
+      await adminClient.auth.admin.deleteUser(createdAuthUserId).catch(() => {});
+    }
+  };
+
+  try {
+    // 1. Resolver ou criar usuário Auth (busca O(1) por RPC, sem listUsers)
+    let resolvedUserId: string | null = null;
+    const cleanEmail = input.email?.trim().toLowerCase() || "";
+    const loginActive = Boolean(input.password && input.password.trim().length >= 8);
+
+    if (cleanEmail) {
+      const existingUserId = await findAuthUserIdByEmail(adminClient, cleanEmail);
+      if (existingUserId) {
+        resolvedUserId = existingUserId;
+      } else if (loginActive) {
+        const created = await adminClient.auth.admin.createUser({
+          email: cleanEmail,
+          password: input.password!.trim(),
+          email_confirm: true,
+          user_metadata: {
+            display_name: input.parliamentaryName,
+            institutional_role: "Vereador (2025–2028)",
+            party: input.party?.trim() || null,
+          },
+        });
+        if (created.error || !created.data?.user?.id) {
+          return {
+            success: false,
+            error: created.error?.message || "Não foi possível criar login do vereador.",
+          };
+        }
+        resolvedUserId = created.data.user.id;
+        createdAuthUserId = resolvedUserId;
+      } else {
+        const invited = await adminClient.auth.admin.inviteUserByEmail(cleanEmail, {
+          data: {
+            display_name: input.parliamentaryName,
+            institutional_role: "Vereador (2025–2028)",
+          },
+        });
+        if (invited.error || !invited.data?.user?.id) {
+          return {
+            success: false,
+            error: invited.error?.message || "Não foi possível enviar convite ao vereador.",
+          };
+        }
+        resolvedUserId = invited.data.user.id;
+        createdAuthUserId = resolvedUserId;
       }
-      resolvedUserId = created.data.user.id;
-    } else {
-      const invited = await adminClient.auth.admin.inviteUserByEmail(cleanEmail, {
-        data: {
-          display_name: parliamentaryName,
+
+      if (resolvedUserId) {
+        await adminClient.from("profiles").upsert({
+          user_id: resolvedUserId,
+          display_name: `${input.fullName} (${input.parliamentaryName})`,
           institutional_role: "Vereador (2025–2028)",
-        },
-      });
-      if (invited.error || !invited.data?.user?.id) {
-        return {
-          success: false,
-          error: invited.error?.message || "Não foi possível enviar convite ao vereador.",
-        };
+          phone: input.phone?.trim() || null,
+          avatar_path: input.avatarUrl?.trim() || null,
+          updated_at: new Date().toISOString(),
+        });
+
+        const { data: existingChamberMem } = await adminClient
+          .from("memberships")
+          .select("id, role")
+          .eq("organization_id", chamberId)
+          .eq("user_id", resolvedUserId)
+          .maybeSingle();
+
+        const preserveHigherRole =
+          existingChamberMem?.role === "president" ||
+          existingChamberMem?.role === "parliamentarian" ||
+          existingChamberMem?.role === "owner";
+
+        await adminClient.from("memberships").upsert(
+          {
+            organization_id: chamberId,
+            user_id: resolvedUserId,
+            role: preserveHigherRole ? existingChamberMem!.role : "councilor",
+            status: loginActive ? "active" : "invited",
+            joined_at: new Date().toISOString(),
+          },
+          { onConflict: "organization_id,user_id" }
+        );
       }
-      resolvedUserId = invited.data.user.id;
     }
 
-    if (resolvedUserId) {
-      await adminClient.from("profiles").upsert({
-        user_id: resolvedUserId,
-        display_name: `${fullName} (${parliamentaryName})`,
-        institutional_role: "Vereador (2025–2028)",
-        updated_at: new Date().toISOString(),
+    // 2. Provisionar Gabinete Individual sincronizado com o Painel Master, se escolhido
+    if (input.cabinetMode === "create_new") {
+      const { data: chamberInfo } = await adminClient
+        .from("organizations")
+        .select("id, name, municipality, state, platform_tenant_id")
+        .eq("id", chamberId)
+        .single();
+
+      const newTenantId = randomUUID();
+      const { data: orgCreated, error: orgErr } = await adminClient
+        .from("organizations")
+        .insert({
+          platform_tenant_id: newTenantId,
+          parent_chamber_org_id: chamberId,
+          name: newCabName,
+          slug: newCabSlug,
+          kind: "individual",
+          status: "active",
+          municipality: chamberInfo?.municipality || null,
+          state: chamberInfo?.state || null,
+          parliamentarian_name: input.parliamentaryName,
+          avatar_url: input.avatarUrl?.trim() || null,
+        })
+        .select("id")
+        .single();
+
+      if (orgErr || !orgCreated?.id) {
+        await rollback();
+        return { success: false, error: mapCouncilorDbError(orgErr?.message) };
+      }
+      createdCabinetOrgId = orgCreated.id;
+      resolvedCabinetId = orgCreated.id;
+
+      // Workspace + Categorias + Portal Público
+      const { data: wsCreated } = await adminClient
+        .from("workspaces")
+        .insert({
+          organization_id: orgCreated.id,
+          name: "Gabinete Principal",
+          kind: "cabinet",
+          status: "active",
+        })
+        .select("id")
+        .maybeSingle();
+
+      await adminClient.from("demand_categories").insert(
+        DEFAULT_DEMAND_CATEGORIES.map((cat) => ({
+          organization_id: orgCreated.id,
+          ...cat,
+        }))
+      );
+
+      await adminClient.from("parliamentary_profiles").insert({
+        organization_id: orgCreated.id,
+        default_workspace_id: wsCreated?.id ?? null,
+        portal_slug: newCabSlug,
+        cabinet_name: newCabName,
+        jurisdiction: "municipal",
+        institution_type: "city_council",
+        parliamentary_role: "vereador",
+        legislator_name: input.parliamentaryName,
+        full_name: input.fullName,
+        party: input.party?.trim() || null,
+        state: chamberInfo?.state || "MG",
+        municipality: chamberInfo?.municipality || "Município",
+        chamber_name: chamberInfo?.name || ctx.chamber.name,
+        avatar_url: input.avatarUrl?.trim() || null,
+        biography: input.bio?.trim() || null,
+        office_phone: input.phone?.trim() || null,
+        instagram_url: input.socialLinks?.instagram?.trim() || null,
+        facebook_url: input.socialLinks?.facebook?.trim() || null,
+        website_url: input.socialLinks?.website?.trim() || null,
+        portal_enabled: input.newCabinetPortalEnabled,
+        portal_cta_label: `Enviar solicitação para ${input.parliamentaryName}`,
+        neighborhood_placeholder: `Bairro / Comunidade · ${chamberInfo?.municipality || "Município"}`,
+        status: "active",
       });
+
+      // Sincroniza no Control Plane do Master (created_by/updated_by referencia control_plane.platform_admins.id, nullable)
+      const actorAdminRes = await cpAdminQuery<{ id: string }>(adminClient, "platform_admins", (t) =>
+        t.select("id").eq("auth_user_id", actorUser.id).eq("status", "active").maybeSingle()
+      );
+      const actorPlatformAdminId = actorAdminRes.data?.id ?? null;
+
+      const tenantRes = await cpAdminQuery<any>(adminClient, "platform_tenants", (t) =>
+        t
+          .insert({
+            id: newTenantId,
+            name: newCabName,
+            slug: newCabSlug,
+            customer_type: "individual_cabinet",
+            status: "active",
+            lifecycle_state: "ready",
+            legal_name: newCabName,
+            external_runtime_org_id: orgCreated.id,
+            parent_chamber_tenant_id: chamberInfo?.platform_tenant_id ?? null,
+            runtime_project_ref:
+              process.env.NEXT_PUBLIC_SUPABASE_URL?.match(/https:\/\/([^.]+)/)?.[1] || "supabase-runtime",
+            created_by: actorPlatformAdminId,
+          })
+          .select("id")
+          .single()
+      );
+
+      if (tenantRes.error || !tenantRes.data?.id) {
+        await rollback();
+        return {
+          success: false,
+          error: mapCouncilorDbError(tenantRes.error?.message || "Erro ao sincronizar gabinete no Painel Master."),
+        };
+      }
+      createdTenantId = newTenantId;
+
+      const planRes = await cpAdminQuery<any>(adminClient, "platform_plans", (t) =>
+        t.select("id").eq("plan_key", input.newCabinetPlanKey).maybeSingle()
+      );
+      if (planRes.data?.id) {
+        await cpAdminQuery(adminClient, "tenant_subscriptions", (t) =>
+          t.insert({
+            tenant_id: newTenantId,
+            plan_id: planRes.data.id,
+            status: "active",
+            starts_at: new Date().toISOString(),
+          })
+        );
+      }
+
+      const modulesRes = await cpAdminQuery<any[]>(adminClient, "platform_modules", (t) =>
+        t.select("id")
+      );
+      if ((modulesRes.data ?? []).length > 0) {
+        await cpAdminQuery(adminClient, "tenant_module_entitlements", (t) =>
+          t.upsert(
+            (modulesRes.data ?? []).map((m: any) => ({
+              tenant_id: newTenantId,
+              module_id: m.id,
+              status: "enabled",
+              version: 1,
+              updated_by: actorPlatformAdminId,
+            })),
+            { onConflict: "tenant_id,module_id" }
+          )
+        );
+      }
+
+      if (resolvedUserId) {
+        await adminClient.from("memberships").upsert(
+          {
+            organization_id: orgCreated.id,
+            user_id: resolvedUserId,
+            role: "parliamentarian",
+            status: loginActive ? "active" : "invited",
+            joined_at: new Date().toISOString(),
+          },
+          { onConflict: "organization_id,user_id" }
+        );
+      }
+    } else if (resolvedCabinetId && resolvedUserId) {
       await adminClient.from("memberships").upsert(
         {
-          organization_id: chamberId,
+          organization_id: resolvedCabinetId,
           user_id: resolvedUserId,
-          role: "councilor",
-          status: input.password && input.password.trim().length >= 8 ? "active" : "invited",
+          role: "parliamentarian",
+          status: loginActive ? "active" : "invited",
           joined_at: new Date().toISOString(),
         },
         { onConflict: "organization_id,user_id" }
       );
     }
+
+    // 3. Registrar vereador na Câmara Municipal + Cofre LGPD (se CPF informado)
+    const cpfDigits = input.cpf || "";
+    const cpfMasked = cpfDigits ? maskCpfLgpd(cpfDigits) : null;
+
+    const { data: inserted, error: insErr } = await adminClient
+      .from("chamber_councilors")
+      .insert({
+        chamber_organization_id: chamberId,
+        legislature_id: targetLegislatureId,
+        cabinet_organization_id: resolvedCabinetId,
+        user_id: resolvedUserId,
+        seat_number: input.seatNumber ?? null,
+        full_name: input.fullName,
+        parliamentary_name: input.parliamentaryName,
+        party: input.party?.trim() || null,
+        birth_date: input.birthDate || null,
+        mandate_status: input.mandateStatus,
+        is_voting_active: input.isVotingActive,
+        joined_on: input.joinedOn || ctx.legislature?.starts_on || "2025-01-01",
+        replaced_councilor_id: input.replacedCouncilorId || null,
+        status_reason: input.statusReason?.trim() || null,
+        avatar_url: input.avatarUrl?.trim() || null,
+        registration_number: input.registrationNumber?.trim() || null,
+        cpf_masked: cpfMasked,
+        hide_cpf_lgpd: input.hideCpfLgpd,
+        phone: input.phone?.trim() || null,
+        institutional_email: input.institutionalEmail?.trim().toLowerCase() || null,
+        office_room: input.officeRoom?.trim() || null,
+        bio: input.bio?.trim() || null,
+        social_links: input.socialLinks || {},
+      })
+      .select("*")
+      .single();
+
+    if (insErr || !inserted?.id) {
+      await rollback();
+      return { success: false, error: mapCouncilorDbError(insErr?.message) };
+    }
+    createdCouncilorId = inserted.id;
+
+    if (cpfDigits) {
+      const secret = getCpfCryptoSecret();
+      const [cpfHash, cpfEncrypted] = await Promise.all([
+        hashCpfWithSecret(cpfDigits, secret),
+        encryptCpfWithSecret(cpfDigits, secret),
+      ]);
+      const { error: cpfErr } = await adminClient
+        .from("chamber_councilor_sensitive_docs")
+        .upsert({
+          councilor_id: inserted.id,
+          chamber_organization_id: chamberId,
+          cpf_hash: cpfHash,
+          cpf_encrypted: cpfEncrypted,
+          updated_by: actorUser.id,
+          updated_at: new Date().toISOString(),
+        });
+      if (cpfErr) {
+        await rollback();
+        return { success: false, error: mapCouncilorDbError(cpfErr.message) };
+      }
+    }
+
+    revalidatePath("/legislativo/vereadores");
+    revalidatePath("/legislativo");
+    revalidatePath("/legislativo/plenario");
+    return {
+      success: true,
+      data: {
+        ...(inserted as ChamberCouncilor),
+        cpf_masked: input.hideCpfLgpd ? null : cpfMasked,
+        has_cpf_on_file: Boolean(cpfDigits),
+      },
+      provisionedCabinetId: createdCabinetOrgId,
+    };
+  } catch (err: any) {
+    await rollback();
+    return { success: false, error: err?.message || "Erro inesperado ao cadastrar vereador." };
   }
-
-  const cleanSeat =
-    input.seatNumber && Number.isFinite(input.seatNumber) && input.seatNumber > 0
-      ? Number(input.seatNumber)
-      : null;
-
-  const { data: inserted, error: insErr } = await adminClient
-    .from("chamber_councilors")
-    .insert({
-      chamber_organization_id: chamberId,
-      legislature_id: targetLegislatureId,
-      cabinet_organization_id: input.cabinetOrganizationId || null,
-      user_id: resolvedUserId,
-      seat_number: cleanSeat,
-      full_name: fullName,
-      parliamentary_name: parliamentaryName,
-      party: input.party?.trim() || null,
-      birth_date: input.birthDate || null,
-      mandate_status: input.mandateStatus || "titular",
-      is_voting_active: input.isVotingActive ?? true,
-      joined_on: ctx.legislature?.starts_on || "2025-01-01",
-    })
-    .select("*")
-    .single();
-
-  if (insErr) {
-    return { success: false, error: insErr.message };
-  }
-
-  revalidatePath("/legislativo/vereadores");
-  revalidatePath("/legislativo");
-  return { success: true, data: inserted as ChamberCouncilor };
 }
 
 export async function updateChamberCouncilorAction(
   organizationId: string,
   councilorId: string,
-  input: {
+  rawInput: {
+    fullName?: string;
+    parliamentaryName?: string;
     seatNumber?: number | null;
     party?: string | null;
     birthDate?: string | null;
+    endedOn?: string | null;
     mandateStatus?: ChamberMandateStatus;
     isVotingActive?: boolean;
+    replacedCouncilorId?: string | null;
+    statusReason?: string | null;
+    avatarUrl?: string | null;
+    registrationNumber?: string | null;
+    cpf?: string | null;
+    hideCpfLgpd?: boolean;
+    phone?: string | null;
+    institutionalEmail?: string | null;
+    officeRoom?: string | null;
+    bio?: string | null;
+    socialLinks?: Record<string, string> | null;
+    newPassword?: string | null;
   }
 ) {
   if (!UUID_REGEX.test(organizationId) || !UUID_REGEX.test(councilorId)) {
     return { success: false, error: "Identificador inválido." };
   }
 
+  const parsed = councilorUpdateSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return { success: false, error: parsed.error.issues[0]?.message || "Dados de atualização inválidos." };
+  }
+  const input = parsed.data;
+
   const supabase = await createClient();
+  const {
+    data: { user: actorUser },
+  } = await supabase.auth.getUser();
+  if (!actorUser) return { success: false, error: "Usuário não autenticado." };
+
   const { data: ctxData } = await supabase.rpc("get_chamber_governance_context", {
     p_org_id: organizationId,
   });
@@ -291,18 +880,330 @@ export async function updateChamberCouncilorAction(
     return { success: false, error: "Permissão insuficiente na Câmara Municipal." };
   }
 
-  const { error } = await supabase
+  const adminClient = getAdminSupabase();
+  if (!adminClient) {
+    return { success: false, error: "Service role indisponível." };
+  }
+
+  const { data: current } = await adminClient
     .from("chamber_councilors")
-    .update({
-      ...(input.seatNumber !== undefined ? { seat_number: input.seatNumber } : {}),
-      ...(input.party !== undefined ? { party: input.party?.trim() || null } : {}),
-      ...(input.birthDate !== undefined ? { birth_date: input.birthDate || null } : {}),
-      ...(input.mandateStatus !== undefined ? { mandate_status: input.mandateStatus } : {}),
-      ...(input.isVotingActive !== undefined ? { is_voting_active: input.isVotingActive } : {}),
-    })
+    .select("*")
+    .eq("id", councilorId)
+    .eq("chamber_organization_id", ctx.chamber.id)
+    .maybeSingle();
+
+  if (!current) {
+    return { success: false, error: "Vereador não localizado nesta Câmara Municipal." };
+  }
+
+  // Checar conflito de cadeira
+  if (input.seatNumber !== undefined && input.seatNumber !== null && input.seatNumber !== current.seat_number) {
+    const { data: clash } = await adminClient
+      .from("chamber_councilors")
+      .select("id, parliamentary_name")
+      .eq("legislature_id", current.legislature_id)
+      .eq("seat_number", input.seatNumber)
+      .neq("id", councilorId)
+      .maybeSingle();
+    if (clash?.id) {
+      return {
+        success: false,
+        error: `A cadeira #${String(input.seatNumber).padStart(2, "0")} já está ocupada por ${clash.parliamentary_name}.`,
+      };
+    }
+  }
+
+  const updatePayload: Record<string, any> = {};
+  if (input.fullName !== undefined) updatePayload.full_name = input.fullName;
+  if (input.parliamentaryName !== undefined) updatePayload.parliamentary_name = input.parliamentaryName;
+  if (input.seatNumber !== undefined) updatePayload.seat_number = input.seatNumber;
+  if (input.party !== undefined) updatePayload.party = input.party?.trim() || null;
+  if (input.birthDate !== undefined) updatePayload.birth_date = input.birthDate || null;
+  if (input.endedOn !== undefined) updatePayload.ended_on = input.endedOn || null;
+  if (input.mandateStatus !== undefined) updatePayload.mandate_status = input.mandateStatus;
+  if (input.isVotingActive !== undefined) updatePayload.is_voting_active = input.isVotingActive;
+  if (input.replacedCouncilorId !== undefined) updatePayload.replaced_councilor_id = input.replacedCouncilorId || null;
+  if (input.statusReason !== undefined) updatePayload.status_reason = input.statusReason?.trim() || null;
+  if (input.avatarUrl !== undefined) updatePayload.avatar_url = input.avatarUrl?.trim() || null;
+  if (input.registrationNumber !== undefined) updatePayload.registration_number = input.registrationNumber?.trim() || null;
+  if (input.hideCpfLgpd !== undefined) updatePayload.hide_cpf_lgpd = input.hideCpfLgpd;
+  if (input.phone !== undefined) updatePayload.phone = input.phone?.trim() || null;
+  if (input.institutionalEmail !== undefined) {
+    updatePayload.institutional_email = input.institutionalEmail?.trim().toLowerCase() || null;
+  }
+  if (input.officeRoom !== undefined) updatePayload.office_room = input.officeRoom?.trim() || null;
+  if (input.bio !== undefined) updatePayload.bio = input.bio?.trim() || null;
+  if (input.socialLinks !== undefined) updatePayload.social_links = input.socialLinks || {};
+
+  if (input.cpf) {
+    updatePayload.cpf_masked = maskCpfLgpd(input.cpf);
+    const secret = getCpfCryptoSecret();
+    const [cpfHash, cpfEncrypted] = await Promise.all([
+      hashCpfWithSecret(input.cpf, secret),
+      encryptCpfWithSecret(input.cpf, secret),
+    ]);
+    const { error: docErr } = await adminClient
+      .from("chamber_councilor_sensitive_docs")
+      .upsert({
+        councilor_id: councilorId,
+        chamber_organization_id: ctx.chamber.id,
+        cpf_hash: cpfHash,
+        cpf_encrypted: cpfEncrypted,
+        updated_by: actorUser.id,
+        updated_at: new Date().toISOString(),
+      });
+    if (docErr) {
+      return { success: false, error: mapCouncilorDbError(docErr.message) };
+    }
+  }
+
+  const { error } = await adminClient
+    .from("chamber_councilors")
+    .update(updatePayload)
     .eq("id", councilorId)
     .eq("chamber_organization_id", ctx.chamber.id);
 
+  if (error) return { success: false, error: mapCouncilorDbError(error.message) };
+
+  // Redefinir senha opcional se informada
+  if (input.newPassword && input.newPassword.length >= 8 && current.user_id) {
+    await adminClient.auth.admin.updateUserById(current.user_id, {
+      password: input.newPassword,
+      email_confirm: true,
+    });
+  }
+
+  // Sincroniza alterações de volta com Perfil / Organização / Portal Público
+  const nextFull = input.fullName ?? current.full_name;
+  const nextParl = input.parliamentaryName ?? current.parliamentary_name;
+  const nextParty = input.party !== undefined ? input.party?.trim() || null : current.party;
+  const nextAvatar = input.avatarUrl !== undefined ? input.avatarUrl?.trim() || null : current.avatar_url;
+  const nextBio = input.bio !== undefined ? input.bio?.trim() || null : current.bio;
+  const nextPhone = input.phone !== undefined ? input.phone?.trim() || null : current.phone;
+
+  if (current.user_id) {
+    await adminClient
+      .from("profiles")
+      .update({
+        display_name: `${nextFull} (${nextParl})`,
+        ...(nextAvatar ? { avatar_path: nextAvatar } : {}),
+        ...(nextPhone ? { phone: nextPhone } : {}),
+        updated_at: new Date().toISOString(),
+      })
+      .eq("user_id", current.user_id);
+  }
+
+  if (current.cabinet_organization_id) {
+    await Promise.all([
+      adminClient
+        .from("organizations")
+        .update({
+          parliamentarian_name: nextParl,
+          ...(nextAvatar !== undefined ? { avatar_url: nextAvatar } : {}),
+        })
+        .eq("id", current.cabinet_organization_id),
+      adminClient
+        .from("parliamentary_profiles")
+        .update({
+          legislator_name: nextParl,
+          full_name: nextFull,
+          party: nextParty,
+          ...(nextAvatar !== undefined ? { avatar_url: nextAvatar } : {}),
+          ...(nextBio !== undefined ? { biography: nextBio } : {}),
+          ...(nextPhone !== undefined ? { office_phone: nextPhone } : {}),
+        })
+        .eq("organization_id", current.cabinet_organization_id),
+    ]);
+  }
+
+  revalidatePath("/legislativo/vereadores");
+  revalidatePath("/legislativo/plenario");
+  return { success: true };
+}
+
+export async function revealCouncilorCpfAction(
+  organizationId: string,
+  councilorId: string
+): Promise<{ success: boolean; cpf?: string; error?: string }> {
+  if (!UUID_REGEX.test(organizationId) || !UUID_REGEX.test(councilorId)) {
+    return { success: false, error: "Identificador inválido." };
+  }
+
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { success: false, error: "Usuário não autenticado." };
+
+  const { data: ctxData } = await supabase.rpc("get_chamber_governance_context", {
+    p_org_id: organizationId,
+  });
+  const ctx = ctxData as ChamberGovernanceContext | null;
+  if (
+    !ctx?.authorized ||
+    !ctx.chamber?.id ||
+    (!ctx.caller_can_manage_chamber && !ctx.caller_is_active_president)
+  ) {
+    return {
+      success: false,
+      error: "Acesso LGPD restrito: apenas Presidência, Secretaria Legislativa ou Master podem visualizar o CPF.",
+    };
+  }
+
+  const adminClient = getAdminSupabase();
+  if (!adminClient) {
+    return { success: false, error: "Service role indisponível." };
+  }
+
+  const { data: docRow } = await adminClient
+    .from("chamber_councilor_sensitive_docs")
+    .select("cpf_encrypted")
+    .eq("councilor_id", councilorId)
+    .eq("chamber_organization_id", ctx.chamber.id)
+    .maybeSingle();
+
+  if (!docRow?.cpf_encrypted) {
+    return { success: false, error: "Este vereador não possui CPF cadastrado no cofre LGPD." };
+  }
+
+  const plainDigits = await decryptCpfWithSecret(docRow.cpf_encrypted, getCpfCryptoSecret());
+  if (!plainDigits) {
+    return { success: false, error: "Não foi possível decifrar o CPF com a chave atual do cofre." };
+  }
+
+  // Registra acesso auditável (LGPD)
+  await cpAdminQuery(adminClient, "platform_audit_events", (t) =>
+    t.insert({
+      action: "chamber.councilor.cpf_revealed",
+      resource_type: "chamber_councilors",
+      resource_id: councilorId,
+      result: "success",
+      metadata: {
+        chamber_organization_id: ctx.chamber!.id,
+        revealed_by_user_id: user.id,
+      },
+    })
+  ).catch(() => {});
+
+  return { success: true, cpf: formatCpf(plainDigits) };
+}
+
+export async function assignCouncilorAdvisorAction(
+  organizationId: string,
+  input: {
+    targetOrganizationId: string;
+    fullName: string;
+    email: string;
+    roleTitle?: string;
+    phone?: string;
+    password?: string;
+  }
+) {
+  if (!UUID_REGEX.test(organizationId) || !UUID_REGEX.test(input.targetOrganizationId)) {
+    return { success: false, error: "Organização inválida." };
+  }
+  const cleanName = input.fullName.trim();
+  const cleanEmail = input.email.trim().toLowerCase();
+  if (cleanName.length < 2 || !EMAIL_REGEX.test(cleanEmail)) {
+    return { success: false, error: "Informe o nome e um e-mail válido para o assessor." };
+  }
+
+  const supabase = await createClient();
+  const { data: ctxData } = await supabase.rpc("get_chamber_governance_context", {
+    p_org_id: organizationId,
+  });
+  const ctx = ctxData as ChamberGovernanceContext | null;
+  if (!ctx?.authorized || !ctx.chamber?.id || !ctx.caller_can_manage_chamber) {
+    return { success: false, error: "Sem permissão para vincular assessores na Câmara." };
+  }
+
+  const adminClient = getAdminSupabase();
+  if (!adminClient) return { success: false, error: "Service role indisponível." };
+
+  const chamberId = ctx.chamber.id;
+  if (input.targetOrganizationId !== chamberId) {
+    const { data: childOrg } = await adminClient
+      .from("organizations")
+      .select("id")
+      .eq("id", input.targetOrganizationId)
+      .eq("parent_chamber_org_id", chamberId)
+      .maybeSingle();
+    if (!childOrg?.id) {
+      return { success: false, error: "O gabinete destino não está vinculado a esta Câmara." };
+    }
+  }
+
+  let targetUserId = await findAuthUserIdByEmail(adminClient, cleanEmail);
+  const hasPass = Boolean(input.password && input.password.trim().length >= 8);
+  const roleTitle = input.roleTitle?.trim() || "Assessor(a) de Bancada";
+
+  if (!targetUserId) {
+    if (hasPass) {
+      const created = await adminClient.auth.admin.createUser({
+        email: cleanEmail,
+        password: input.password!.trim(),
+        email_confirm: true,
+        user_metadata: { display_name: cleanName, institutional_role: roleTitle },
+      });
+      if (created.error || !created.data?.user?.id) {
+        return { success: false, error: created.error?.message || "Falha ao criar acesso do assessor." };
+      }
+      targetUserId = created.data.user.id;
+    } else {
+      const invited = await adminClient.auth.admin.inviteUserByEmail(cleanEmail, {
+        data: { display_name: cleanName, institutional_role: roleTitle },
+      });
+      if (invited.error || !invited.data?.user?.id) {
+        return { success: false, error: invited.error?.message || "Falha ao enviar convite ao assessor." };
+      }
+      targetUserId = invited.data.user.id;
+    }
+  }
+
+  await adminClient.from("profiles").upsert({
+    user_id: targetUserId,
+    display_name: cleanName,
+    institutional_role: roleTitle,
+    phone: input.phone?.trim() || null,
+    updated_at: new Date().toISOString(),
+  });
+
+  const assignedRole =
+    input.targetOrganizationId === chamberId ? "councilor_advisor" : "advisor";
+
+  const { error: memErr } = await adminClient.from("memberships").upsert(
+    {
+      organization_id: input.targetOrganizationId,
+      user_id: targetUserId,
+      role: assignedRole,
+      status: hasPass ? "active" : "invited",
+      joined_at: new Date().toISOString(),
+    },
+    { onConflict: "organization_id,user_id" }
+  );
+
+  if (memErr) return { success: false, error: memErr.message };
+  revalidatePath("/legislativo/vereadores");
+  return { success: true };
+}
+
+export async function removeCouncilorAdvisorAction(organizationId: string, membershipId: string) {
+  if (!UUID_REGEX.test(organizationId) || !UUID_REGEX.test(membershipId)) {
+    return { success: false, error: "Identificador inválido." };
+  }
+  const supabase = await createClient();
+  const { data: ctxData } = await supabase.rpc("get_chamber_governance_context", {
+    p_org_id: organizationId,
+  });
+  const ctx = ctxData as ChamberGovernanceContext | null;
+  if (!ctx?.authorized || !ctx.chamber?.id || !ctx.caller_can_manage_chamber) {
+    return { success: false, error: "Permissão insuficiente na Câmara." };
+  }
+
+  const adminClient = getAdminSupabase();
+  if (!adminClient) return { success: false, error: "Service role indisponível." };
+
+  const { error } = await adminClient.from("memberships").delete().eq("id", membershipId);
   if (error) return { success: false, error: error.message };
   revalidatePath("/legislativo/vereadores");
   return { success: true };
