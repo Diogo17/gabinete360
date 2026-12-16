@@ -80,6 +80,8 @@ export async function middleware(request: NextRequest) {
     lowerPath.startsWith("/tarefas") ||
     lowerPath.startsWith("/legislativo") ||
     lowerPath.startsWith("/plenario") ||
+    lowerPath.startsWith("/normas") ||
+    lowerPath.startsWith("/assinar") ||
     lowerPath.startsWith("/fiscalizacao") ||
     lowerPath.startsWith("/participacao") ||
     lowerPath.startsWith("/denuncias") ||

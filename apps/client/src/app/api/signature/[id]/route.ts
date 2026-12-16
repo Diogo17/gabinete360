@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import { computeDocumentHash } from '@/lib/signature/orchestrator';
 import { SIGNATURE_LEGAL_DISCLAIMERS, type SignatureLevel } from '@/lib/signature/types';
+import { requireModuleEnabled } from '@/lib/tenant/entitlements';
 
 const UuidSchema = z.string().uuid('ID de solicitação inválido.');
 const FINAL_STATUSES = new Set(['signed_completed', 'declined', 'cancelled', 'expired', 'integrity_invalid']);
@@ -57,6 +58,11 @@ export async function GET(
 
     if (!membership) {
       return NextResponse.json({ error: 'Acesso negado a este gabinete.' }, { status: 403 });
+    }
+
+    const modCheck = await requireModuleEnabled(requestRow.organization_id, 'legislative');
+    if (!modCheck.ok) {
+      return NextResponse.json({ error: modCheck.error }, { status: modCheck.status });
     }
 
     // Marca expiração automaticamente se prazo venceu e solicitação ainda está aberta

@@ -21,10 +21,19 @@ import { SIGNATURE_LEGAL_DISCLAIMERS, type SignatureLevel } from '@/lib/signatur
 
 const SIGNER_ROLE_LABELS: Record<string, string> = {
   parliamentarian: 'Titular / Parlamentar',
+  president: 'Presidente da Câmara',
   chief_of_staff: 'Chefia de Gabinete',
+  mesa_secretary: 'Secretário(a) da Mesa Diretora',
+  legislative_clerk: 'Secretaria Legislativa',
+  legal_counsel: 'Procuradoria Jurídica',
+  session_operator: 'Operador(a) de Plenário',
+  councilor: 'Vereador(a)',
+  councilor_advisor: 'Assessor(a) de Plenário',
   advisor: 'Assessor(a) Parlamentar',
   staff: 'Equipe Técnica',
   intern: 'Estagiário(a)',
+  admin: 'Administrador(a)',
+  owner: 'Titular da Organização',
 };
 
 const PARTICIPANT_STATUS_LABELS: Record<string, string> = {

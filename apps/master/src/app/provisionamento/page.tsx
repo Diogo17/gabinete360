@@ -9,12 +9,7 @@ import {
   Badge,
   Button,
   Select,
-  Table,
-  Thead,
-  Tbody,
-  Tr,
-  Th,
-  Td,
+  ResponsiveTable,
   Modal,
   NoticeBanner,
   SkeletonLoader,
@@ -266,115 +261,130 @@ export default function ProvisioningPipelinePage() {
             </div>
             <Badge variant="green" dot>Fila Conectada</Badge>
           </CardHeader>
-          <CardContent className="p-0 overflow-x-auto">
-            <Table>
-              <Thead>
-                <Tr>
-                  <Th>Inquilino / Chave</Th>
-                  <Th>Tipo de Tarefa</Th>
-                  <Th>Etapa Atual</Th>
-                  <Th>Status</Th>
-                  <Th>Início</Th>
-                  <Th className="text-right">Ações</Th>
-                </Tr>
-              </Thead>
-              <Tbody>
-                {jobs.length === 0 ? (
-                  <Tr>
-                    <Td colSpan={6} className="text-center py-8 text-xs text-muted">
-                      Nenhum job de provisionamento registrado até o momento.
-                    </Td>
-                  </Tr>
-                ) : (
-                  jobs.map((job) => (
-                    <Tr key={job.id} className="hover:bg-paper/40 transition-colors">
-                      <Td>
-                        <div className="font-semibold text-xs text-ink">{job.tenant_name}</div>
-                        <div className="text-[10px] text-muted font-mono">{job.idempotency_key}</div>
-                      </Td>
-                      <Td>
-                        <Badge variant="neutral" className="text-[10px]">
-                          {JOB_TYPE_LABELS[job.job_type] || job.job_type}
-                        </Badge>
-                      </Td>
-                      <Td>
-                        <span className="font-mono text-xs font-medium text-ink">{job.current_step}</span>
-                      </Td>
-                      <Td>
-                        {job.status === "succeeded" ? (
-                          <Badge variant="green" dot>Concluído</Badge>
-                        ) : job.status === "running" || job.status === "queued" ? (
-                          <Badge variant="amber" dot>{job.status === "queued" ? "Na Fila" : "Executando"}</Badge>
-                        ) : job.status === "cancelled" ? (
-                          <Badge variant="neutral" dot>Cancelado</Badge>
-                        ) : (
-                          <Badge variant="red" dot>Falhou</Badge>
-                        )}
-                      </Td>
-                      <Td className="text-xs text-muted">
-                        {job.started_at || job.requested_at
-                          ? new Date(job.started_at || job.requested_at).toLocaleString("pt-BR")
-                          : "—"}
-                      </Td>
-                      <Td className="text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => setSelectedJob(job)}
-                            className="text-xs text-green hover:underline h-7 px-2 whitespace-nowrap"
-                          >
-                            <Terminal className="h-3.5 w-3.5 mr-1" /> Logs
-                          </Button>
+          <CardContent className="p-3 md:p-0">
+            <ResponsiveTable
+              data={jobs}
+              keyExtractor={(job) => job.id}
+              emptyMessage="Nenhum job de provisionamento registrado até o momento."
+              columns={[
+                {
+                  key: "tenant",
+                  header: "Inquilino / Chave",
+                  mobileRole: "title",
+                  cell: (job) => (
+                    <div>
+                      <div className="font-semibold text-xs text-ink">{job.tenant_name}</div>
+                      <div className="text-[10px] text-muted font-mono break-all">{job.idempotency_key}</div>
+                    </div>
+                  ),
+                },
+                {
+                  key: "job_type",
+                  header: "Tipo de Tarefa",
+                  mobileLabel: "Tipo",
+                  mobileRole: "subtitle",
+                  cell: (job) => (
+                    <Badge variant="neutral" className="text-[10px]">
+                      {JOB_TYPE_LABELS[job.job_type] || job.job_type}
+                    </Badge>
+                  ),
+                },
+                {
+                  key: "current_step",
+                  header: "Etapa Atual",
+                  mobileLabel: "Etapa",
+                  cell: (job) => (
+                    <span className="font-mono text-xs font-medium text-ink">{job.current_step}</span>
+                  ),
+                },
+                {
+                  key: "status",
+                  header: "Status",
+                  mobileRole: "badge",
+                  cell: (job) =>
+                    job.status === "succeeded" ? (
+                      <Badge variant="green" dot>Concluído</Badge>
+                    ) : job.status === "running" || job.status === "queued" ? (
+                      <Badge variant="amber" dot>{job.status === "queued" ? "Na Fila" : "Executando"}</Badge>
+                    ) : job.status === "cancelled" ? (
+                      <Badge variant="neutral" dot>Cancelado</Badge>
+                    ) : (
+                      <Badge variant="red" dot>Falhou</Badge>
+                    ),
+                },
+                {
+                  key: "started_at",
+                  header: "Início",
+                  mobileLabel: "Início",
+                  className: "text-xs text-muted",
+                  cell: (job) =>
+                    job.started_at || job.requested_at
+                      ? new Date(job.started_at || job.requested_at).toLocaleString("pt-BR")
+                      : "—",
+                },
+                {
+                  key: "actions",
+                  header: "Ações",
+                  headerClassName: "text-right",
+                  className: "text-right",
+                  mobileRole: "actions",
+                  cell: (job) => (
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setSelectedJob(job)}
+                        className="text-xs text-green hover:underline min-h-[44px] lg:min-h-[28px] lg:h-7 px-2 whitespace-nowrap"
+                      >
+                        <Terminal className="h-3.5 w-3.5 mr-1" /> Logs
+                      </Button>
 
-                          {job.status !== "succeeded" && job.status !== "cancelled" && (
-                            <>
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                disabled={isRetrying === job.id}
-                                onClick={() => handleRetryOrCompleteJob(job.id)}
-                                className="text-xs text-green h-7 px-2 whitespace-nowrap"
-                              >
-                                <RotateCw className={`h-3 w-3 mr-1 ${isRetrying === job.id ? "animate-spin" : ""}`} />
-                                Concluir
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={async () => {
-                                  const r = await cancelOrDeleteProvisioningJobAction(job.id, "cancel");
-                                  if (!r.success) setActionError(r.error);
-                                  else await loadJobs();
-                                }}
-                                title="Cancelar Job"
-                                className="text-amber-700 h-7 w-7 p-0"
-                              >
-                                <XCircle className="h-3.5 w-3.5" />
-                              </Button>
-                            </>
-                          )}
+                      {job.status !== "succeeded" && job.status !== "cancelled" && (
+                        <>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={isRetrying === job.id}
+                            onClick={() => handleRetryOrCompleteJob(job.id)}
+                            className="text-xs text-green min-h-[44px] lg:min-h-[28px] lg:h-7 px-2 whitespace-nowrap"
+                          >
+                            <RotateCw className={`h-3 w-3 mr-1 ${isRetrying === job.id ? "animate-spin" : ""}`} />
+                            Concluir
+                          </Button>
                           <Button
                             variant="ghost"
                             size="sm"
                             onClick={async () => {
-                              if (!confirm("Remover registro de job de provisionamento?")) return;
-                              const r = await cancelOrDeleteProvisioningJobAction(job.id, "delete");
+                              const r = await cancelOrDeleteProvisioningJobAction(job.id, "cancel");
                               if (!r.success) setActionError(r.error);
                               else await loadJobs();
                             }}
-                            title="Excluir Job"
-                            className="text-red hover:bg-red/10 h-7 w-7 p-0"
+                            title="Cancelar Job"
+                            className="text-amber-700 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 lg:w-7 p-0"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <XCircle className="h-3.5 w-3.5" />
                           </Button>
-                        </div>
-                      </Td>
-                    </Tr>
-                  ))
-                )}
-              </Tbody>
-            </Table>
+                        </>
+                      )}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={async () => {
+                          if (!confirm("Remover registro de job de provisionamento?")) return;
+                          const r = await cancelOrDeleteProvisioningJobAction(job.id, "delete");
+                          if (!r.success) setActionError(r.error);
+                          else await loadJobs();
+                        }}
+                        title="Excluir Job"
+                        className="text-red hover:bg-red/10 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 lg:w-7 p-0"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  ),
+                },
+              ]}
+            />
           </CardContent>
         </Card>
       )}

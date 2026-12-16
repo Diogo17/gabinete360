@@ -45,7 +45,7 @@ interface TriageResult {
 
 interface CaptionResult {
   instagram?: string;
-  whatsapp?: string;
+  comunicado?: string;
   twitter?: string;
   raw?: string;
 }
@@ -505,7 +505,7 @@ export default function IAPage() {
                     value={demandText}
                     onChange={(e) => setDemandText(e.target.value)}
                     rows={5}
-                    placeholder="Cole mensagem de WhatsApp, e-mail ou atendimento de balcão..."
+                    placeholder="Cole mensagem recebida por telefone, e-mail ou atendimento de balcão..."
                   />
                 </div>
 
@@ -828,7 +828,7 @@ export default function IAPage() {
                     {(
                       [
                         { key: "instagram", label: "Instagram / Facebook", text: captionResult.instagram },
-                        { key: "whatsapp", label: "Comunicado Direto ao Cidadão", text: captionResult.whatsapp },
+                        { key: "comunicado", label: "Comunicado Direto ao Cidadão", text: captionResult.comunicado },
                         { key: "twitter", label: "X / Chamada Curta", text: captionResult.twitter },
                       ] as const
                     )

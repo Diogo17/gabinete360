@@ -12,12 +12,7 @@ import {
   Select,
   Textarea,
   Modal,
-  Table,
-  Thead,
-  Tbody,
-  Tr,
-  Th,
-  Td,
+  ResponsiveTable,
   NoticeBanner,
   SkeletonLoader,
   ErrorState,
@@ -292,75 +287,88 @@ export default function MonitoringHealthPage() {
               </div>
               <Badge variant="neutral">{incidents.length} registro(s)</Badge>
             </CardHeader>
-            <CardContent className="p-0 overflow-x-auto">
-              <Table>
-                <Thead>
-                  <Tr>
-                    <Th>Incidente / Resumo</Th>
-                    <Th>Severidade</Th>
-                    <Th>Abertura</Th>
-                    <Th>Status</Th>
-                    <Th className="text-right">Ações</Th>
-                  </Tr>
-                </Thead>
-                <Tbody>
-                  {incidents.length === 0 ? (
-                    <Tr>
-                      <Td colSpan={5} className="text-center py-8 text-xs text-muted">Nenhum incidente registrado.</Td>
-                    </Tr>
-                  ) : (
-                    incidents.map((inc) => (
-                      <Tr key={inc.id} className="hover:bg-paper/30 transition-colors">
-                        <Td>
-                          <div className="font-semibold text-xs text-ink">{inc.title}</div>
-                          <div className="text-[11px] text-muted mt-0.5">{inc.summary}</div>
-                        </Td>
-                        <Td>
-                          <Badge variant="neutral" className="text-[9px] uppercase">{inc.severity}</Badge>
-                        </Td>
-                        <Td className="text-xs text-muted whitespace-nowrap">
-                          {new Date(inc.opened_at).toLocaleString("pt-BR")}
-                        </Td>
-                        <Td>
-                          <select
-                            aria-label={`Status do incidente ${inc.title}`}
-                            value={inc.status}
-                            onChange={async (e) => {
-                              const r = await updatePlatformIncidentAction(inc.id, { status: e.target.value as any });
-                              if (!r.success) setActionError(r.error);
-                              else await loadTelemetry(true);
-                            }}
-                            className="appearance-none rounded border border-line bg-surface px-2.5 py-1 text-xs text-ink cursor-pointer"
-                          >
-                            <option value="open">Aberto</option>
-                            <option value="investigating">Investigando</option>
-                            <option value="mitigating">Mitigando</option>
-                            <option value="resolved">Resolvido</option>
-                            <option value="closed">Encerrado</option>
-                          </select>
-                        </Td>
-                        <Td className="text-right">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-7 w-7 p-0 text-red hover:bg-red/10"
-                            title={`Excluir incidente ${inc.title}`}
-                            aria-label={`Excluir incidente ${inc.title}`}
-                            onClick={async () => {
-                              if (!confirm(`Excluir incidente "${inc.title}"?`)) return;
-                              const r = await deletePlatformIncidentAction(inc.id);
-                              if (!r.success) setActionError(r.error);
-                              else await loadTelemetry(true);
-                            }}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
-                        </Td>
-                      </Tr>
-                    ))
-                  )}
-                </Tbody>
-              </Table>
+            <CardContent className="p-3 md:p-0">
+              <ResponsiveTable
+                data={incidents}
+                keyExtractor={(inc) => inc.id}
+                emptyMessage="Nenhum incidente registrado."
+                columns={[
+                  {
+                    key: "title",
+                    header: "Incidente / Resumo",
+                    mobileRole: "title",
+                    cell: (inc) => (
+                      <div>
+                        <div className="font-semibold text-xs text-ink">{inc.title}</div>
+                        <div className="text-[11px] text-muted mt-0.5">{inc.summary}</div>
+                      </div>
+                    ),
+                  },
+                  {
+                    key: "severity",
+                    header: "Severidade",
+                    mobileLabel: "Severidade",
+                    mobileRole: "subtitle",
+                    cell: (inc) => (
+                      <Badge variant="neutral" className="text-[9px] uppercase">{inc.severity}</Badge>
+                    ),
+                  },
+                  {
+                    key: "opened_at",
+                    header: "Abertura",
+                    mobileLabel: "Abertura",
+                    className: "text-xs text-muted whitespace-nowrap",
+                    cell: (inc) => new Date(inc.opened_at).toLocaleString("pt-BR"),
+                  },
+                  {
+                    key: "status",
+                    header: "Status",
+                    mobileRole: "badge",
+                    cell: (inc) => (
+                      <select
+                        aria-label={`Status do incidente ${inc.title}`}
+                        value={inc.status}
+                        onChange={async (e) => {
+                          const r = await updatePlatformIncidentAction(inc.id, { status: e.target.value as any });
+                          if (!r.success) setActionError(r.error);
+                          else await loadTelemetry(true);
+                        }}
+                        className="appearance-none min-h-[44px] lg:min-h-[34px] rounded border border-line bg-surface px-2.5 py-1 text-xs text-ink cursor-pointer"
+                      >
+                        <option value="open">Aberto</option>
+                        <option value="investigating">Investigando</option>
+                        <option value="mitigating">Mitigando</option>
+                        <option value="resolved">Resolvido</option>
+                        <option value="closed">Encerrado</option>
+                      </select>
+                    ),
+                  },
+                  {
+                    key: "actions",
+                    header: "Ações",
+                    headerClassName: "text-right",
+                    className: "text-right",
+                    mobileRole: "actions",
+                    cell: (inc) => (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 lg:w-7 p-0 text-red hover:bg-red/10"
+                        title={`Excluir incidente ${inc.title}`}
+                        aria-label={`Excluir incidente ${inc.title}`}
+                        onClick={async () => {
+                          if (!confirm(`Excluir incidente "${inc.title}"?`)) return;
+                          const r = await deletePlatformIncidentAction(inc.id);
+                          if (!r.success) setActionError(r.error);
+                          else await loadTelemetry(true);
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    ),
+                  },
+                ]}
+              />
             </CardContent>
           </Card>
         </>

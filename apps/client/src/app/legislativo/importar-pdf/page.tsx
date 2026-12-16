@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { ClientShell } from "../../../components/client-shell";
 import { useOrganization } from "../../../lib/tenant/context";
@@ -118,6 +118,11 @@ export default function ImportarPdfPage() {
     [organization?.name, parliamentaryProfile?.legislator_name, profile?.display_name]
   );
 
+  const selectedIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    selectedIdRef.current = selected?.id ?? null;
+  }, [selected]);
+
   const loadIngestions = useCallback(async () => {
     if (!organization?.id) return;
     setLoadingList(true);
@@ -130,7 +135,7 @@ export default function ImportarPdfPage() {
         const rows = json.items as EnrichedIngestion[];
         setIngestions(rows);
         const first = rows[0];
-        if (first && !selected) {
+        if (first && !selectedIdRef.current) {
           setSelected(first);
           populateFormFromIngestion(first);
         }
@@ -138,12 +143,11 @@ export default function ImportarPdfPage() {
     } finally {
       setLoadingList(false);
     }
-  }, [organization?.id, populateFormFromIngestion, selected]);
+  }, [organization?.id, populateFormFromIngestion]);
 
   useEffect(() => {
     void loadIngestions();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [organization?.id]);
+  }, [loadIngestions]);
 
   const handleUploadAndAnalyze = async (e: React.FormEvent) => {
     e.preventDefault();

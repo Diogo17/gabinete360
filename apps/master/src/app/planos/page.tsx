@@ -11,17 +11,12 @@ import {
   Input,
   Select,
   Modal,
-  Table,
-  Thead,
-  Tbody,
-  Tr,
-  Th,
-  Td,
+  ResponsiveTable,
   NoticeBanner,
   SkeletonLoader,
   ErrorState,
 } from "@gabinete360/ui";
-import { CheckCircle2, Plus, Edit2, Trash2 } from "lucide-react";
+import { CheckCircle2, Plus, Edit2, Trash2, RefreshCw } from "lucide-react";
 import { MasterShell } from "../../components/master-shell";
 import {
   listPlansAndEntitlementsAction,
@@ -33,6 +28,7 @@ import {
   upsertPlatformModuleAction,
   deletePlatformModuleAction,
   togglePlanModuleDefaultAction,
+  propagatePlanMatrixToTenantsAction,
 } from "../../lib/actions/master-catalog";
 
 interface DbPlan {
@@ -322,7 +318,7 @@ export default function PlansAndModulesPage() {
         <button
           type="button"
           onClick={() => setActiveTab("plans")}
-          className={`px-4 py-2 text-xs font-bold border-b-2 transition-colors whitespace-nowrap ${
+          className={`min-h-[44px] lg:min-h-[36px] px-4 py-2 text-xs font-bold border-b-2 transition-colors whitespace-nowrap ${
             activeTab === "plans" ? "border-green text-green" : "border-transparent text-muted hover:text-ink"
           }`}
         >
@@ -331,7 +327,7 @@ export default function PlansAndModulesPage() {
         <button
           type="button"
           onClick={() => setActiveTab("modules")}
-          className={`px-4 py-2 text-xs font-bold border-b-2 transition-colors whitespace-nowrap ${
+          className={`min-h-[44px] lg:min-h-[36px] px-4 py-2 text-xs font-bold border-b-2 transition-colors whitespace-nowrap ${
             activeTab === "modules" ? "border-green text-green" : "border-transparent text-muted hover:text-ink"
           }`}
         >
@@ -340,7 +336,7 @@ export default function PlansAndModulesPage() {
         <button
           type="button"
           onClick={() => setActiveTab("matrix")}
-          className={`px-4 py-2 text-xs font-bold border-b-2 transition-colors whitespace-nowrap ${
+          className={`min-h-[44px] lg:min-h-[36px] px-4 py-2 text-xs font-bold border-b-2 transition-colors whitespace-nowrap ${
             activeTab === "matrix" ? "border-green text-green" : "border-transparent text-muted hover:text-ink"
           }`}
         >
@@ -349,7 +345,7 @@ export default function PlansAndModulesPage() {
         <button
           type="button"
           onClick={() => setActiveTab("entitlements")}
-          className={`px-4 py-2 text-xs font-bold border-b-2 transition-colors whitespace-nowrap ${
+          className={`min-h-[44px] lg:min-h-[36px] px-4 py-2 text-xs font-bold border-b-2 transition-colors whitespace-nowrap ${
             activeTab === "entitlements" ? "border-green text-green" : "border-transparent text-muted hover:text-ink"
           }`}
         >
@@ -477,129 +473,183 @@ export default function PlansAndModulesPage() {
                 </div>
                 <Badge variant="green" dot>Sincronizado</Badge>
               </CardHeader>
-              <CardContent className="p-0 overflow-x-auto">
-                <Table>
-                  <Thead>
-                    <Tr>
-                      <Th>Módulo</Th>
-                      <Th>Chave (Key)</Th>
-                      <Th>Canal</Th>
-                      <Th>Status</Th>
-                      <Th className="text-right">Ações</Th>
-                    </Tr>
-                  </Thead>
-                  <Tbody>
-                    {modules.map((mod) => (
-                      <Tr key={mod.id} className="hover:bg-paper/30 transition-colors">
-                        <Td>
+              <CardContent className="p-3 md:p-0">
+                <ResponsiveTable
+                  data={modules}
+                  keyExtractor={(mod) => mod.id}
+                  emptyMessage="Nenhum módulo cadastrado no catálogo."
+                  columns={[
+                    {
+                      key: "name",
+                      header: "Módulo",
+                      mobileRole: "title",
+                      cell: (mod) => (
+                        <div>
                           <div className="font-semibold text-xs text-ink">{mod.name}</div>
                           <div className="text-[11px] text-muted">{mod.description}</div>
-                        </Td>
-                        <Td className="font-mono text-xs text-muted">{mod.module_key}</Td>
-                        <Td>
-                          <Badge variant={mod.release_channel === "stable" ? "green" : "amber"}>
-                            {mod.release_channel === "stable" ? "Estável" : mod.release_channel === "beta" ? "Beta" : "Interno"}
-                          </Badge>
-                        </Td>
-                        <Td>
-                          <Badge variant={mod.status === "active" ? "green" : "neutral"} dot>
-                            {mod.status === "active" ? "Ativo" : mod.status === "inactive" ? "Inativo" : "Descontinuado"}
-                          </Badge>
-                        </Td>
-                        <Td className="text-right">
-                          <div className="flex items-center justify-end gap-1">
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              title="Editar Módulo"
-                              aria-label={`Editar módulo ${mod.name}`}
-                              className="h-7 w-7 p-0"
-                              onClick={() => {
-                                setModalError(null);
-                                setModuleForm({
-                                  id: mod.id,
-                                  module_key: mod.module_key,
-                                  name: mod.name,
-                                  description: mod.description || "",
-                                  status: (mod.status as any) || "active",
-                                  release_channel: (mod.release_channel as any) || "stable",
-                                });
-                                setModuleModalOpen(true);
-                              }}
-                            >
-                              <Edit2 className="h-3.5 w-3.5 text-muted" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              title="Remover Módulo"
-                              aria-label={`Remover módulo ${mod.name}`}
-                              className="h-7 w-7 p-0 text-red hover:bg-red/10"
-                              onClick={async () => {
-                                if (!confirm(`Remover módulo "${mod.name}"?`)) return;
-                                const r = await deletePlatformModuleAction(mod.id);
-                                if (!r.success) setActionError(r.error);
-                                else await loadCatalog();
-                              }}
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </Button>
-                          </div>
-                        </Td>
-                      </Tr>
-                    ))}
-                  </Tbody>
-                </Table>
+                        </div>
+                      ),
+                    },
+                    {
+                      key: "module_key",
+                      header: "Chave (Key)",
+                      mobileLabel: "Chave",
+                      mobileRole: "subtitle",
+                      className: "font-mono text-xs text-muted",
+                      cell: (mod) => mod.module_key,
+                    },
+                    {
+                      key: "release_channel",
+                      header: "Canal",
+                      mobileLabel: "Canal",
+                      cell: (mod) => (
+                        <Badge variant={mod.release_channel === "stable" ? "green" : "amber"}>
+                          {mod.release_channel === "stable" ? "Estável" : mod.release_channel === "beta" ? "Beta" : "Interno"}
+                        </Badge>
+                      ),
+                    },
+                    {
+                      key: "status",
+                      header: "Status",
+                      mobileRole: "badge",
+                      cell: (mod) => (
+                        <Badge variant={mod.status === "active" ? "green" : "neutral"} dot>
+                          {mod.status === "active" ? "Ativo" : mod.status === "inactive" ? "Inativo" : "Descontinuado"}
+                        </Badge>
+                      ),
+                    },
+                    {
+                      key: "actions",
+                      header: "Ações",
+                      headerClassName: "text-right",
+                      className: "text-right",
+                      mobileRole: "actions",
+                      cell: (mod) => (
+                        <div className="flex items-center justify-end gap-1">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            title="Editar Módulo"
+                            aria-label={`Editar módulo ${mod.name}`}
+                            className="min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 lg:w-7 p-0"
+                            onClick={() => {
+                              setModalError(null);
+                              setModuleForm({
+                                id: mod.id,
+                                module_key: mod.module_key,
+                                name: mod.name,
+                                description: mod.description || "",
+                                status: (mod.status as any) || "active",
+                                release_channel: (mod.release_channel as any) || "stable",
+                              });
+                              setModuleModalOpen(true);
+                            }}
+                          >
+                            <Edit2 className="h-3.5 w-3.5 text-muted" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            title="Remover Módulo"
+                            aria-label={`Remover módulo ${mod.name}`}
+                            className="min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 lg:w-7 p-0 text-red hover:bg-red/10"
+                            onClick={async () => {
+                              if (!confirm(`Remover módulo "${mod.name}"?`)) return;
+                              const r = await deletePlatformModuleAction(mod.id);
+                              if (!r.success) setActionError(r.error);
+                              else await loadCatalog();
+                            }}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      ),
+                    },
+                  ]}
+                />
               </CardContent>
             </Card>
           )}
 
           {activeTab === "matrix" && (
             <Card>
-              <CardHeader className="pb-3">
-                <CardTitle>Matriz Padrão Plano × Módulo (platform_plan_modules)</CardTitle>
-                <p className="text-xs text-muted mt-0.5">Defina quais módulos vêm habilitados por padrão em cada plano.</p>
+              <CardHeader className="pb-3 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <CardTitle>Matriz Padrão Plano × Módulo (platform_plan_modules)</CardTitle>
+                  <p className="text-xs text-muted mt-0.5">
+                    Defina quais módulos vêm habilitados por padrão em cada plano e propague aos inquilinos ativos.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {plans.map((p) => (
+                    <Button
+                      key={`prop-${p.id}`}
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={busyModuleId === `prop:${p.id}`}
+                      onClick={async () => {
+                        setActionError(null);
+                        setBusyModuleId(`prop:${p.id}`);
+                        try {
+                          const r = await propagatePlanMatrixToTenantsAction(p.id);
+                          if (!r.success) setActionError(r.error);
+                          else await loadCatalog();
+                        } finally {
+                          setBusyModuleId(null);
+                        }
+                      }}
+                    >
+                      <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
+                      {busyModuleId === `prop:${p.id}` ? "Sincronizando..." : `Propagar ${p.name}`}
+                    </Button>
+                  ))}
+                </div>
               </CardHeader>
-              <CardContent className="p-0 overflow-x-auto">
-                <Table>
-                  <Thead>
-                    <Tr>
-                      <Th>Módulo</Th>
-                      {plans.map((p) => (
-                        <Th key={p.id} className="text-center">{p.name}</Th>
-                      ))}
-                    </Tr>
-                  </Thead>
-                  <Tbody>
-                    {modules.map((mod) => (
-                      <Tr key={mod.id}>
-                        <Td>
+              <CardContent className="p-3 md:p-0">
+                <ResponsiveTable
+                  data={modules}
+                  keyExtractor={(mod) => `matrix-${mod.id}`}
+                  emptyMessage="Nenhum módulo cadastrado para compor a matriz."
+                  columns={[
+                    {
+                      key: "module",
+                      header: "Módulo",
+                      mobileRole: "title",
+                      cell: (mod) => (
+                        <div>
                           <div className="font-semibold text-xs text-ink">{mod.name}</div>
                           <div className="text-[10px] font-mono text-muted">{mod.module_key}</div>
-                        </Td>
-                        {plans.map((p) => {
-                          const enabled = planModules.some(
-                            (pm) => pm.plan_id === p.id && pm.module_id === mod.id && pm.default_enabled
-                          );
-                          return (
-                            <Td key={p.id} className="text-center">
-                              <input
-                                type="checkbox"
-                                checked={enabled}
-                                onChange={async (e) => {
-                                  const r = await togglePlanModuleDefaultAction(p.id, mod.id, e.target.checked);
-                                  if (!r.success) setActionError(r.error);
-                                  else await loadCatalog();
-                                }}
-                                className="h-4 w-4 accent-green cursor-pointer"
-                              />
-                            </Td>
-                          );
-                        })}
-                      </Tr>
-                    ))}
-                  </Tbody>
-                </Table>
+                        </div>
+                      ),
+                    },
+                    ...plans.map((p) => ({
+                      key: p.id,
+                      header: p.name,
+                      headerClassName: "text-center",
+                      className: "md:text-center",
+                      mobileLabel: p.name,
+                      cell: (mod: DbModule) => {
+                        const enabled = planModules.some(
+                          (pm) => pm.plan_id === p.id && pm.module_id === mod.id && pm.default_enabled
+                        );
+                        return (
+                          <input
+                            type="checkbox"
+                            aria-label={`${mod.name} padrão em ${p.name}`}
+                            checked={enabled}
+                            onChange={async (e) => {
+                              const r = await togglePlanModuleDefaultAction(p.id, mod.id, e.target.checked);
+                              if (!r.success) setActionError(r.error);
+                              else await loadCatalog();
+                            }}
+                            className="h-5 w-5 lg:h-4 lg:w-4 accent-green cursor-pointer"
+                          />
+                        );
+                      },
+                    })),
+                  ]}
+                />
               </CardContent>
             </Card>
           )}

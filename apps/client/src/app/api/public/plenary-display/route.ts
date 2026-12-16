@@ -37,12 +37,24 @@ export async function GET(req: NextRequest) {
 
     const { data: chamberOrg } = await admin
       .from("organizations")
-      .select("id, name, slug, kind")
+      .select("id, name, slug, kind, status, platform_tenant_id")
       .eq("slug", slug)
       .maybeSingle();
 
-    if (!chamberOrg) {
-      return NextResponse.json({ error: "Câmara Municipal não encontrada." }, { status: 404 });
+    if (!chamberOrg || chamberOrg.status !== "active") {
+      return NextResponse.json({ error: "Câmara Municipal não encontrada ou temporariamente suspensa." }, { status: 404 });
+    }
+
+    if (chamberOrg.platform_tenant_id) {
+      const { data: cpTenant } = await admin
+        .schema("control_plane")
+        .from("platform_tenants")
+        .select("status")
+        .eq("id", chamberOrg.platform_tenant_id)
+        .maybeSingle();
+      if (cpTenant && cpTenant.status !== "active") {
+        return NextResponse.json({ error: "Câmara Municipal com contrato suspenso." }, { status: 403 });
+      }
     }
 
     let sessionRow: PlenarySession | null = null;

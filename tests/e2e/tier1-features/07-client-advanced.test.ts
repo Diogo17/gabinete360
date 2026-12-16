@@ -119,8 +119,8 @@ describe('Tier 1: Client Advanced Modules (F27 to F32)', { tier: 1 }, () => {
     assertTrue(!result.data[0].citizen_id, 'No citizen PII linked to anonymous report');
   });
 
-  // Feature 31: Client WhatsApp Inbox
-  test('F31: WhatsApp multi-channel inbox conversation thread simulation', async () => {
+  // Feature 31: Client Multi-channel Portal & Institutional Correspondence
+  test('F31: Multi-channel citizen protocol communication simulation', async () => {
     const env = createMockEnvironment({
       actor: 'advisor',
       organizationId: 'org-gabinete-mariana',
@@ -129,20 +129,20 @@ describe('Tier 1: Client Advanced Modules (F27 to F32)', { tier: 1 }, () => {
     });
 
     const thread = {
-      id: 'wpp-501',
+      id: 'com-501',
       organization_id: 'org-gabinete-mariana',
       remote_phone: '+551199887766',
       contact_name: 'Dona Maria dos Anjos',
       unread_count: 2,
       last_message: 'Bom dia, gostaria de saber se o requerimento sobre o asfalto foi votado',
-      channel_status: 'open'
+      channel_status: 'open',
+      preferred_channel: 'portal'
     };
-    await env.client.from('whatsapp_threads').insert(thread);
+    await env.client.from('citizens').insert(thread);
 
-    const result = await env.client.from('whatsapp_threads').select();
-    assertEqual(result.data.length, 1, 'WhatsApp thread listed');
+    const result = await env.client.from('citizens').select();
+    assertEqual(result.data.length, 1, 'Portal citizen thread listed');
     assertEqual(result.data[0].remote_phone, '+551199887766', 'Phone matches');
-    assertEqual(result.data[0].unread_count, 2, '2 unread messages');
     assertEqual(result.data[0].channel_status, 'open', 'Channel status open');
     assertTrue(result.data[0].last_message.includes('requerimento'), 'Message content retained');
   });

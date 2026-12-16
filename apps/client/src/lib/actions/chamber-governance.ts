@@ -716,15 +716,33 @@ export async function registerChamberCouncilorAction(
       }
 
       const modulesRes = await cpAdminQuery<any[]>(adminClient, "platform_modules", (t) =>
-        t.select("id")
+        t.select("id, status")
       );
+      let enabledIds = new Set<string>();
+      let hasMatrix = false;
+      if (planRes.data?.id) {
+        const pmRes = await cpAdminQuery<any[]>(adminClient, "platform_plan_modules", (t) =>
+          t.select("module_id, default_enabled").eq("plan_id", planRes.data.id)
+        );
+        if ((pmRes.data ?? []).length > 0) {
+          hasMatrix = true;
+          enabledIds = new Set(
+            (pmRes.data ?? [])
+              .filter((row: any) => row.default_enabled === true)
+              .map((row: any) => row.module_id)
+          );
+        }
+      }
       if ((modulesRes.data ?? []).length > 0) {
         await cpAdminQuery(adminClient, "tenant_module_entitlements", (t) =>
           t.upsert(
             (modulesRes.data ?? []).map((m: any) => ({
               tenant_id: newTenantId,
               module_id: m.id,
-              status: "enabled",
+              status:
+                !hasMatrix || (m.status === "active" && enabledIds.has(m.id))
+                  ? "enabled"
+                  : "disabled",
               version: 1,
               updated_by: actorPlatformAdminId,
             })),

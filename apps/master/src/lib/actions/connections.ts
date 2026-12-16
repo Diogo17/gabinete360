@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { createAdminClient, createClient } from "../supabase/server";
+import { cpQuery } from "../supabase/control-plane";
 import { findActiveMasterAdmin } from "../auth/master-admin";
 import { hasMasterPermission, logPlatformAuditEvent, MASTER_PERMISSIONS } from "../rbac";
 import { ensureOrganizationOperationalDefaults } from "./provision-helpers";
@@ -161,8 +162,24 @@ export async function upsertConnectionConfig(input: ConnectionConfigInput) {
         parliamentarianName: input.parliamentarianName?.trim() || null,
         portalSlug: cleanSlug,
       });
+
+      const linkedTenantId = input.platformTenantId || data?.platform_tenant_id || null;
+      if (input.organizationId && linkedTenantId) {
+        const tenantStatus = (input.status || data.status) === "suspended" ? "suspended" : "active";
+        await cpQuery(supabase, "platform_tenants", (t) =>
+          t
+            .update({
+              name: input.name.trim(),
+              slug: cleanSlug,
+              status: tenantStatus,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", linkedTenantId)
+        );
+      }
     }
 
+    revalidatePath("/tenants");
     await logPlatformAuditEvent({
       actorAdminId: auth.adminId,
       action: input.organizationId ? "organization.update" : "organization.create",

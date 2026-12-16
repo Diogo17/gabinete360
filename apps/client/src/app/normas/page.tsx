@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { ClientShell } from "../../components/client-shell";
+import { useOrganization } from "../../lib/tenant/context";
 import { NormMarkupRenderer } from "../../components/norm-markup-renderer";
 import {
   createNormArticleNodeAction,
@@ -90,6 +91,7 @@ function getEffectiveMarkupAsOf(node: NormNode, asOfDate: string): {
 }
 
 function NormasVivasContent() {
+  const { organization } = useOrganization();
   const searchParams = useSearchParams();
   const paramDocId = searchParams.get("doc");
   const paramNodeId = searchParams.get("node");
@@ -99,6 +101,7 @@ function NormasVivasContent() {
   const [activeDoc, setActiveDoc] = useState<NormDocument | null>(null);
   const [nodes, setNodes] = useState<NormNode[]>([]);
   const [recentChanges, setRecentChanges] = useState<TimelineChangeItem[]>([]);
+  const [canManageNorms, setCanManageNorms] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
@@ -136,7 +139,7 @@ function NormasVivasContent() {
   const loadDocuments = useCallback(async () => {
     setLoading(true);
     setError(null);
-    const res = await listNormDocumentsAction();
+    const res = await listNormDocumentsAction(organization?.id);
     if (!res.success) {
       setError(res.error || "Não foi possível carregar as normas consolidadas.");
       setLoading(false);
@@ -144,10 +147,11 @@ function NormasVivasContent() {
     }
     const docs = res.documents ?? [];
     setDocuments(docs);
+    setCanManageNorms(Boolean(res.canManageNorms));
     const chosenId =
       (paramDocId && docs.some((d) => d.id === paramDocId) ? paramDocId : docs[0]?.id) || "";
     setActiveDocId(chosenId);
-  }, [paramDocId]);
+  }, [organization?.id, paramDocId]);
 
   useEffect(() => {
     void loadDocuments();
@@ -304,7 +308,7 @@ function NormasVivasContent() {
           >
             <Search className="h-3.5 w-3.5 mr-1" /> Busca Rápida (Ctrl+K)
           </Button>
-          {activeDocId && (
+          {activeDocId && canManageNorms && (
             <Button
               type="button"
               variant="primary"
@@ -565,24 +569,26 @@ function NormasVivasContent() {
                             >
                               <History className="h-3 w-3 mr-1" /> Histórico ({n.versions?.length || 1})
                             </Button>
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="sm"
-                              className="h-7 text-[11px] border-green/40 text-green"
-                              onClick={() => {
-                                setAmendTarget(n);
-                                setAmendForm({
-                                  changeKind: "redacao_dada",
-                                  amendingNormTitle: "",
-                                  effectiveDate: new Date().toISOString().slice(0, 10),
-                                  changeSummary: "",
-                                  newText: n.clean_text || "",
-                                });
-                              }}
-                            >
-                              <Edit3 className="h-3 w-3 mr-1" /> Alterar / Revogar
-                            </Button>
+                            {canManageNorms && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="sm"
+                                className="h-7 text-[11px] border-green/40 text-green"
+                                onClick={() => {
+                                  setAmendTarget(n);
+                                  setAmendForm({
+                                    changeKind: "redacao_dada",
+                                    amendingNormTitle: "",
+                                    effectiveDate: new Date().toISOString().slice(0, 10),
+                                    changeSummary: "",
+                                    newText: n.clean_text || "",
+                                  });
+                                }}
+                              >
+                                <Edit3 className="h-3 w-3 mr-1" /> Alterar / Revogar
+                              </Button>
+                            )}
                           </div>
                         </div>
 

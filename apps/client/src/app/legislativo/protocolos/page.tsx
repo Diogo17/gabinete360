@@ -80,10 +80,12 @@ const DEADLINE_LABELS: Record<DeadlineType, string> = {
 };
 
 export default function ProtocolosPage() {
-  const { organization, role, isLoading: isOrgLoading } = useOrganization();
-  const isLeader =
-    role === "parliamentarian" || role === "chief_of_staff" || role === "owner" || role === "admin";
+  const { organization, role, isLeadership, canManageChamber, isLoading: isOrgLoading } = useOrganization();
+  const isLeader = isLeadership || canManageChamber || role === "legislative_clerk";
   const [protocols, setProtocols] = useState<ProtocolRow[]>([]);
+  const [page, setPage] = useState(1);
+  const [totalProtocols, setTotalProtocols] = useState(0);
+  const PROTOCOL_PAGE_SIZE = 20;
   const [documents, setDocuments] = useState<DocumentOption[]>([]);
   const [recipients, setRecipients] = useState<RecipientOption[]>([]);
   const [loading, setLoading] = useState(true);
@@ -126,13 +128,16 @@ export default function ProtocolosPage() {
     setLoading(true);
     setLoadError(null);
     const supabase = createClient();
+    const from = (page - 1) * PROTOCOL_PAGE_SIZE;
+    const to = from + PROTOCOL_PAGE_SIZE - 1;
 
     const [protoRes, docsRes, recRes] = await Promise.all([
       supabase
         .from("document_protocols")
-        .select("*")
+        .select("*", { count: "exact" })
         .eq("organization_id", organization.id)
-        .order("created_at", { ascending: false }),
+        .order("created_at", { ascending: false })
+        .range(from, to),
       supabase
         .from("legislative_items")
         .select("id, number, title")
@@ -153,14 +158,13 @@ export default function ProtocolosPage() {
     }
 
     const docList = (docsRes.data ?? []) as DocumentOption[];
+    setTotalProtocols(protoRes.count ?? (protoRes.data?.length ?? 0));
     setProtocols((protoRes.data ?? []) as ProtocolRow[]);
     setDocuments(docList);
     setRecipients((recRes.data ?? []) as RecipientOption[]);
-    if (!documentId && docList[0]?.id) {
-      setDocumentId(docList[0].id);
-    }
+    setDocumentId((prev) => prev || docList[0]?.id || "");
     setLoading(false);
-  }, [organization?.id, isOrgLoading, documentId]);
+  }, [organization?.id, isOrgLoading, page]);
 
   useEffect(() => {
     void loadData();
@@ -466,6 +470,7 @@ export default function ProtocolosPage() {
             description="Registre envios e recibos das proposituras do mandato para acompanhar prazos regimentais e respostas."
           />
         ) : (
+          <>
           <div className="space-y-3">
             {filteredProtocols.map((item) => {
               const doc = docMap.get(item.document_id);
@@ -543,6 +548,22 @@ export default function ProtocolosPage() {
               );
             })}
           </div>
+          {totalProtocols > PROTOCOL_PAGE_SIZE && (
+            <div className="flex items-center justify-between pt-2 text-xs text-muted">
+              <span>
+                Página {page} de {Math.max(1, Math.ceil(totalProtocols / PROTOCOL_PAGE_SIZE))} ({totalProtocols} protocolos)
+              </span>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                  Anterior
+                </Button>
+                <Button variant="outline" size="sm" disabled={page >= Math.ceil(totalProtocols / PROTOCOL_PAGE_SIZE)} onClick={() => setPage((p) => p + 1)}>
+                  Próxima
+                </Button>
+              </div>
+            </div>
+          )}
+        </>
         )}
       </div>
 

@@ -34,7 +34,7 @@ describe('Tier 1: Client Operational Core Modules (F22 to F26)', { tier: 1 }, ()
       display_name: 'João Pereira da Silva',
       email: 'joao.pereira@gmail.com',
       phone: '+55 11 98765-4321',
-      preferred_channel: 'whatsapp',
+      preferred_channel: 'phone',
       neighborhood: 'Vila Mariana'
     };
 
@@ -43,7 +43,7 @@ describe('Tier 1: Client Operational Core Modules (F22 to F26)', { tier: 1 }, ()
 
     assertEqual(result.data.length, 1, 'Citizen registered in tenant CRM');
     assertEqual(result.data[0].display_name, 'João Pereira da Silva', 'Citizen name matches');
-    assertEqual(result.data[0].preferred_channel, 'whatsapp', 'Preferred channel is WhatsApp');
+    assertEqual(result.data[0].preferred_channel, 'phone', 'Preferred channel is Phone');
     assertEqual(result.data[0].neighborhood, 'Vila Mariana', 'Neighborhood matches');
     assertEqual(result.data[0].organization_id, 'org-gabinete-mariana', 'Scoped to cabinet org');
   });

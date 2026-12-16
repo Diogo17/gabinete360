@@ -34,8 +34,7 @@ import {
 import { type DemoAgendaEvent } from "../../lib/types/domain";
 
 export default function AgendaPage() {
-  const { organization, parliamentaryProfile, role } = useOrganization();
-  const isLeader = role === "parliamentarian" || role === "chief_of_staff" || role === "owner" || role === "admin";
+  const { organization, parliamentaryProfile, isLeadership: isLeader } = useOrganization();
   const [events, setEvents] = useState<DemoAgendaEvent[]>([]);
   const [typeFilter, setTypeFilter] = useState("all");
   const [viewMode, setViewMode] = useState<"month" | "week" | "list">("month");

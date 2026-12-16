@@ -1,16 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { requireApiOrgModule } from "@/lib/tenant/api-guard";
 
 export async function GET(req: NextRequest) {
   try {
     const supabase = await createClient();
-    const {
-      data: { user },
-      error: authErr,
-    } = await supabase.auth.getUser();
-    if (authErr || !user) {
-      return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
-    }
+    const guard = await requireApiOrgModule({
+      supabase,
+      req,
+      moduleKey: "legislative",
+    });
+    if (!guard.ok) return guard.response;
 
     const q = (req.nextUrl.searchParams.get("q") || "").trim();
     const normCode = (req.nextUrl.searchParams.get("normCode") || "").trim().toUpperCase();

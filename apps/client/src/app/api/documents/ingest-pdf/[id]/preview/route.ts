@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient as createAdminSupabase } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
+import { requireApiOrgModule } from "@/lib/tenant/api-guard";
 
 function getAdminSupabase() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -36,6 +37,13 @@ export async function GET(
   if (!row) {
     return NextResponse.json({ error: "Documento não encontrado ou sem permissão." }, { status: 404 });
   }
+
+  const guard = await requireApiOrgModule({
+    supabase,
+    preferredOrgId: row.organization_id as string,
+    moduleKey: "legislative",
+  });
+  if (!guard.ok) return guard.response;
 
   const storageClient = getAdminSupabase() ?? supabase;
   const { data: blob, error: dlErr } = await storageClient.storage

@@ -32,7 +32,7 @@ export const citizenSchema = z.object({
     .refine((val) => PHONE_REGEX.test(val), {
       message: "Telefone inválido",
     }),
-  preferred_channel: z.enum(["whatsapp", "email", "phone", "in_person"]),
+  preferred_channel: z.enum(["email", "phone", "in_person", "portal"]),
   neighborhood: z
     .string()
     .trim()
@@ -497,6 +497,24 @@ export const plenaryVoteInputSchema = z.object({
   asTiebreak: z.boolean().optional(),
   councilorIdOverride: UUID_STRING.optional().nullable(),
   pin: z.string().trim().max(12).optional().nullable(),
+});
+
+export const plenarySpeakerInputSchema = z.object({
+  speakerId: UUID_STRING.optional().nullable(),
+  councilorId: UUID_STRING.optional().nullable(),
+  speakerName: z.string().trim().max(160).optional().nullable(),
+  speechKind: z
+    .enum([
+      "grande_expediente",
+      "questao_de_ordem",
+      "discussao_geral",
+      "discussao_especial",
+      "aparte",
+      "explicacao_pessoal",
+    ])
+    .optional(),
+  allocatedSeconds: z.number().int().min(30).max(3600).optional(),
+  topic: z.string().trim().max(500).optional().nullable(),
 });
 
 export const officialBookEntrySchema = z.object({

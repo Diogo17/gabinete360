@@ -1204,7 +1204,7 @@ export default function ChamberVereadoresPage() {
             <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <Input
-                  label="Telefone / WhatsApp Institucional"
+                  label="Telefone Institucional"
                   placeholder="(38) 99999-9999"
                   value={newForm.phone}
                   onChange={(e) => setNewForm({ ...newForm, phone: e.target.value })}
@@ -1545,7 +1545,7 @@ export default function ChamberVereadoresPage() {
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <Input
-                  label="Telefone / WhatsApp"
+                  label="Telefone"
                   value={editForm.phone}
                   onChange={(e) => setEditForm({ ...editForm, phone: e.target.value })}
                 />

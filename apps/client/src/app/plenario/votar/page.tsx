@@ -91,16 +91,17 @@ function TerminalVotacaoContent() {
     listPlenarySessionsAction(organization.id).then((res) => {
       if (res.success && res.sessions) {
         setSessions(res.sessions);
-        if (!selectedSessionId) {
+        setSelectedSessionId((prev) => {
+          if (prev) return prev;
           const live =
-            res.sessions.find((s) => s.status === "in_voting" || s.status === "open") ||
-            res.sessions[0];
-          if (live) setSelectedSessionId(live.id);
-        }
+            res.sessions?.find((s) => s.status === "in_voting" || s.status === "open") ||
+            res.sessions?.[0];
+          return live?.id ?? "";
+        });
       }
       if (!res.sessions?.length) setLoading(false);
     });
-  }, [organization?.id, selectedSessionId]);
+  }, [organization?.id]);
 
   const loadBundle = useCallback(async () => {
     if (!selectedSessionId) return;

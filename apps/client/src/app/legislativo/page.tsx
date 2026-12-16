@@ -78,14 +78,8 @@ interface LegislativeRow {
 
 export default function LegislativoPage() {
   const router = useRouter();
-  const { organization, parliamentaryProfile, profile, role } = useOrganization();
-  const isLeader =
-    role === "parliamentarian" ||
-    role === "chief_of_staff" ||
-    role === "owner" ||
-    role === "admin" ||
-    role === "president" ||
-    role === "legislative_clerk";
+  const { organization, parliamentaryProfile, profile, role, isLeadership, canManageChamber } = useOrganization();
+  const isLeader = isLeadership || canManageChamber || role === "legislative_clerk";
   const [items, setItems] = useState<LegislativeRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [filterFamily, setFilterFamily] = useState<"all" | DocumentFamily>("all");

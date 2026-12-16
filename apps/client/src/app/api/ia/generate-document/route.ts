@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { checkRateLimitAsync } from "@/lib/rate-limit";
-import { isModuleEnabledForOrganization } from "@/lib/tenant/entitlements";
+import { requireApiOrgModule } from "@/lib/tenant/api-guard";
 import { callGeminiText, extractJsonObject } from "@/lib/ai/gemini-client";
 import {
   findRelevantJanuariaArticles,
@@ -300,15 +300,6 @@ function buildNormativeFallbackDocument(params: {
 export async function POST(req: NextRequest) {
   try {
     const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
-    }
-
     const rawBody = await req.json().catch(() => null);
     const parsed = GenerateDocumentSchema.safeParse(rawBody);
     if (!parsed.success) {
@@ -320,29 +311,15 @@ export async function POST(req: NextRequest) {
 
     const input = parsed.data;
 
-    let membershipQuery = supabase
-      .from("memberships")
-      .select("organization_id, role, status")
-      .eq("user_id", user.id)
-      .eq("status", "active");
+    const guard = await requireApiOrgModule({
+      supabase,
+      req,
+      preferredOrgId: input.organizationId,
+      moduleKey: "assistive_ai",
+    });
+    if (!guard.ok) return guard.response;
 
-    if (input.organizationId) {
-      membershipQuery = membershipQuery.eq("organization_id", input.organizationId);
-    }
-
-    const { data: membership, error: memberError } = await membershipQuery
-      .order("created_at", { ascending: true })
-      .limit(1)
-      .maybeSingle();
-
-    if (memberError || !membership) {
-      return NextResponse.json(
-        { error: "Vínculo ativo com o gabinete não encontrado." },
-        { status: 403 }
-      );
-    }
-
-    const orgId = membership.organization_id as string;
+    const { user, organizationId: orgId } = guard;
 
     const rateLimit = await checkRateLimitAsync(`ia:generate-doc:${orgId}:${user.id}`, {
       windowMs: 10 * 60 * 1000,
@@ -352,14 +329,6 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { error: "Limite de gerações atingido temporariamente. Aguarde alguns minutos." },
         { status: 429 }
-      );
-    }
-
-    const aiEnabled = await isModuleEnabledForOrganization(orgId, "assistive_ai");
-    if (!aiEnabled) {
-      return NextResponse.json(
-        { error: "Módulo de IA Assistiva não habilitado para este gabinete." },
-        { status: 403 }
       );
     }
 

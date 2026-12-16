@@ -1,8 +1,13 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import dns from "node:dns/promises";
 import { cpQuery, requireVerifiedMasterContext } from "../supabase/control-plane";
 import { MASTER_PERMISSIONS, logPlatformAuditEvent } from "../rbac";
+import {
+  deleteOperationalOrganizationCascade,
+  syncOrganizationOperationalStatus,
+} from "./provision-helpers";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -48,10 +53,11 @@ export async function archiveOrDeleteTenantAction(
     }
 
     if (tenant.external_runtime_org_id) {
-      await adminClient
-        .from("organizations")
-        .update({ status: "suspended" })
-        .eq("id", tenant.external_runtime_org_id);
+      await syncOrganizationOperationalStatus(
+        adminClient,
+        tenant.external_runtime_org_id,
+        "suspended"
+      );
     }
 
     await logPlatformAuditEvent({
@@ -89,7 +95,20 @@ export async function archiveOrDeleteTenantAction(
     };
   }
 
-  // Remove dependências filhas de forma segura (incluindo jobs de provisionamento confirmados)
+  if (tenant.external_runtime_org_id) {
+    const cascadeRes = await deleteOperationalOrganizationCascade(
+      adminClient,
+      tenant.external_runtime_org_id
+    );
+    if (!cascadeRes.ok) {
+      return {
+        success: false as const,
+        error: cascadeRes.error || "Não foi possível excluir a organização operacional vinculada.",
+      };
+    }
+  }
+
+  // Remove dependências filhas de Control Plane somente após confirmar exclusão operacional
   await Promise.all([
     cpQuery(adminClient, "platform_tenant_contacts", (t) => t.delete().eq("tenant_id", tenantId)),
     cpQuery(adminClient, "tenant_domains", (t) => t.delete().eq("tenant_id", tenantId)),
@@ -98,10 +117,6 @@ export async function archiveOrDeleteTenantAction(
     cpQuery(adminClient, "platform_environments", (t) => t.delete().eq("tenant_id", tenantId)),
     cpQuery(adminClient, "tenant_provisioning_jobs", (t) => t.delete().eq("tenant_id", tenantId)),
   ]);
-
-  if (tenant.external_runtime_org_id) {
-    await adminClient.from("organizations").delete().eq("id", tenant.external_runtime_org_id);
-  }
 
   const delRes = await cpQuery(adminClient, "platform_tenants", (t) =>
     t.delete().eq("id", tenantId)
@@ -267,12 +282,65 @@ export async function verifyTenantDomainAction(tenantId: string, domainId: strin
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient, admin } = auth.ctx;
+  const domainRowRes = await cpQuery<any>(adminClient, "tenant_domains", (t) =>
+    t.select("*").eq("id", domainId).eq("tenant_id", tenantId).maybeSingle()
+  );
+  if (domainRowRes.error || !domainRowRes.data) {
+    return { success: false as const, error: "Domínio não localizado." };
+  }
+
+  const hostname = String(domainRowRes.data.hostname || "").toLowerCase().trim();
+  const isManagedPlatformHost =
+    hostname.endsWith(".gabinete360.com.br") || hostname.endsWith(".localhost");
+
+  let dnsVerified = isManagedPlatformHost;
+  let verificationMethod = isManagedPlatformHost ? "managed_subdomain" : "pending_dns";
+
+  if (!isManagedPlatformHost) {
+    try {
+      const cnameRecords = await dns.resolveCname(hostname).catch(() => []);
+      if (cnameRecords.some((c) => c.toLowerCase().includes("gabinete360"))) {
+        dnsVerified = true;
+        verificationMethod = "cname";
+      } else {
+        const txtRecords = await dns.resolveTxt(`_gabinete360.${hostname}`).catch(() => []);
+        const expectedToken = String(domainRowRes.data.verification_token || "").trim();
+        if (
+          txtRecords.flat().some((entry) =>
+            expectedToken ? entry.includes(expectedToken) : entry.includes("gabinete360")
+          )
+        ) {
+          dnsVerified = true;
+          verificationMethod = "txt";
+        }
+      }
+    } catch {
+      dnsVerified = false;
+    }
+  }
+
   const nowIso = new Date().toISOString();
+  if (!dnsVerified) {
+    await cpQuery(adminClient, "tenant_domains", (t) =>
+      t
+        .update({
+          verification_status: "failed",
+          certificate_status: "pending",
+        })
+        .eq("id", domainId)
+        .eq("tenant_id", tenantId)
+    );
+    return {
+      success: false as const,
+      error: `DNS ainda não aponta para o Gabinete 360°. Configure CNAME para cname.gabinete360.com.br ou registro TXT em _gabinete360.${hostname}.`,
+    };
+  }
+
   const res = await cpQuery<any>(adminClient, "tenant_domains", (t) =>
     t
       .update({
         verification_status: "verified",
-        certificate_status: "active",
+        certificate_status: "issued",
         verified_at: nowIso,
       })
       .eq("id", domainId)
@@ -291,7 +359,7 @@ export async function verifyTenantDomainAction(tenantId: string, domainId: strin
     resourceType: "tenant_domains",
     resourceId: domainId,
     tenantId,
-    metadata: { hostname: res.data?.hostname },
+    metadata: { hostname: res.data?.hostname, method: verificationMethod },
   });
 
   revalidatePath("/clientes");

@@ -39,12 +39,27 @@ assert.equal(
   "SEC-003 regression: hardcoded organization_id fallback detected"
 );
 
-// SEC-004: Signature request must check memberships and persist to signature_requests
+const apiGuard = read("apps/client/src/lib/tenant/api-guard.ts");
+const rbacRoles = read("apps/client/src/lib/rbac/roles.ts");
+assert.equal(
+  apiGuard.includes('.from("memberships")') &&
+    apiGuard.includes("gabinete360_org_id") &&
+    apiGuard.includes("requireModuleEnabled") &&
+    apiGuard.includes("isOrganizationActive") &&
+    apiGuard.includes("isLeadershipRole") &&
+    rbacRoles.includes('"parliamentarian"') &&
+    rbacRoles.includes('"chief_of_staff"') &&
+    rbacRoles.includes('"president"'),
+  true,
+  "SEC-API-GUARD regression: shared requireApiOrgModule must enforce active org, memberships, module entitlements, and leadership roles"
+);
+
+// SEC-004: Signature request must enforce legislative org membership guard and persist to signature_requests
 const signatureRequest = read("apps/client/src/app/api/signature/request/route.ts");
 assert.equal(
-  signatureRequest.includes('.from("memberships")') || signatureRequest.includes(".from('memberships')"),
+  signatureRequest.includes("requireApiOrgModule") && signatureRequest.includes("'legislative'"),
   true,
-  "SEC-004 regression: membership check missing in /api/signature/request"
+  "SEC-004 regression: membership/legislative guard missing in /api/signature/request"
 );
 assert.equal(
   signatureRequest.includes("signature_requests"),
@@ -52,20 +67,22 @@ assert.equal(
   "SEC-004 regression: persistence to signature_requests missing"
 );
 
-// SEC-005: IA assist must check memberships
+// SEC-005: IA assist must check assistive_ai guard on ALL actions (no daily_summary bypass)
 const iaAssist = read("apps/client/src/app/api/ia/assist/route.ts");
 assert.equal(
-  iaAssist.includes('.from("memberships")'),
+  iaAssist.includes("requireApiOrgModule") &&
+    iaAssist.includes('"assistive_ai"') &&
+    !iaAssist.includes('action !== "daily_summary"'),
   true,
-  "SEC-005 regression: membership check missing in /api/ia/assist"
+  "SEC-005 regression: strict assistive_ai guard missing or bypassed in /api/ia/assist"
 );
 
-// SEC-006: IA caption must check memberships
+// SEC-006: IA caption must check memberships & assistive_ai guard
 const iaCaption = read("apps/client/src/app/api/ia/caption/route.ts");
 assert.equal(
-  iaCaption.includes('.from("memberships")'),
+  iaCaption.includes("requireApiOrgModule") && iaCaption.includes('"assistive_ai"'),
   true,
-  "SEC-006 regression: membership check missing in /api/ia/caption"
+  "SEC-006 regression: membership/module check missing in /api/ia/caption"
 );
 
 // SEC-007: Next.js security headers (CSP, X-Frame-Options, HSTS, nosniff) in client and master
@@ -121,14 +138,15 @@ for (const instrPath of ["apps/client/src/instrumentation.ts", "apps/master/src/
   );
 }
 
-// SEC-010: LGPD Art. 18 endpoint must isolate by organization_id and require ADMIN_ROLES for anonymization
+// SEC-010: LGPD Art. 18 endpoint must isolate by organization_id and require leadership for anonymization
 const lgpdRoute = read("apps/client/src/app/api/lgpd/citizen-rights/route.ts");
 assert.equal(
-  lgpdRoute.includes('.from("memberships")') &&
+  lgpdRoute.includes("requireApiOrgModule") &&
+    lgpdRoute.includes('"crm"') &&
     lgpdRoute.includes("organization_id") &&
-    lgpdRoute.includes("ADMIN_ROLES"),
+    lgpdRoute.includes("requireLeadership: true"),
   true,
-  "SEC-010 regression: tenant isolation or ADMIN_ROLES check missing in /api/lgpd/citizen-rights"
+  "SEC-010 regression: tenant isolation or leadership guard missing in /api/lgpd/citizen-rights"
 );
 
 // SEC-011: No hardcoded Supabase fallback credentials or Evolution tokens in app code
@@ -248,21 +266,24 @@ assert.equal(
 // SEC-017: Segregated whistleblower vault (/api/reports, /api/reports/[id]/access) & briefing enum fix
 const reportsRoute = read("apps/client/src/app/api/reports/route.ts");
 assert.equal(
-  reportsRoute.includes('.from("memberships")') &&
-    reportsRoute.includes("ADMIN_ROLES") &&
+  reportsRoute.includes("requireApiOrgModule") &&
+    reportsRoute.includes('"reports_vault"') &&
+    reportsRoute.includes("isLeadership") &&
     reportsRoute.includes('intakeMode === "identified"') &&
     reportsRoute.includes("unlocked_payload"),
   true,
-  "SEC-017 regression: /api/reports must enforce memberships, ADMIN_ROLES, and anonymous PII protection"
+  "SEC-017 regression: /api/reports must enforce memberships, reports_vault module, leadership RBAC, and anonymous PII protection"
 );
 const reportsAccessRoute = read("apps/client/src/app/api/reports/[id]/access/route.ts");
 assert.equal(
-  reportsAccessRoute.includes("ADMIN_ROLES") &&
+  reportsAccessRoute.includes("requireApiOrgModule") &&
+    reportsAccessRoute.includes('"reports_vault"') &&
+    reportsAccessRoute.includes("requireLeadership: true") &&
     reportsAccessRoute.includes("report_access_grants") &&
     reportsAccessRoute.includes("revoked_at") &&
     reportsAccessRoute.includes('.from("reports")'),
   true,
-  "SEC-017 regression: /api/reports/[id]/access must enforce ADMIN_ROLES, audit grants, RLS check, and revocation"
+  "SEC-017 regression: /api/reports/[id]/access must enforce leadership RBAC, reports_vault module, audit grants, RLS check, and revocation"
 );
 const iaBriefingRoute = read("apps/client/src/app/api/ia/briefing/route.ts");
 assert.equal(
@@ -378,8 +399,9 @@ const clientShell = read("apps/client/src/components/client-shell.tsx");
 assert.equal(
   entHelper.includes("tenant_module_entitlements") &&
     entHelper.includes("isModuleEnabledForOrganization") &&
+    entHelper.includes("requireModuleEnabled") &&
     entRoute.includes("memberships") &&
-    iaAssist.includes("isModuleEnabledForOrganization") &&
+    iaAssist.includes('"assistive_ai"') &&
     clientShell.includes("isModuleEnabled"),
   true,
   "SEC-024 regression: Control Plane entitlements must be verified via active membership and enforced in server APIs & ClientShell"
@@ -388,7 +410,9 @@ assert.equal(
 // SEC-025: Delegated OP-05 vault access & report status transitions must enforce active org leadership
 const reportsIdRoute = read("apps/client/src/app/api/reports/[id]/route.ts");
 assert.equal(
-  reportsIdRoute.includes("ADMIN_ROLES") &&
+  reportsIdRoute.includes("requireLeadership: true") &&
+    reportsIdRoute.includes("requireApiOrgModule") &&
+    reportsIdRoute.includes('"reports_vault"') &&
     reportsIdRoute.includes("memberships") &&
     reportsIdRoute.includes("expires_at") &&
     reportsIdRoute.includes("report_access_grants"),
@@ -415,9 +439,10 @@ const crmCitizenRoute = read("apps/client/src/app/api/crm/citizen/[id]/route.ts"
 const publicIntakeRoute = read("apps/client/src/app/api/public/intake/route.ts");
 const intakeGetSection = publicIntakeRoute.split("export async function POST")[0] || "";
 assert.equal(
-  territorialRoute.includes("gabinete360_org_id") &&
-    territorialRoute.includes("memberships") &&
-    crmCitizenRoute.includes("gabinete360_org_id") &&
+  territorialRoute.includes("requireApiOrgModule") &&
+    territorialRoute.includes('"demands"') &&
+    crmCitizenRoute.includes("requireApiOrgModule") &&
+    crmCitizenRoute.includes('"crm"') &&
     crmCitizenRoute.includes("organization_id") &&
     intakeGetSection.includes("protocol, status, created_at, updated_at") &&
     !intakeGetSection.includes("citizens") &&
@@ -447,9 +472,8 @@ for (const [label, src] of [
   ["/api/ia/speech", speechRoute],
 ] as const) {
   assert.equal(
-    src.includes("supabase.auth.getUser") &&
-      src.includes('.from("memberships")') &&
-      src.includes('isModuleEnabledForOrganization(orgId, "assistive_ai")') &&
+    src.includes("requireApiOrgModule") &&
+      src.includes('"assistive_ai"') &&
       src.includes("checkRateLimitAsync"),
     true,
     `SEC-029 regression: ${label} missing auth, memberships, entitlement, or rate-limit guard`

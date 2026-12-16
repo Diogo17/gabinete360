@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import { checkRateLimitAsync } from '@/lib/rate-limit';
 import { withSpan } from '@/lib/telemetry';
+import { requireApiOrgModule } from '@/lib/tenant/api-guard';
 import {
   computeDocumentHash,
   createChainedAuditEvent,
@@ -54,18 +55,6 @@ function normalizeSignatureLevel(
 export async function POST(req: NextRequest) {
   try {
     const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: 'Não autorizado. Autentique-se para solicitar assinatura.' },
-        { status: 401 }
-      );
-    }
-
     const body = await req.json();
     const parsed = SignatureRequestSchema.safeParse(body);
     if (!parsed.success) {
@@ -79,20 +68,14 @@ export async function POST(req: NextRequest) {
       parsed.data;
     const normalizedLevel = normalizeSignatureLevel(requestedLevel);
 
-    const { data: membership } = await supabase
-      .from('memberships')
-      .select('id, role')
-      .eq('organization_id', organizationId)
-      .eq('user_id', user.id)
-      .eq('status', 'active')
-      .maybeSingle();
-
-    if (!membership) {
-      return NextResponse.json(
-        { error: 'Acesso negado a este gabinete.' },
-        { status: 403 }
-      );
-    }
+    const guard = await requireApiOrgModule({
+      supabase,
+      req,
+      preferredOrgId: organizationId,
+      moduleKey: 'legislative',
+    });
+    if (!guard.ok) return guard.response;
+    const { user, membership } = guard;
 
     const rateLimit = await checkRateLimitAsync(`signature:request:${organizationId}:${user.id}`, {
       windowMs: 60 * 1000,

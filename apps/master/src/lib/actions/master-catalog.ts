@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { cpQuery, requireVerifiedMasterContext } from "../supabase/control-plane";
 import { MASTER_PERMISSIONS, logPlatformAuditEvent } from "../rbac";
+import { syncDefaultEntitlementsForTenant } from "./provision-helpers";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -208,4 +209,41 @@ export async function togglePlanModuleDefaultAction(
 
   revalidatePath("/planos");
   return { success: true as const, data: res.data };
+}
+
+export async function propagatePlanMatrixToTenantsAction(planId: string) {
+  if (!UUID_REGEX.test(planId)) return { success: false as const, error: "Plano inválido." };
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.PLANS_MANAGE);
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient, admin } = auth.ctx;
+  const subsRes = await cpQuery<any[]>(adminClient, "tenant_subscriptions", (t) =>
+    t.select("tenant_id, status").eq("plan_id", planId)
+  );
+  if (subsRes.error) return { success: false as const, error: subsRes.error.message };
+
+  const tenantIds = Array.from(
+    new Set(
+      (subsRes.data ?? [])
+        .filter((s) => !["cancelled", "canceled"].includes(String(s.status || "").toLowerCase()))
+        .map((s) => s.tenant_id as string)
+        .filter(Boolean)
+    )
+  );
+
+  for (const tenantId of tenantIds) {
+    await syncDefaultEntitlementsForTenant(adminClient, tenantId, planId, admin.id);
+  }
+
+  await logPlatformAuditEvent({
+    actorAdminId: admin.id,
+    action: "plan.module_matrix.propagate",
+    resourceType: "platform_plan_modules",
+    resourceId: planId,
+    metadata: { plan_id: planId, synced_tenants: tenantIds.length },
+  });
+
+  revalidatePath("/planos");
+  revalidatePath("/tenants");
+  return { success: true as const, syncedCount: tenantIds.length };
 }

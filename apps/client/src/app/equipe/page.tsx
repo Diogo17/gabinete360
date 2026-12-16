@@ -36,14 +36,13 @@ export default function EquipePage() {
     organization,
     membership: currentMembership,
     role: currentUserRole,
+    isLeadership: isLeader,
     refreshMembership,
   } = useOrganization();
-  const isLeader =
-    currentUserRole === "parliamentarian" ||
-    currentUserRole === "chief_of_staff" ||
-    currentUserRole === "owner" ||
-    currentUserRole === "admin";
   const [members, setMembers] = useState<TeamRow[]>([]);
+  const [page, setPage] = useState(1);
+  const [totalMembers, setTotalMembers] = useState(0);
+  const PAGE_SIZE = 20;
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
   const [editingMember, setEditingMember] = useState<TeamRow | null>(null);
   const [editName, setEditName] = useState("");
@@ -61,19 +60,48 @@ export default function EquipePage() {
   // Invite Form State
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
-  const [roleTitle, setRoleTitle] = useState("Assessor Parlamentar");
+  const [roleTitle, setRoleTitle] = useState(
+    organization?.kind === "chamber" ? "Secretário(a) Legislativo(a)" : "Assessor Parlamentar"
+  );
   const [role, setRole] = useState("advisor");
+  const [invitePassword, setInvitePassword] = useState("");
+
+  const isChamberOrg = organization?.kind === "chamber";
+  const assignableRoleOptions = isChamberOrg
+    ? [
+        { value: "president", label: "Presidente da Câmara" },
+        { value: "mesa_secretary", label: "Secretário(a) da Mesa Diretora" },
+        { value: "legislative_clerk", label: "Secretaria Legislativa" },
+        { value: "session_operator", label: "Operador(a) de Plenário / Telão" },
+        { value: "legal_counsel", label: "Procuradoria Jurídica" },
+        { value: "councilor", label: "Vereador(a) (Plenário)" },
+        { value: "councilor_advisor", label: "Assessor(a) de Plenário" },
+        { value: "admin", label: "Administrador(a) Institucional" },
+        { value: "chief_of_staff", label: "Chefia de Gabinete" },
+        { value: "staff", label: "Equipe Administrativa" },
+      ]
+    : [
+        { value: "advisor", label: "Assessor (Atendimentos e Agenda)" },
+        { value: "staff", label: "Equipe / Atendimento" },
+        { value: "intern", label: "Estagiário" },
+        { value: "chief_of_staff", label: "Chefe de Gabinete (Acesso Total)" },
+        { value: "parliamentarian", label: "Parlamentar Titular" },
+      ];
 
   const loadMembers = useCallback(async () => {
     if (!organization?.id) return;
     const supabase = createClient();
     setActionError(null);
+    const from = (page - 1) * PAGE_SIZE;
+    const to = from + PAGE_SIZE - 1;
     const [membershipsRes, demandAssignRes, taskAssignRes, emailsRes] = await Promise.all([
       supabase
         .from("memberships")
-        .select("*")
+        .select("*", { count: "exact" })
         .eq("organization_id", organization.id)
-        .in("status", ["active", "invited", "suspended"]),
+        .in("status", ["active", "invited", "suspended"])
+        .order("created_at", { ascending: true })
+        .range(from, to),
       supabase
         .from("demand_assignments")
         .select("membership_id")
@@ -83,7 +111,9 @@ export default function EquipePage() {
         .from("task_assignments")
         .select("membership_id")
         .eq("organization_id", organization.id),
-      listTeamMembersWithEmailsAction(organization.id).catch(() => ({ success: false, data: [] })),
+      isLeader
+        ? listTeamMembersWithEmailsAction(organization.id).catch(() => ({ success: false, data: [] }))
+        : Promise.resolve({ success: true, data: [] }),
     ]);
 
     if (membershipsRes.error) {
@@ -91,6 +121,7 @@ export default function EquipePage() {
       return;
     }
 
+    setTotalMembers(membershipsRes.count ?? (membershipsRes.data?.length || 0));
     const memberships = membershipsRes.data;
     if (!memberships) return;
 
@@ -134,7 +165,7 @@ export default function EquipePage() {
       };
     });
     setMembers(mapped);
-  }, [organization?.id]);
+  }, [organization?.id, isLeader, page]);
 
   useEffect(() => {
     loadMembers();
@@ -180,15 +211,11 @@ export default function EquipePage() {
           setActionError(profRes.error || "Não foi possível atualizar seu perfil.");
           return;
         }
-        if (
-          isLeader &&
-          editRole !== editingMember.role &&
-          ["parliamentarian", "chief_of_staff", "staff", "advisor", "intern"].includes(editRole)
-        ) {
+        if (isLeader && editRole !== editingMember.role) {
           const roleRes = await updateTeamMemberRole(
             organization.id,
             editingMember.id,
-            editRole as any
+            editRole
           );
           if (!roleRes.success) {
             setActionError(roleRes.error || "Não foi possível atualizar o papel RBAC.");
@@ -237,8 +264,9 @@ export default function EquipePage() {
       const res = await inviteTeamMemberAction(organization.id, {
         name: name.trim(),
         email: email.trim(),
-        roleTitle: roleTitle.trim() || "Assessor Parlamentar",
-        role: role as any,
+        roleTitle: roleTitle.trim() || (isChamberOrg ? "Servidor da Câmara" : "Assessor Parlamentar"),
+        role,
+        password: invitePassword.trim() || undefined,
       });
 
       if (!res.success) {
@@ -254,6 +282,7 @@ export default function EquipePage() {
       setIsInviteModalOpen(false);
       setName("");
       setEmail("");
+      setInvitePassword("");
       setInviteError(null);
       await loadMembers();
     } finally {
@@ -263,13 +292,25 @@ export default function EquipePage() {
 
   const getRoleBadge = (memberRole: string) => {
     switch (memberRole) {
+      case "president":
+        return <Badge variant="green">Presidente da Câmara</Badge>;
       case "parliamentarian":
       case "owner":
         return <Badge variant="green">Titular / Parlamentar</Badge>;
       case "chief_of_staff":
       case "admin":
-        return <Badge variant="blue">Chefe de Gabinete</Badge>;
+        return <Badge variant="blue">Chefia / Administração</Badge>;
+      case "mesa_secretary":
+      case "legislative_clerk":
+        return <Badge variant="blue">Secretaria Legislativa</Badge>;
+      case "session_operator":
+        return <Badge variant="blue">Operador de Plenário</Badge>;
+      case "legal_counsel":
+        return <Badge variant="blue">Procuradoria Jurídica</Badge>;
+      case "councilor":
+        return <Badge variant="green">Vereador(a)</Badge>;
       case "advisor":
+      case "councilor_advisor":
       case "staff":
         return <Badge variant="neutral">Assessor / Equipe</Badge>;
       case "intern":
@@ -433,7 +474,8 @@ export default function EquipePage() {
                       {isLeader &&
                         m.user_id !== currentMembership?.user_id &&
                         m.role !== "owner" &&
-                        m.role !== ("parliamentarian" as any) && (
+                        m.role !== ("parliamentarian" as any) &&
+                        (m.role !== ("president" as any) || currentUserRole === "owner") && (
                           <Button
                             variant="ghost"
                             size="sm"
@@ -450,6 +492,31 @@ export default function EquipePage() {
                 },
               ]}
             />
+            {totalMembers > PAGE_SIZE && (
+              <div className="flex items-center justify-between px-4 py-3 border-t border-line text-xs text-muted">
+                <span>
+                  Página {page} de {Math.max(1, Math.ceil(totalMembers / PAGE_SIZE))} ({totalMembers} registros)
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={page <= 1}
+                    onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  >
+                    Anterior
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={page >= Math.ceil(totalMembers / PAGE_SIZE)}
+                    onClick={() => setPage((p) => p + 1)}
+                  >
+                    Próxima
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
         </Card>
       </div>
@@ -493,14 +560,22 @@ export default function EquipePage() {
               <Select
                 value={role}
                 onChange={(e) => setRole(e.target.value)}
-                options={[
-                  { value: "advisor", label: "Assessor (Atendimentos e Agenda)" },
-                  { value: "staff", label: "Equipe / Atendimento" },
-                  { value: "intern", label: "Estagiário" },
-                  { value: "chief_of_staff", label: "Chefe de Gabinete (Acesso Total)" },
-                ]}
+                options={assignableRoleOptions}
               />
             </div>
+          </div>
+
+          <div>
+            <label className="font-semibold block mb-1">Senha Inicial (opcional — ativação imediata)</label>
+            <Input
+              type="password"
+              value={invitePassword}
+              onChange={(e) => setInvitePassword(e.target.value)}
+              placeholder="Deixe em branco para enviar convite por e-mail"
+            />
+            <p className="text-[11px] text-muted mt-1">
+              Mínimo 12 caracteres (ou deixe vazio para enviar link de convite por e-mail).
+            </p>
           </div>
 
           {inviteError && (
@@ -566,13 +641,7 @@ export default function EquipePage() {
                   <Select
                     value={editRole}
                     onChange={(e) => setEditRole(e.target.value)}
-                    options={[
-                      { value: "advisor", label: "Assessor (Atendimentos e Agenda)" },
-                      { value: "staff", label: "Equipe / Atendimento" },
-                      { value: "intern", label: "Estagiário" },
-                      { value: "chief_of_staff", label: "Chefe de Gabinete" },
-                      { value: "parliamentarian", label: "Titular do Mandato (Parlamentar)" },
-                    ]}
+                    options={assignableRoleOptions}
                   />
                 </div>
                 {editingMember.user_id !== currentMembership?.user_id && (

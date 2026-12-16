@@ -3,8 +3,8 @@ import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { randomInt } from "crypto";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
+import { requireApiOrgModule } from "@/lib/tenant/api-guard";
 
-const ADMIN_ROLES = new Set(["parliamentarian", "chief_of_staff", "owner", "admin"]);
 const UuidSchema = z.string().uuid("organizationId inválido.");
 
 const CreateReportSchema = z.object({
@@ -33,56 +33,49 @@ function getServiceClient() {
 export async function GET(req: NextRequest) {
   try {
     const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
-    }
-
-    const orgId = req.nextUrl.searchParams.get("organizationId") || "";
-    if (!UuidSchema.safeParse(orgId).success) {
+    const orgIdParam = req.nextUrl.searchParams.get("organizationId") || "";
+    if (!UuidSchema.safeParse(orgIdParam).success) {
       return NextResponse.json({ error: "organizationId inválido." }, { status: 400 });
     }
 
-    const { data: membership } = await supabase
-      .from("memberships")
-      .select("id, role, status")
-      .eq("organization_id", orgId)
-      .eq("user_id", user.id)
-      .eq("status", "active")
-      .maybeSingle();
+    const guard = await requireApiOrgModule({
+      supabase,
+      req,
+      preferredOrgId: orgIdParam,
+      moduleKey: "reports_vault",
+    });
+    if (!guard.ok) return guard.response;
 
-    if (!membership) {
-      return NextResponse.json({ error: "Acesso negado a este gabinete." }, { status: 403 });
-    }
+    const { organizationId: orgId, isLeadership } = guard;
+    const page = Math.max(1, Number(req.nextUrl.searchParams.get("page") || 1));
+    const pageSize = Math.min(100, Math.max(1, Number(req.nextUrl.searchParams.get("limit") || 50)));
+    const from = (page - 1) * pageSize;
+    const to = from + pageSize - 1;
 
     // 1. Consulta RLS-enforced: só retorna autos para os quais o usuário JÁ possui grant ativo não expirado
-    const { data: unlockedRows } = await supabase
+    const { data: unlockedRows, count: unlockedCount } = await supabase
       .from("reports")
-      .select("id, protocol_code, intake_mode, status, restricted_payload, created_at")
+      .select("id, protocol_code, intake_mode, status, restricted_payload, created_at", { count: "exact" })
       .eq("organization_id", orgId)
-      .order("created_at", { ascending: false });
+      .order("created_at", { ascending: false })
+      .range(from, to);
 
     const unlockedMap = new Map<string, any>();
     for (const row of unlockedRows ?? []) {
       unlockedMap.set(row.id, row);
     }
 
-    // 2. Para titulares/chefia, lista também cabeçalhos protocolados aguardando desbloqueio auditado (sem conteúdo restrito)
-    const isLeadership = ADMIN_ROLES.has(membership.role);
+    // 2. Para titulares/Presidência/chefia, lista cabeçalhos protocolados aguardando desbloqueio auditado
     const adminDb = isLeadership ? getServiceClient() : null;
 
     if (adminDb) {
-      const [{ data: allHeaders }, { data: grantRows }] = await Promise.all([
+      const [{ data: allHeaders, count: headersCount }, { data: grantRows }] = await Promise.all([
         adminDb
           .from("reports")
-          .select("id, protocol_code, intake_mode, status, restricted_payload, created_at")
+          .select("id, protocol_code, intake_mode, status, restricted_payload, created_at", { count: "exact" })
           .eq("organization_id", orgId)
           .order("created_at", { ascending: false })
-          .limit(100),
+          .range(from, to),
         adminDb
           .from("report_access_grants")
           .select("id, report_id, user_id, granted_by, purpose, granted_at, expires_at, revoked_at")
@@ -115,6 +108,7 @@ export async function GET(req: NextRequest) {
         canRegisterAndRequest: true,
         reports: items,
         grantsAudit: grantRows ?? [],
+        pagination: { page, limit: pageSize, total: headersCount ?? items.length },
       });
     }
 
@@ -141,6 +135,7 @@ export async function GET(req: NextRequest) {
       success: true,
       canRegisterAndRequest: isLeadership,
       reports: grantedOnly,
+      pagination: { page, limit: pageSize, total: unlockedCount ?? grantedOnly.length },
     });
   } catch {
     return NextResponse.json(
@@ -156,15 +151,6 @@ export async function GET(req: NextRequest) {
 export async function POST(req: NextRequest) {
   try {
     const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
-    }
-
     const body = await req.json();
     const parsed = CreateReportSchema.safeParse(body);
     if (!parsed.success) {
@@ -177,17 +163,13 @@ export async function POST(req: NextRequest) {
     const { organizationId, intakeMode, category, subject, details, reporterName, reporterContact } =
       parsed.data;
 
-    const { data: membership } = await supabase
-      .from("memberships")
-      .select("id")
-      .eq("organization_id", organizationId)
-      .eq("user_id", user.id)
-      .eq("status", "active")
-      .maybeSingle();
-
-    if (!membership) {
-      return NextResponse.json({ error: "Acesso negado a este gabinete." }, { status: 403 });
-    }
+    const guard = await requireApiOrgModule({
+      supabase,
+      req,
+      preferredOrgId: organizationId,
+      moduleKey: "reports_vault",
+    });
+    if (!guard.ok) return guard.response;
 
     const adminDb = getServiceClient();
     if (!adminDb) {

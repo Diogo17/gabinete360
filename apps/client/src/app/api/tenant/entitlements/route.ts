@@ -41,10 +41,18 @@ export async function GET(req: NextRequest) {
       return NextResponse.json({ error: "Acesso negado ao gabinete solicitado." }, { status: 403 });
     }
 
-    const entitlements = await getOrganizationEntitlements(membership.organization_id);
+    const [entitlements, { data: govCtx }] = await Promise.all([
+      getOrganizationEntitlements(membership.organization_id),
+      supabase.rpc("get_chamber_governance_context", {
+        p_org_id: membership.organization_id,
+      }),
+    ]);
+
     return NextResponse.json({
       success: true,
       ...entitlements,
+      isActiveChamberPresident: Boolean(govCtx?.caller_is_active_president),
+      canManageChamber: Boolean(govCtx?.caller_can_manage_chamber),
     });
   } catch (err: any) {
     return NextResponse.json(

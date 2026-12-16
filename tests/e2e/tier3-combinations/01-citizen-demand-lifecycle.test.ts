@@ -22,7 +22,7 @@ describe('Tier 3: Citizen Demand Lifecycle (CRM -> Intake -> Assignment -> Event
       display_name: 'Marcos Vinícius Silva',
       phone: '+55 11 91234-5678',
       neighborhood: 'Jardim Primavera',
-      preferred_channel: 'whatsapp'
+      preferred_channel: 'phone'
     };
     await env.client.from('citizens').insert(citizen);
 

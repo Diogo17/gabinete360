@@ -5,10 +5,13 @@ import { createClient as createAdminSupabase } from "@supabase/supabase-js";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import type { DocumentFamily, LegislativeType, QuorumRule } from "@gabinete360/types";
+import { assertPasswordSecurity } from "@gabinete360/types";
 import { createClient } from "../supabase/server";
 import { safeHttpUrl } from "../security/sanitize";
 import { citizenSchema, validateForm } from "../validation/schemas";
 import { getDocumentMatrixSpec } from "../legislative/document-matrix";
+import { checkPlanQuota, requireModuleEnabled } from "../tenant/entitlements";
+import { isLeadershipRole } from "../rbac/roles";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ADMIN_ROLES = new Set(["parliamentarian", "chief_of_staff", "owner", "admin", "president", "legislative_clerk"]);
@@ -23,9 +26,9 @@ function getAdminSupabase() {
 async function requireOrgMembership(
   supabase: any,
   organizationId: string,
-  options?: { adminOnly?: boolean }
+  options?: { adminOnly?: boolean; strictLeadership?: boolean }
 ): Promise<
-  | { ok: true; user: { id: string }; role: string; membershipId: string }
+  | { ok: true; user: { id: string }; role: string; membershipId: string; isActivePresident: boolean }
   | { ok: false; error: string }
 > {
   if (!organizationId || !UUID_REGEX.test(organizationId)) {
@@ -52,14 +55,30 @@ async function requireOrgMembership(
     return { ok: false, error: "Acesso negado a esta organização." };
   }
 
-  if (options?.adminOnly && !ADMIN_ROLES.has(membership.role)) {
-    return {
-      ok: false,
-      error: "Permissão insuficiente: ação restrita ao parlamentar ou chefia de gabinete.",
-    };
+  let isActivePresident = false;
+  if (options?.adminOnly || options?.strictLeadership) {
+    const { data: govCtx } = await supabase.rpc("get_chamber_governance_context", {
+      p_org_id: organizationId,
+    });
+    isActivePresident = Boolean(govCtx?.caller_is_active_president);
+    const canManageChamber = Boolean(govCtx?.caller_can_manage_chamber);
+
+    if (options?.strictLeadership) {
+      if (!isLeadershipRole(membership.role, isActivePresident)) {
+        return {
+          ok: false,
+          error: "Permissão insuficiente: ação restrita à Presidência ativa, parlamentar ou chefia de gabinete.",
+        };
+      }
+    } else if (options?.adminOnly && !ADMIN_ROLES.has(membership.role) && !isActivePresident && !canManageChamber) {
+      return {
+        ok: false,
+        error: "Permissão insuficiente: ação restrita ao parlamentar ou chefia de gabinete.",
+      };
+    }
   }
 
-  return { ok: true, user, role: membership.role, membershipId: membership.id };
+  return { ok: true, user, role: membership.role, membershipId: membership.id, isActivePresident };
 }
 
 async function resolveDefaultWorkspaceId(supabase: any, organizationId: string) {
@@ -368,19 +387,32 @@ export async function deleteLegislativeItem(organizationId: string, itemId: stri
 /**
  * Atualiza papel/acesso ou remove/convida membro da equipe no painel do cliente.
  */
-const TeamRoleSchema = z.enum([
+const ALL_TEAM_ROLES = [
   "parliamentarian",
   "chief_of_staff",
   "staff",
   "advisor",
   "intern",
-]);
+  "president",
+  "admin",
+  "councilor",
+  "councilor_advisor",
+  "mesa_secretary",
+  "session_operator",
+  "legislative_clerk",
+  "legal_counsel",
+] as const;
+
+export type TeamMemberRoleValue = (typeof ALL_TEAM_ROLES)[number];
+
+const TeamRoleSchema = z.enum(ALL_TEAM_ROLES);
 
 const InviteMemberSchema = z.object({
   name: z.string().trim().min(2, "Informe o nome completo.").max(120),
   email: z.string().trim().email("Informe um e-mail válido."),
   roleTitle: z.string().trim().max(120).optional(),
   role: TeamRoleSchema.default("advisor"),
+  password: z.string().max(128).optional().or(z.literal("")),
 });
 
 export async function inviteTeamMemberAction(
@@ -389,7 +421,8 @@ export async function inviteTeamMemberAction(
     name: string;
     email: string;
     roleTitle?: string;
-    role: "parliamentarian" | "chief_of_staff" | "staff" | "advisor" | "intern";
+    role: TeamMemberRoleValue | string;
+    password?: string;
   }
 ) {
   const parsed = InviteMemberSchema.safeParse(input);
@@ -398,10 +431,27 @@ export async function inviteTeamMemberAction(
     return { success: false, error: firstMsg };
   }
 
+  const cleanPassword = parsed.data.password?.trim() || "";
+  if (cleanPassword.length > 0) {
+    const pwCheck = await assertPasswordSecurity(cleanPassword);
+    if (!pwCheck.ok) {
+      return { success: false, error: pwCheck.error || "Senha inválida ou insegura." };
+    }
+  }
+
   const supabase = await createClient();
-  const auth = await requireOrgMembership(supabase, organizationId, { adminOnly: true });
+  const auth = await requireOrgMembership(supabase, organizationId, { strictLeadership: true });
   if (!auth.ok) {
     return { success: false, error: auth.error };
+  }
+
+  const modCheck = await requireModuleEnabled(organizationId, "team");
+  if (!modCheck.ok) {
+    return { success: false, error: modCheck.error };
+  }
+  const quotaCheck = await checkPlanQuota(organizationId, "members");
+  if (!quotaCheck.ok) {
+    return { success: false, error: quotaCheck.error };
   }
 
   const adminDb = getAdminSupabase();
@@ -418,23 +468,39 @@ export async function inviteTeamMemberAction(
   let targetUserId: string | null = null;
   let inviteEmailSent = false;
 
-  const inviteRes = await adminDb.auth.admin.inviteUserByEmail(emailNormalized, {
-    data: {
-      display_name: parsed.data.name,
-      institutional_role: roleTitle,
-    },
+  const { data: existingUserId } = await adminDb.rpc("find_auth_user_id_by_email", {
+    p_email: emailNormalized,
   });
 
-  if (!inviteRes.error && inviteRes.data?.user?.id) {
-    targetUserId = inviteRes.data.user.id;
-    inviteEmailSent = true;
+  if (typeof existingUserId === "string" && UUID_REGEX.test(existingUserId)) {
+    targetUserId = existingUserId;
+  } else if (cleanPassword.length > 0) {
+    const created = await adminDb.auth.admin.createUser({
+      email: emailNormalized,
+      password: cleanPassword,
+      email_confirm: true,
+      user_metadata: {
+        display_name: parsed.data.name,
+        institutional_role: roleTitle,
+      },
+    });
+    if (created.error || !created.data?.user?.id) {
+      return {
+        success: false,
+        error: created.error?.message || "Não foi possível criar acesso direto para este e-mail.",
+      };
+    }
+    targetUserId = created.data.user.id;
   } else {
-    const usersPage = await adminDb.auth.admin.listUsers({ page: 1, perPage: 1000 });
-    const existing = usersPage.data?.users?.find(
-      (u) => (u.email || "").toLowerCase() === emailNormalized
-    );
-    if (existing?.id) {
-      targetUserId = existing.id;
+    const inviteRes = await adminDb.auth.admin.inviteUserByEmail(emailNormalized, {
+      data: {
+        display_name: parsed.data.name,
+        institutional_role: roleTitle,
+      },
+    });
+    if (!inviteRes.error && inviteRes.data?.user?.id) {
+      targetUserId = inviteRes.data.user.id;
+      inviteEmailSent = true;
     } else {
       return {
         success: false,
@@ -509,7 +575,7 @@ export async function inviteTeamMemberAction(
 export async function updateTeamMemberRole(
   organizationId: string,
   membershipId: string,
-  role: "parliamentarian" | "chief_of_staff" | "staff" | "advisor" | "intern"
+  role: TeamMemberRoleValue | string
 ) {
   if (!membershipId || !UUID_REGEX.test(membershipId)) {
     return { success: false, error: "ID de membro inválido." };
@@ -520,12 +586,12 @@ export async function updateTeamMemberRole(
   }
 
   const supabase = await createClient();
-  const auth = await requireOrgMembership(supabase, organizationId, { adminOnly: true });
+  const auth = await requireOrgMembership(supabase, organizationId, { strictLeadership: true });
   if (!auth.ok) {
     return { success: false, error: auth.error };
   }
 
-  if (membershipId === auth.membershipId && !ADMIN_ROLES.has(parsedRole.data)) {
+  if (membershipId === auth.membershipId && !isLeadershipRole(parsedRole.data, auth.isActivePresident)) {
     return {
       success: false,
       error: "Você não pode rebaixar o próprio perfil administrativo.",
@@ -561,7 +627,7 @@ export async function removeTeamMember(organizationId: string, membershipId: str
   }
 
   const supabase = await createClient();
-  const auth = await requireOrgMembership(supabase, organizationId, { adminOnly: true });
+  const auth = await requireOrgMembership(supabase, organizationId, { strictLeadership: true });
   if (!auth.ok) {
     return { success: false, error: auth.error };
   }
@@ -575,6 +641,31 @@ export async function removeTeamMember(organizationId: string, membershipId: str
     return {
       success: false,
       error: "Remoção de membros indisponível (SUPABASE_SERVICE_ROLE_KEY ausente).",
+    };
+  }
+
+  const { data: targetMem } = await adminDb
+    .from("memberships")
+    .select("id, role")
+    .eq("id", membershipId)
+    .eq("organization_id", organizationId)
+    .maybeSingle();
+
+  if (!targetMem) {
+    return { success: false, error: "Membro não encontrado neste gabinete." };
+  }
+
+  const protectedRoles = new Set(["owner", "parliamentarian", "president", "admin"]);
+  if (protectedRoles.has(targetMem.role) && auth.role !== "owner" && !auth.isActivePresident) {
+    return {
+      success: false,
+      error: "Somente o proprietário (owner) ou a Presidência ativa pode revogar este papel institucional.",
+    };
+  }
+  if (targetMem.role === "owner") {
+    return {
+      success: false,
+      error: "O proprietário principal da organização não pode ser revogado pela listagem de equipe.",
     };
   }
 
@@ -831,7 +922,7 @@ export async function createCitizenAction(
     phone: string;
     email?: string | null;
     neighborhood: string;
-    preferred_channel: "whatsapp" | "email" | "phone" | "in_person";
+    preferred_channel: "email" | "phone" | "in_person" | "portal";
     tags?: string[];
     notes?: string | null;
     city?: string | null;
@@ -848,6 +939,16 @@ export async function createCitizenAction(
   const auth = await requireOrgMembership(supabase, organizationId);
   if (!auth.ok) {
     return { success: false, error: auth.error };
+  }
+
+  const modCheck = await requireModuleEnabled(organizationId, "crm");
+  if (!modCheck.ok) {
+    return { success: false, error: modCheck.error };
+  }
+
+  const quotaCheck = await checkPlanQuota(organizationId, "citizens");
+  if (!quotaCheck.ok) {
+    return { success: false, error: quotaCheck.error };
   }
 
   const data = validation.data;
@@ -1085,28 +1186,30 @@ export async function supportParticipationProposalAction(
     return { success: false, error: auth.error };
   }
 
-  const { data: current } = await supabase
-    .from("popular_participation")
-    .select("id, votes_count")
-    .eq("id", proposalId)
-    .eq("organization_id", organizationId)
-    .maybeSingle();
-
-  if (!current) {
-    return { success: false, error: "Proposta não encontrada." };
+  const modCheck = await requireModuleEnabled(organizationId, "participation");
+  if (!modCheck.ok) {
+    return { success: false, error: modCheck.error };
   }
 
-  const { data: updated, error } = await supabase
+  const { data: rpcRes, error: rpcErr } = await supabase.rpc("cast_participation_vote", {
+    p_org_id: organizationId,
+    p_proposal_id: proposalId,
+  });
+
+  if (rpcErr || !rpcRes?.ok) {
+    return {
+      success: false,
+      alreadyVoted: Boolean(rpcRes?.already_voted),
+      error: rpcRes?.error || rpcErr?.message || "Não foi possível registrar o apoio.",
+    };
+  }
+
+  const { data: updated } = await supabase
     .from("popular_participation")
-    .update({ votes_count: (current.votes_count ?? 0) + 1 })
-    .eq("id", proposalId)
-    .eq("organization_id", organizationId)
     .select("*")
+    .eq("id", proposalId)
+    .eq("organization_id", organizationId)
     .maybeSingle();
-
-  if (error || !updated) {
-    return { success: false, error: error?.message || "Erro ao registrar apoio." };
-  }
 
   revalidatePath("/participacao");
   return { success: true, data: updated };
@@ -1248,9 +1351,14 @@ export async function createSmartRecipientAction(
   }
 
   const supabase = await createClient();
-  const auth = await requireOrgMembership(supabase, organizationId);
+  const auth = await requireOrgMembership(supabase, organizationId, { adminOnly: true });
   if (!auth.ok) {
     return { success: false, error: auth.error };
+  }
+
+  const modCheck = await requireModuleEnabled(organizationId, "legislative");
+  if (!modCheck.ok) {
+    return { success: false, error: modCheck.error };
   }
 
   const rawUrl = parsed.data.officialSourceUrl?.trim() || "";
@@ -1441,7 +1549,7 @@ export async function updateCitizenAction(
     phone: string;
     email?: string | null;
     neighborhood: string;
-    preferred_channel: "whatsapp" | "email" | "phone" | "in_person";
+    preferred_channel: "email" | "phone" | "in_person" | "portal";
     tags?: string[];
     notes?: string | null;
     city?: string | null;
@@ -1817,26 +1925,30 @@ export async function deleteDocumentProtocolAction(organizationId: string, proto
 
 export async function listTeamMembersWithEmailsAction(organizationId: string) {
   const supabase = await createClient();
-  const auth = await requireOrgMembership(supabase, organizationId);
+  const auth = await requireOrgMembership(supabase, organizationId, { strictLeadership: true });
   if (!auth.ok) return { success: false, error: auth.error, data: [] };
 
   const adminDb = getAdminSupabase();
   if (!adminDb) return { success: true, data: [] };
 
-  const [{ data: memRows }, usersRes] = await Promise.all([
-    supabase
-      .from("memberships")
-      .select("user_id")
-      .eq("organization_id", organizationId),
-    adminDb.auth.admin.listUsers({ page: 1, perPage: 1000 }),
-  ]);
+  const { data: memRows } = await adminDb
+    .from("memberships")
+    .select("user_id")
+    .eq("organization_id", organizationId)
+    .limit(200);
 
-  const allowedUserIds = new Set((memRows ?? []).map((m: any) => m.user_id));
-  const emailPairs = (usersRes.data?.users ?? [])
-    .filter((u) => allowedUserIds.has(u.id))
-    .map((u) => ({ user_id: u.id, email: u.email || "" }));
+  const uniqueUserIds = Array.from(
+    new Set((memRows ?? []).map((m: any) => String(m.user_id || "")).filter((id) => UUID_REGEX.test(id)))
+  );
 
-  return { success: true, data: emailPairs };
+  const resolved = await Promise.all(
+    uniqueUserIds.map(async (uid) => {
+      const { data: uRes } = await adminDb.auth.admin.getUserById(uid).catch(() => ({ data: { user: null } }));
+      return { user_id: uid, email: uRes?.user?.email || "" };
+    })
+  );
+
+  return { success: true, data: resolved };
 }
 
 export async function updateTeamMemberProfileAction(
@@ -1852,7 +1964,7 @@ export async function updateTeamMemberProfileAction(
   }
 ) {
   const supabase = await createClient();
-  const auth = await requireOrgMembership(supabase, organizationId, { adminOnly: true });
+  const auth = await requireOrgMembership(supabase, organizationId, { strictLeadership: true });
   if (!auth.ok) return { success: false, error: auth.error };
 
   const adminDb = getAdminSupabase();
@@ -1872,8 +1984,9 @@ export async function updateTeamMemberProfileAction(
 
   if (input.membershipId && UUID_REGEX.test(input.membershipId)) {
     const patch: Record<string, unknown> = {};
-    if (input.role && ["parliamentarian", "chief_of_staff", "staff", "advisor", "intern"].includes(input.role)) {
-      patch.role = input.role;
+    const parsedRole = input.role ? TeamRoleSchema.safeParse(input.role) : null;
+    if (parsedRole?.success) {
+      patch.role = parsedRole.data;
     }
     if (input.status === "active" || input.status === "suspended") {
       patch.status = input.status;

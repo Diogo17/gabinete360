@@ -10,6 +10,20 @@ import type {
   ParliamentaryProfile,
 } from "@gabinete360/types";
 import { createClient } from "../supabase/client";
+import type { TenantPlanLimits } from "./entitlements";
+import { isLeadershipRole } from "../rbac/roles";
+
+export interface JitSessionInfo {
+  active: boolean;
+  grantId: string;
+  tenantId: string;
+  tenantName: string;
+  organizationId: string | null;
+  organizationSlug: string | null;
+  scope: string;
+  purpose: string;
+  expiresAt: string;
+}
 
 export interface OrganizationContextValue {
   organization: Organization | null;
@@ -22,6 +36,14 @@ export interface OrganizationContextValue {
   enabledModules: string[];
   entitlementsConfigured: boolean;
   planName: string | null;
+  tenantStatus: string | null;
+  isTenantSuspended: boolean;
+  planLimits: TenantPlanLimits;
+  isActiveChamberPresident: boolean;
+  canManageChamber: boolean;
+  isLeadership: boolean;
+  jitSession: JitSessionInfo | null;
+  endJitSession: () => Promise<void>;
   isModuleEnabled: (moduleKey: string) => boolean;
   isLoading: boolean;
   loadError: string | null;
@@ -99,6 +121,12 @@ export function OrganizationProvider({
   const [enabledModules, setEnabledModules] = useState<string[]>([]);
   const [entitlementsConfigured, setEntitlementsConfigured] = useState<boolean>(false);
   const [planName, setPlanName] = useState<string | null>(null);
+  const [tenantStatus, setTenantStatus] = useState<string | null>(null);
+  const [isTenantSuspended, setIsTenantSuspended] = useState<boolean>(false);
+  const [planLimits, setPlanLimits] = useState<TenantPlanLimits>({});
+  const [isActiveChamberPresident, setIsActiveChamberPresident] = useState<boolean>(false);
+  const [canManageChamber, setCanManageChamber] = useState<boolean>(false);
+  const [jitSession, setJitSession] = useState<JitSessionInfo | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(!initialOrganization);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -107,6 +135,11 @@ export function OrganizationProvider({
       setEnabledModules([]);
       setEntitlementsConfigured(false);
       setPlanName(null);
+      setTenantStatus(null);
+      setIsTenantSuspended(false);
+      setPlanLimits({});
+      setIsActiveChamberPresident(false);
+      setCanManageChamber(false);
       return;
     }
     try {
@@ -121,6 +154,11 @@ export function OrganizationProvider({
         setEnabledModules(data.enabledModules);
         setEntitlementsConfigured(Boolean(data.configured));
         setPlanName(typeof data.planName === "string" ? data.planName : null);
+        setTenantStatus(typeof data.tenantStatus === "string" ? data.tenantStatus : null);
+        setIsTenantSuspended(Boolean(data.isSuspended));
+        setPlanLimits(data.limits && typeof data.limits === "object" ? data.limits : {});
+        setIsActiveChamberPresident(Boolean(data.isActiveChamberPresident));
+        setCanManageChamber(Boolean(data.canManageChamber));
       }
     } catch {
       // Fallback resiliente mantém módulos padrão ativos
@@ -230,6 +268,8 @@ export function OrganizationProvider({
         const orgObj = (targetMembership.organization || null) as Organization | null;
         setOrganization(orgObj);
         setSlug(orgObj?.slug || "");
+        setIsTenantSuspended(Boolean(orgObj && orgObj.status && orgObj.status !== "active"));
+        setTenantStatus(orgObj?.status ?? null);
         setMembership({
           id: targetMembership.id,
           organization_id: targetMembership.organization_id,
@@ -273,6 +313,11 @@ export function OrganizationProvider({
           setEnabledModules([]);
           setEntitlementsConfigured(false);
           setPlanName(null);
+          setTenantStatus(null);
+          setIsTenantSuspended(false);
+          setPlanLimits({});
+          setIsActiveChamberPresident(false);
+          setCanManageChamber(false);
           persistActiveOrgCookie(null);
           setIsLoading(false);
         }
@@ -450,6 +495,54 @@ export function OrganizationProvider({
     [entitlementsConfigured, enabledModules]
   );
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const isAuthOrPublic =
+      pathname === "/login" ||
+      pathname.startsWith("/auth") ||
+      pathname.startsWith("/portal");
+    if (isAuthOrPublic) return;
+
+    const url = new URL(window.location.href);
+    const jitToken = url.searchParams.get("jit_grant");
+    let cancelled = false;
+
+    (async () => {
+      if (jitToken) {
+        const res = await fetch("/api/tenant/jit", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ grantId: jitToken }),
+        });
+        const json = await res.json().catch(() => null);
+        url.searchParams.delete("jit_grant");
+        url.searchParams.delete("org");
+        window.history.replaceState({}, "", `${url.pathname}${url.search}${url.hash}`);
+        if (!cancelled && res.ok && json?.active) {
+          setJitSession(json as JitSessionInfo);
+          void loadUserContext();
+          return;
+        }
+      }
+      const statusRes = await fetch("/api/tenant/jit", { cache: "no-store" });
+      const statusJson = await statusRes.json().catch(() => null);
+      if (!cancelled) {
+        setJitSession(statusRes.ok && statusJson?.active ? (statusJson as JitSessionInfo) : null);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [pathname, loadUserContext]);
+
+  const endJitSession = useCallback(async () => {
+    await fetch("/api/tenant/jit", { method: "DELETE" }).catch(() => null);
+    setJitSession(null);
+  }, []);
+
+  const isLeadership = isLeadershipRole(membership?.role || null, isActiveChamberPresident);
+
   const value: OrganizationContextValue = {
     organization,
     slug,
@@ -461,6 +554,14 @@ export function OrganizationProvider({
     enabledModules,
     entitlementsConfigured,
     planName,
+    tenantStatus,
+    isTenantSuspended,
+    planLimits,
+    isActiveChamberPresident,
+    canManageChamber,
+    isLeadership,
+    jitSession,
+    endJitSession,
     isModuleEnabled,
     isLoading,
     loadError,

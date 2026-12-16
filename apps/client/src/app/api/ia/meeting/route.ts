@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { checkRateLimitAsync } from "@/lib/rate-limit";
+import { requireApiOrgModule } from "@/lib/tenant/api-guard";
 
 const MeetingSchema = z.object({
   organizationId: z.string().uuid("organizationId inválido.").optional(),
@@ -15,15 +16,6 @@ const MeetingSchema = z.object({
 export async function POST(req: NextRequest) {
   try {
     const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
-    }
-
     const body = await req.json();
     const parsed = MeetingSchema.safeParse(body);
     if (!parsed.success) {
@@ -35,21 +27,15 @@ export async function POST(req: NextRequest) {
 
     const { organizationId, title, notes } = parsed.data;
 
-    let membershipQuery = supabase
-      .from("memberships")
-      .select("organization_id")
-      .eq("user_id", user.id)
-      .eq("status", "active");
-
-    if (organizationId) {
-      membershipQuery = membershipQuery.eq("organization_id", organizationId);
-    }
-
-    const { data: membership } = await membershipQuery.limit(1).maybeSingle();
-
-    if (!membership) {
-      return NextResponse.json({ error: "Acesso negado." }, { status: 403 });
-    }
+    const guard = await requireApiOrgModule({
+      supabase,
+      req,
+      preferredOrgId: organizationId,
+      moduleKey: "assistive_ai",
+    });
+    if (!guard.ok) return guard.response;
+    const { user, organizationId: orgId } = guard;
+    const membership = { organization_id: orgId };
 
     const rateLimit = await checkRateLimitAsync(`ia:meeting:${membership.organization_id}:${user.id}`, {
       windowMs: 60 * 1000,

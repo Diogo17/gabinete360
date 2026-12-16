@@ -5,6 +5,7 @@ import { headers } from "next/headers";
 import { createClient as createAdminSupabase } from "@supabase/supabase-js";
 import { revalidatePath } from "next/cache";
 import { createClient } from "../supabase/server";
+import { requireModuleEnabled } from "../tenant/entitlements";
 import type {
   ChamberCouncilor,
   ChamberGovernanceContext,
@@ -45,6 +46,7 @@ import {
   plenaryAgendaItemSchema,
   plenaryAttendanceInputSchema,
   plenarySessionCreateSchema,
+  plenarySpeakerInputSchema,
   plenaryVoteInputSchema,
 } from "../validation/schemas";
 
@@ -132,6 +134,11 @@ async function requireChamberControlForSession(sessionId: string) {
   }
 
   const chamberOrgId = sessionRow.chamber_organization_id as string;
+  const modCheck = await requireModuleEnabled(chamberOrgId, "legislative");
+  if (!modCheck.ok) {
+    throw new Error(modCheck.error);
+  }
+
   const { data: canControl } = await supabase.rpc("can_control_chamber_plenary", {
     p_chamber_org_id: chamberOrgId,
     p_user_id: user.id,
@@ -324,6 +331,11 @@ export async function createPlenarySessionAction(
   }
 
   const chamberId = ctx.chamber.id;
+  const modCheck = await requireModuleEnabled(chamberId, "legislative");
+  if (!modCheck.ok) {
+    return { success: false, error: modCheck.error };
+  }
+
   const { data: canControl } = await supabase.rpc("can_control_chamber_plenary", {
     p_chamber_org_id: chamberId,
     p_user_id: user.id,
@@ -679,10 +691,14 @@ export async function markPlenaryAttendanceAction(
   }
 ) {
   if (!UUID_REGEX.test(sessionId)) return { success: false, error: "Sessão inválida." };
-  const parsedAttendance = plenaryAttendanceInputSchema.safeParse(input);
-  if (!parsedAttendance.success) {
-    return { success: false, error: parsedAttendance.error.issues[0]?.message || "Dados de presença inválidos." };
+  const parsedSpeaker = plenarySpeakerInputSchema.safeParse(input);
+  if (!parsedSpeaker.success) {
+    return {
+      success: false,
+      error: parsedSpeaker.error.issues[0]?.message || "Dados de orador na Tribuna inválidos.",
+    };
   }
+  const cleanSpeaker = parsedSpeaker.data;
   const supabase = await createClient();
   const {
     data: { user },
@@ -1492,10 +1508,14 @@ export async function managePlenarySpeakerAction(
   }
 ) {
   if (!UUID_REGEX.test(sessionId)) return { success: false, error: "Sessão inválida." };
-  const parsedAttendance = plenaryAttendanceInputSchema.safeParse(input);
-  if (!parsedAttendance.success) {
-    return { success: false, error: parsedAttendance.error.issues[0]?.message || "Dados de presença inválidos." };
+  const parsedSpeaker = plenarySpeakerInputSchema.safeParse(input);
+  if (!parsedSpeaker.success) {
+    return {
+      success: false,
+      error: parsedSpeaker.error.issues[0]?.message || "Dados de orador na Tribuna inválidos.",
+    };
   }
+  const cleanSpeaker = parsedSpeaker.data;
   const supabase = await createClient();
   const {
     data: { user },
@@ -1512,14 +1532,17 @@ export async function managePlenarySpeakerAction(
     .maybeSingle();
   if (!session) return { success: false, error: "Sessão não encontrada." };
 
+  const modCheck = await requireModuleEnabled(session.chamber_organization_id as string, "legislative");
+  if (!modCheck.ok) return { success: false, error: modCheck.error };
+
   const { data: canControl } = await supabase.rpc("can_control_chamber_plenary", {
     p_chamber_org_id: session.chamber_organization_id,
     p_user_id: user.id,
   });
 
   if (op === "queue") {
-    let councilorId = input.councilorId || null;
-    let speakerName = input.speakerName?.trim() || "";
+    let councilorId = cleanSpeaker.councilorId || null;
+    let speakerName = cleanSpeaker.speakerName?.trim() || "";
 
     if (!canControl || !speakerName) {
       const { data: mine } = await admin
@@ -1538,7 +1561,7 @@ export async function managePlenarySpeakerAction(
       return { success: false, error: "Informe o nome do orador inscrito." };
     }
 
-    const kind: PlenarySpeechKind = input.speechKind || "grande_expediente";
+    const kind: PlenarySpeechKind = cleanSpeaker.speechKind || "grande_expediente";
     const preset = PLENARY_SPEECH_PRESETS[kind];
     const { data: maxOrder } = await admin
       .from("plenary_speakers")
@@ -1553,9 +1576,9 @@ export async function managePlenarySpeakerAction(
       councilor_id: councilorId,
       speaker_name: speakerName,
       speech_kind: kind,
-      allocated_seconds: input.allocatedSeconds || preset.seconds,
+      allocated_seconds: cleanSpeaker.allocatedSeconds || preset.seconds,
       status: "queued",
-      topic: input.topic?.trim() || null,
+      topic: cleanSpeaker.topic?.trim() || null,
       order_index: (maxOrder?.[0]?.order_index ?? 0) + 1,
     });
     if (error) return { success: false, error: error.message };

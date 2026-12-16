@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { checkRateLimitAsync } from "@/lib/rate-limit";
+import { requireApiOrgModule } from "@/lib/tenant/api-guard";
 
 const PRIMARY_GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 const MODEL_CANDIDATES = Array.from(
@@ -24,18 +25,6 @@ const BriefingSchema = z.object({
 export async function POST(req: NextRequest) {
   try {
     const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json(
-        { error: "Não autorizado. Faça login para acessar o Smart Briefing." },
-        { status: 401 }
-      );
-    }
-
     const body = await req.json().catch(() => ({}));
     const parsed = BriefingSchema.safeParse(body);
     if (!parsed.success) {
@@ -47,25 +36,15 @@ export async function POST(req: NextRequest) {
 
     const { organizationId, period } = parsed.data;
 
-    let membershipQuery = supabase
-      .from("memberships")
-      .select("id, organization_id, role")
-      .eq("user_id", user.id)
-      .eq("status", "active");
+    const guard = await requireApiOrgModule({
+      supabase,
+      req,
+      preferredOrgId: organizationId,
+      moduleKey: "assistive_ai",
+    });
+    if (!guard.ok) return guard.response;
 
-    if (organizationId) {
-      membershipQuery = membershipQuery.eq("organization_id", organizationId);
-    }
-
-    const { data: membership } = await membershipQuery.limit(1).maybeSingle();
-    if (!membership) {
-      return NextResponse.json(
-        { error: "Acesso negado. Usuário sem vínculo ativo com o gabinete." },
-        { status: 403 }
-      );
-    }
-
-    const orgId = membership.organization_id;
+    const { user, organizationId: orgId, membership } = guard;
     const rateLimit = await checkRateLimitAsync(`ia:briefing:${orgId}:${user.id}`, {
       windowMs: 60 * 1000,
       maxRequests: 15,

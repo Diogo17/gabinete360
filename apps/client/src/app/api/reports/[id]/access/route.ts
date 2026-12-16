@@ -3,8 +3,8 @@ import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { getClientIp } from "@/lib/rate-limit";
+import { requireApiOrgModule } from "@/lib/tenant/api-guard";
 
-const ADMIN_ROLES = new Set(["parliamentarian", "chief_of_staff", "owner", "admin"]);
 const UuidSchema = z.string().uuid("ID inválido.");
 
 const AccessRequestSchema = z.object({
@@ -37,15 +37,6 @@ export async function POST(
     }
 
     const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
-    }
-
     const body = await req.json();
     const parsed = AccessRequestSchema.safeParse(body);
     if (!parsed.success) {
@@ -57,20 +48,15 @@ export async function POST(
 
     const { organizationId, justification } = parsed.data;
 
-    const { data: membership } = await supabase
-      .from("memberships")
-      .select("id, role, status")
-      .eq("organization_id", organizationId)
-      .eq("user_id", user.id)
-      .eq("status", "active")
-      .maybeSingle();
-
-    if (!membership || !ADMIN_ROLES.has(membership.role)) {
-      return NextResponse.json(
-        { error: "Acesso negado: apenas o titular ou chefia pode desbloquear autos de denúncia." },
-        { status: 403 }
-      );
-    }
+    const guard = await requireApiOrgModule({
+      supabase,
+      req,
+      preferredOrgId: organizationId,
+      moduleKey: "reports_vault",
+      requireLeadership: true,
+    });
+    if (!guard.ok) return guard.response;
+    const { user } = guard;
 
     const adminDb = getServiceClient();
     if (!adminDb) {

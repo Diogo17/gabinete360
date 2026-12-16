@@ -183,16 +183,42 @@ export async function getPublicPortalData(options?: {
       profileRow = data;
     }
 
-    // 2. Caso parliamentary_profiles ainda não tenha sido populado (ex.: antes da Migration 008),
-    // tenta buscar metadados mínimos da organização via admin client se disponível
+    // 2. Verifica se a organização vinculada existe e está ativa (não suspensa/arquivada)
     let orgRow: Record<string, any> | null = null;
     if (profileRow?.organization_id && adminWrap) {
       const { data } = await adminWrap.client
         .from("organizations")
-        .select("id, name, slug, kind, status, avatar_url, description, agenda_sync_url")
+        .select("id, name, slug, kind, status, platform_tenant_id, avatar_url, description, agenda_sync_url")
         .eq("id", profileRow.organization_id)
         .maybeSingle();
       orgRow = data;
+
+      if (!orgRow || orgRow.status !== "active") {
+        return {
+          found: false,
+          source: "database",
+          profile: null,
+          legislativeItems: [],
+          agendaEvents: [],
+        };
+      }
+      if (orgRow.platform_tenant_id) {
+        const cpRes = await adminWrap.client
+          .schema("control_plane")
+          .from("platform_tenants")
+          .select("status")
+          .eq("id", orgRow.platform_tenant_id)
+          .maybeSingle();
+        if (cpRes.data && cpRes.data.status !== "active") {
+          return {
+            found: false,
+            source: "database",
+            profile: null,
+            legislativeItems: [],
+            agendaEvents: [],
+          };
+        }
+      }
     } else if (!profileRow && adminWrap) {
       let orgQuery = adminWrap.client
         .from("organizations")

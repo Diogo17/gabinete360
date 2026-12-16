@@ -126,20 +126,27 @@ export async function syncDefaultEntitlementsForTenant(
   if (allModules.length === 0) return;
 
   let enabledModuleIds = new Set<string>();
+  let hasPlanMatrix = false;
   if (planId) {
     const pmRes = await cpQuery<any[]>(adminClient, "platform_plan_modules", (t) =>
-      t.select("module_id").eq("plan_id", planId).eq("included", true)
+      t.select("module_id, default_enabled").eq("plan_id", planId)
     );
-    enabledModuleIds = new Set((pmRes.data ?? []).map((pm: any) => pm.module_id));
+    const matrixRows = pmRes.data ?? [];
+    if (matrixRows.length > 0) {
+      hasPlanMatrix = true;
+      enabledModuleIds = new Set(
+        matrixRows.filter((pm: any) => pm.default_enabled === true).map((pm: any) => pm.module_id)
+      );
+    }
   }
 
-  // Caso a matriz plan_modules ainda não esteja mapeada para este plano, habilita os módulos estáveis
-  const useFallbackAllActive = enabledModuleIds.size === 0;
+  // Fallback somente se a matriz platform_plan_modules não possuir regras para este plano
+  const useFallbackAllActive = !hasPlanMatrix;
   const rows = allModules.map((mod: any) => ({
     tenant_id: tenantId,
     module_id: mod.id,
     status:
-      useFallbackAllActive || enabledModuleIds.has(mod.id)
+      useFallbackAllActive || (mod.status === "active" && enabledModuleIds.has(mod.id))
         ? "enabled"
         : "disabled",
     version: 1,
@@ -149,4 +156,80 @@ export async function syncDefaultEntitlementsForTenant(
   await cpQuery(adminClient, "tenant_module_entitlements", (t) =>
     t.upsert(rows, { onConflict: "tenant_id,module_id" })
   );
+}
+
+/**
+ * Sincroniza status operacional (organização, portal parlamentar e workspaces) de forma uniforme.
+ */
+export async function syncOrganizationOperationalStatus(
+  adminClient: any,
+  organizationId: string,
+  nextStatus: "active" | "suspended"
+): Promise<void> {
+  await Promise.all([
+    adminClient.from("organizations").update({ status: nextStatus }).eq("id", organizationId),
+    adminClient
+      .from("parliamentary_profiles")
+      .update({ status: nextStatus === "active" ? "active" : "inactive" })
+      .eq("organization_id", organizationId),
+    adminClient
+      .from("workspaces")
+      .update({ status: nextStatus === "active" ? "active" : "suspended" })
+      .eq("organization_id", organizationId),
+  ]);
+}
+
+/**
+ * Remove em ordem segura os registros filhos com ON DELETE RESTRICT antes de excluir uma organização.
+ */
+export async function deleteOperationalOrganizationCascade(
+  adminClient: any,
+  organizationId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const { data: childOrgs } = await adminClient
+    .from("organizations")
+    .select("id")
+    .eq("parent_chamber_org_id", organizationId)
+    .limit(1);
+
+  if ((childOrgs ?? []).length > 0) {
+    return {
+      ok: false,
+      error: "Esta Câmara possui gabinetes individuais vinculados. Exclua ou desvincule os gabinetes antes.",
+    };
+  }
+
+  const tablesByOrgId = [
+    "report_access_grants",
+    "reports",
+    "demand_assignments",
+    "demand_attachments",
+    "demand_events",
+    "task_assignments",
+    "tasks",
+    "inspection_cases",
+    "popular_participation",
+    "demands",
+    "parliamentary_amendments",
+    "document_approvals",
+    "document_protocols",
+    "document_versions",
+    "legislative_items",
+    "agenda_events",
+    "citizens",
+    "parliamentary_profiles",
+    "demand_categories",
+    "memberships",
+    "workspaces",
+  ];
+
+  for (const tbl of tablesByOrgId) {
+    await adminClient.from(tbl).delete().eq("organization_id", organizationId);
+  }
+
+  const { error } = await adminClient.from("organizations").delete().eq("id", organizationId);
+  if (error) {
+    return { ok: false, error: error.message };
+  }
+  return { ok: true };
 }

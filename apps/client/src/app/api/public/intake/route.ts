@@ -118,7 +118,37 @@ export async function POST(req: NextRequest) {
       ? createAdminClient(url!, serviceKey!)
       : await createClient();
 
-    // 1. Confirma que o portal público da organização está ativo e obtém workspace padrão
+    // 1. Confirma que organização + Control Plane + portal público estão ativos
+    if (isAdmin) {
+      const { data: orgStatusRow } = await supabase
+        .from("organizations")
+        .select("id, status, platform_tenant_id")
+        .eq("id", organization_id)
+        .maybeSingle();
+
+      if (!orgStatusRow || orgStatusRow.status !== "active") {
+        return NextResponse.json(
+          { error: "Este gabinete ou Câmara encontra-se temporariamente suspenso ou inativo." },
+          { status: 403 }
+        );
+      }
+
+      if (orgStatusRow.platform_tenant_id) {
+        const { data: tenantStatusRow } = await supabase
+          .schema("control_plane")
+          .from("platform_tenants")
+          .select("status")
+          .eq("id", orgStatusRow.platform_tenant_id)
+          .maybeSingle();
+        if (tenantStatusRow && tenantStatusRow.status !== "active") {
+          return NextResponse.json(
+            { error: "Contrato institucional suspenso no Painel Master." },
+            { status: 403 }
+          );
+        }
+      }
+    }
+
     const { data: portalProfile } = await supabase
       .from("parliamentary_profiles")
       .select(

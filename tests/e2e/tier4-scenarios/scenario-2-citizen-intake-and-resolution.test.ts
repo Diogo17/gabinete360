@@ -21,7 +21,7 @@ describe('Tier 4: Scenario 2 — Citizen Intake, Demand Triage & Agenda Scheduli
       organization_id: 'org-gabinete-mariana',
       display_name: 'Dona Maria de Lourdes',
       phone: '+55 11 98877-6655',
-      preferred_channel: 'whatsapp',
+      preferred_channel: 'phone',
       neighborhood: 'Jardim das Flores'
     };
     await env.client.from('citizens').insert(citizen);

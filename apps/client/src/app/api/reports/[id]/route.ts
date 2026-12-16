@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient as createAdminClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
+import { requireApiOrgModule } from "@/lib/tenant/api-guard";
 
-const ADMIN_ROLES = new Set(["parliamentarian", "chief_of_staff", "owner", "admin"]);
 const UuidSchema = z.string().uuid("ID inválido.");
 
 const PatchReportSchema = z.object({
@@ -38,14 +38,6 @@ export async function PATCH(
     }
 
     const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-    if (authError || !user) {
-      return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
-    }
-
     const body = await req.json();
     const parsed = PatchReportSchema.safeParse(body);
     if (!parsed.success) {
@@ -56,20 +48,14 @@ export async function PATCH(
     }
 
     const { organizationId, status } = parsed.data;
-    const { data: membership } = await supabase
-      .from("memberships")
-      .select("id, role")
-      .eq("organization_id", organizationId)
-      .eq("user_id", user.id)
-      .eq("status", "active")
-      .maybeSingle();
-
-    if (!membership || !ADMIN_ROLES.has(membership.role)) {
-      return NextResponse.json(
-        { error: "Apenas o parlamentar ou chefia pode atualizar o status de apuração." },
-        { status: 403 }
-      );
-    }
+    const guard = await requireApiOrgModule({
+      supabase,
+      req,
+      preferredOrgId: organizationId,
+      moduleKey: "reports_vault",
+      requireLeadership: true,
+    });
+    if (!guard.ok) return guard.response;
 
     const adminDb = getServiceClient();
     if (!adminDb) {
@@ -114,14 +100,6 @@ export async function POST(
     }
 
     const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-    if (authError || !user) {
-      return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
-    }
-
     const body = await req.json();
     const parsed = DelegateGrantSchema.safeParse(body);
     if (!parsed.success) {
@@ -132,20 +110,15 @@ export async function POST(
     }
 
     const { organizationId, targetUserId, purpose } = parsed.data;
-    const { data: callerMem } = await supabase
-      .from("memberships")
-      .select("role")
-      .eq("organization_id", organizationId)
-      .eq("user_id", user.id)
-      .eq("status", "active")
-      .maybeSingle();
-
-    if (!callerMem || !ADMIN_ROLES.has(callerMem.role)) {
-      return NextResponse.json(
-        { error: "Apenas a liderança pode delegar acesso ao cofre de denúncias." },
-        { status: 403 }
-      );
-    }
+    const guard = await requireApiOrgModule({
+      supabase,
+      req,
+      preferredOrgId: organizationId,
+      moduleKey: "reports_vault",
+      requireLeadership: true,
+    });
+    if (!guard.ok) return guard.response;
+    const { user } = guard;
 
     const adminDb = getServiceClient();
     if (!adminDb) {

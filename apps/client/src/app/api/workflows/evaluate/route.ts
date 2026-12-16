@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
+import { requireApiOrgModule } from "@/lib/tenant/api-guard";
 
 const WorkflowEventSchema = z.object({
   event: z.enum(["demand.created", "sla.breached", "document.signed"]),
@@ -15,15 +16,6 @@ const WorkflowEventSchema = z.object({
 export async function POST(req: NextRequest) {
   try {
     const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
-    }
-
     const body = await req.json();
     const parsed = WorkflowEventSchema.safeParse(body);
     if (!parsed.success) {
@@ -35,20 +27,14 @@ export async function POST(req: NextRequest) {
 
     const { event, organizationId, payload } = parsed.data;
 
-    let membershipQuery = supabase
-      .from("memberships")
-      .select("organization_id, role")
-      .eq("user_id", user.id)
-      .eq("status", "active");
-
-    if (organizationId) {
-      membershipQuery = membershipQuery.eq("organization_id", organizationId);
-    }
-
-    const { data: membership } = await membershipQuery.limit(1).maybeSingle();
-    if (!membership) {
-      return NextResponse.json({ error: "Acesso negado." }, { status: 403 });
-    }
+    const guard = await requireApiOrgModule({
+      supabase,
+      req,
+      preferredOrgId: organizationId,
+      moduleKey: "demands",
+    });
+    if (!guard.ok) return guard.response;
+    const membership = { organization_id: guard.organizationId };
 
     const rules: Record<
       "demand.created" | "sla.breached" | "document.signed",

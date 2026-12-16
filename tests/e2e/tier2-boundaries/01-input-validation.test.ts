@@ -262,16 +262,16 @@ describe('Tier 2: Input Validation, Schema Boundaries & Constraints', { tier: 2 
 
   // 9. Citizen Communication Channel Boundaries
   test('B1.13: Citizen preferred channel enum validation', () => {
-    const validChannels = ['whatsapp', 'email', 'phone', 'in_person'] as const;
+    const validChannels = ['portal', 'email', 'phone', 'in_person'] as const;
     function validateChannel(ch: string): boolean {
       if (!validChannels.includes(ch as any)) throw new Error(`Canal de atendimento inválido: ${ch}`);
       return true;
     }
 
     assertThrows(() => validateChannel('telegram'), 'Canal de atendimento inválido');
-    assertThrows(() => validateChannel('smoke_signal'), 'Canal de atendimento inválido');
+    assertThrows(() => validateChannel('whatsapp'), 'Canal de atendimento inválido');
     assertThrows(() => validateChannel(''), 'Canal de atendimento inválido');
-    assertTrue(validateChannel('whatsapp'), 'whatsapp channel passes');
+    assertTrue(validateChannel('portal'), 'portal channel passes');
     assertTrue(validateChannel('email'), 'email channel passes');
     assertTrue(validateChannel('phone'), 'phone channel passes');
     assertTrue(validateChannel('in_person'), 'in_person channel passes');

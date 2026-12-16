@@ -122,7 +122,7 @@ export interface Membership {
 // ----------------------------------------------------------------------------
 // CRM CITIZEN
 // ----------------------------------------------------------------------------
-export type PreferredChannel = 'whatsapp' | 'email' | 'phone' | 'in_person';
+export type PreferredChannel = 'email' | 'phone' | 'in_person' | 'portal';
 export type CitizenStatus = 'active' | 'inactive' | 'blocked';
 
 export interface Citizen {

@@ -61,17 +61,12 @@ export default function ConfiguracoesPerfilPage() {
   const {
     organization,
     profile,
-    role,
     parliamentaryProfile,
+    isLeadership: isLeader,
     isLoading,
     loadError,
     refreshMembership,
   } = useOrganization();
-  const isLeader =
-    role === "parliamentarian" ||
-    role === "chief_of_staff" ||
-    role === "owner" ||
-    role === "admin";
 
   const [cabinetName, setCabinetName] = useState("");
   const [portalSlug, setPortalSlug] = useState("");

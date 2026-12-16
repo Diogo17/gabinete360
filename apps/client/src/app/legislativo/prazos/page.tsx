@@ -82,34 +82,41 @@ interface TrackedDeadlineItem {
 export default function PrazosRegimentaisPage() {
   const { organization } = useOrganization();
   const [items, setItems] = useState<TrackedDeadlineItem[]>([]);
+  const [page, setPage] = useState(1);
+  const [totalCount, setTotalCount] = useState(0);
+  const PAGE_SIZE = 25;
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     if (!organization?.id) return;
     let active = true;
     const supabase = createClient();
+    const from = (page - 1) * PAGE_SIZE;
+    const to = from + PAGE_SIZE - 1;
 
     (async () => {
       setLoading(true);
       const [protocolsRes, amendmentsRes] = await Promise.all([
         supabase
           .from("document_protocols")
-          .select("id, protocol_number, channel, status, deadline_at, deadline_type, notes, document_id")
+          .select("id, protocol_number, channel, status, deadline_at, deadline_type, notes, document_id", { count: "exact" })
           .eq("organization_id", organization.id)
           .not("deadline_at", "is", null)
           .order("deadline_at", { ascending: true })
-          .limit(40),
+          .range(from, to),
         supabase
           .from("parliamentary_amendments")
           .select(
-            "id, amendment_number, title, status, executive_justification_deadline, reallocation_deadline, executive_pl_deadline, chamber_deliberation_deadline"
+            "id, amendment_number, title, status, executive_justification_deadline, reallocation_deadline, executive_pl_deadline, chamber_deliberation_deadline",
+            { count: "exact" }
           )
           .eq("organization_id", organization.id)
           .order("updated_at", { ascending: false })
-          .limit(30),
+          .range(from, to),
       ]);
 
       if (!active) return;
+      setTotalCount((protocolsRes.count ?? 0) + (amendmentsRes.count ?? 0));
 
       const todayMs = new Date().setHours(0, 0, 0, 0);
       const mapped: TrackedDeadlineItem[] = [];
@@ -164,7 +171,7 @@ export default function PrazosRegimentaisPage() {
     return () => {
       active = false;
     };
-  }, [organization?.id]);
+  }, [organization?.id, page]);
 
   const overdueCount = items.filter((i) => i.daysRemaining < 0).length;
   const urgentCount = items.filter((i) => i.daysRemaining >= 0 && i.daysRemaining <= 5).length;
@@ -283,6 +290,21 @@ export default function PrazosRegimentaisPage() {
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+            {totalCount > PAGE_SIZE && (
+              <div className="flex items-center justify-between pt-3 mt-3 border-t border-line text-xs text-muted">
+                <span>
+                  Página {page} de {Math.max(1, Math.ceil(totalCount / PAGE_SIZE))}
+                </span>
+                <div className="flex items-center gap-2">
+                  <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                    Anterior
+                  </Button>
+                  <Button variant="outline" size="sm" disabled={page >= Math.ceil(totalCount / PAGE_SIZE)} onClick={() => setPage((p) => p + 1)}>
+                    Próxima
+                  </Button>
+                </div>
               </div>
             )}
           </CardContent>

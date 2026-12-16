@@ -116,10 +116,11 @@ function mapInspectionRow(row: Record<string, any>): InspectionCaseRow {
 }
 
 export default function FiscalizacaoPage() {
-  const { organization, role, isLoading: isOrgLoading } = useOrganization();
-  const isLeader =
-    role === "parliamentarian" || role === "chief_of_staff" || role === "owner" || role === "admin";
+  const { organization, isLeadership: isLeader, isLoading: isOrgLoading } = useOrganization();
   const [cases, setCases] = useState<InspectionCaseRow[]>([]);
+  const [page, setPage] = useState(1);
+  const [totalCases, setTotalCases] = useState(0);
+  const CASE_PAGE_SIZE = 20;
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -159,11 +160,14 @@ export default function FiscalizacaoPage() {
     setLoading(true);
     setLoadError(null);
     const supabase = createClient();
-    const { data, error } = await supabase
+    const from = (page - 1) * CASE_PAGE_SIZE;
+    const to = from + CASE_PAGE_SIZE - 1;
+    const { data, error, count } = await supabase
       .from("inspection_cases")
-      .select("*")
+      .select("*", { count: "exact" })
       .eq("organization_id", organization.id)
-      .order("created_at", { ascending: false });
+      .order("created_at", { ascending: false })
+      .range(from, to);
 
     if (error) {
       setLoadError(error.message || "Falha ao carregar ações fiscalizatórias.");
@@ -171,9 +175,10 @@ export default function FiscalizacaoPage() {
       return;
     }
 
+    setTotalCases(count ?? (data?.length ?? 0));
     setCases((data ?? []).map((row) => mapInspectionRow(row as Record<string, any>)));
     setLoading(false);
-  }, [organization?.id, isOrgLoading]);
+  }, [organization?.id, isOrgLoading, page]);
 
   useEffect(() => {
     void loadCases();
@@ -408,6 +413,7 @@ export default function FiscalizacaoPage() {
             onAction={() => setIsNewModalOpen(true)}
           />
         ) : (
+          <>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {filteredCases.map((c) => (
               <Card key={c.id} className="border-line p-4 space-y-3">
@@ -498,6 +504,22 @@ export default function FiscalizacaoPage() {
               </Card>
             ))}
           </div>
+          {totalCases > CASE_PAGE_SIZE && (
+            <div className="flex items-center justify-between pt-2 text-xs text-muted">
+              <span>
+                Página {page} de {Math.max(1, Math.ceil(totalCases / CASE_PAGE_SIZE))} ({totalCases} registros)
+              </span>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                  Anterior
+                </Button>
+                <Button variant="outline" size="sm" disabled={page >= Math.ceil(totalCases / CASE_PAGE_SIZE)} onClick={() => setPage((p) => p + 1)}>
+                  Próxima
+                </Button>
+              </div>
+            </div>
+          )}
+        </>
         )}
       </div>
 

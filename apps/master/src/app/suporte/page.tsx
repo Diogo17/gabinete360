@@ -9,12 +9,7 @@ import {
   Badge,
   Button,
   Select,
-  Table,
-  Thead,
-  Tbody,
-  Tr,
-  Th,
-  Td,
+  ResponsiveTable,
   Modal,
   NoticeBanner,
   SkeletonLoader,
@@ -173,11 +168,18 @@ export default function SupportJITPage() {
       setActionError(res.error);
       return;
     }
-    if (res.data?.orgId && typeof document !== "undefined") {
-      document.cookie = `gabinete360_org_id=${encodeURIComponent(res.data.orgId)}; path=/; max-age=7200; SameSite=Lax`;
+    const baseClientUrl = (res.data?.clientAppUrl || "").replace(/\/$/, "");
+    if (!baseClientUrl) {
+      setActionError("Configure NEXT_PUBLIC_CLIENT_APP_URL para redirecionar à aplicação operacional.");
+      return;
     }
-    window.open("/", "_blank", "noopener,noreferrer");
-    setFeedback(`Sessão de suporte registrada para ${req.tenant_name} (escopo ${req.requested_scope}).`);
+    const targetUrl = `${baseClientUrl}/dashboard?jit_grant=${encodeURIComponent(
+      res.data.grantId
+    )}&org=${encodeURIComponent(res.data.slug || req.tenant_slug || "")}`;
+    window.open(targetUrl, "_blank", "noopener,noreferrer");
+    setFeedback(
+      `Sessão JIT auditada aberta em nova aba para ${req.tenant_name} (escopo ${req.requested_scope}).`
+    );
   };
 
   const getStatusBadge = (req: EnrichedJITRequest) => {
@@ -290,114 +292,138 @@ export default function SupportJITPage() {
             </div>
             <Badge variant="green" dot>Sincronizado</Badge>
           </CardHeader>
-          <CardContent className="p-0 overflow-x-auto">
-            <Table>
-              <Thead>
-                <Tr>
-                  <Th>Inquilino / Justificativa</Th>
-                  <Th>Solicitante</Th>
-                  <Th>Escopo</Th>
-                  <Th>Duração / Validade</Th>
-                  <Th>Aprovador</Th>
-                  <Th>Status</Th>
-                  <Th className="text-right">Ações</Th>
-                </Tr>
-              </Thead>
-              <Tbody>
-                {requests.length === 0 ? (
-                  <Tr>
-                    <Td colSpan={7} className="text-center py-8 text-xs text-muted">
-                      Nenhuma solicitação de acesso emergencial JIT registrada.
-                    </Td>
-                  </Tr>
-                ) : (
-                  requests.map((req) => {
+          <CardContent className="p-3 md:p-0">
+            <ResponsiveTable
+              data={requests}
+              keyExtractor={(req) => req.id}
+              emptyMessage="Nenhuma solicitação de acesso emergencial JIT registrada."
+              columns={[
+                {
+                  key: "tenant",
+                  header: "Inquilino / Justificativa",
+                  mobileRole: "title",
+                  cell: (req) => (
+                    <div>
+                      <div className="font-semibold text-xs text-ink">{req.tenant_name}</div>
+                      <div className="text-[11px] text-muted line-clamp-2 max-w-sm">{req.purpose}</div>
+                    </div>
+                  ),
+                },
+                {
+                  key: "requester",
+                  header: "Solicitante",
+                  mobileLabel: "Solicitante",
+                  mobileRole: "subtitle",
+                  className: "text-xs text-muted font-medium",
+                  cell: (req) => req.requester_name,
+                },
+                {
+                  key: "scope",
+                  header: "Escopo",
+                  mobileLabel: "Escopo",
+                  cell: (req) => (
+                    <code className="rounded bg-paper px-2 py-0.5 font-mono text-[11px] text-ink border border-line">
+                      {req.requested_scope}
+                    </code>
+                  ),
+                },
+                {
+                  key: "duration",
+                  header: "Duração / Validade",
+                  mobileLabel: "Validade",
+                  className: "text-xs text-muted",
+                  cell: (req) => (
+                    <div>
+                      <div>{req.duration_minutes} min</div>
+                      <div className="text-[10px]">até {new Date(req.expires_at).toLocaleString("pt-BR")}</div>
+                    </div>
+                  ),
+                },
+                {
+                  key: "approver",
+                  header: "Aprovador",
+                  mobileLabel: "Aprovador",
+                  className: "text-xs text-muted",
+                  cell: (req) =>
+                    req.approver_name || req.approved_by || <span className="italic text-gold">Pendente</span>,
+                },
+                {
+                  key: "status",
+                  header: "Status",
+                  mobileRole: "badge",
+                  cell: (req) => getStatusBadge(req),
+                },
+                {
+                  key: "actions",
+                  header: "Ações",
+                  headerClassName: "text-right",
+                  className: "text-right",
+                  mobileRole: "actions",
+                  cell: (req) => {
                     const isSelfRequest = req.requested_by === currentAdminId;
                     const canUseGrant =
                       req.status === "approved" && !req.is_expired && !req.grant_revoked_at;
                     return (
-                      <Tr key={req.id} className="hover:bg-paper/40 transition-colors">
-                        <Td>
-                          <div className="font-semibold text-xs text-ink">{req.tenant_name}</div>
-                          <div className="text-[11px] text-muted line-clamp-1 max-w-sm">{req.purpose}</div>
-                        </Td>
-                        <Td className="text-xs text-muted font-medium">{req.requester_name}</Td>
-                        <Td>
-                          <code className="rounded bg-paper px-2 py-0.5 font-mono text-[11px] text-ink border border-line">
-                            {req.requested_scope}
-                          </code>
-                        </Td>
-                        <Td className="text-xs text-muted">
-                          <div>{req.duration_minutes} min</div>
-                          <div className="text-[10px]">até {new Date(req.expires_at).toLocaleString("pt-BR")}</div>
-                        </Td>
-                        <Td className="text-xs text-muted">
-                          {req.approver_name || req.approved_by || <span className="italic text-gold">Pendente</span>}
-                        </Td>
-                        <Td>{getStatusBadge(req)}</Td>
-                        <Td className="text-right">
-                          <div className="flex items-center justify-end gap-1.5">
+                      <div className="flex flex-wrap items-center justify-end gap-1.5">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setSelectedRequestDetails(req)}
+                          className="text-xs text-green hover:underline min-h-[44px] lg:min-h-[28px] lg:h-7 px-2"
+                        >
+                          Detalhes
+                        </Button>
+
+                        {req.status === "pending" && (
+                          <>
+                            <Button
+                              variant="primary"
+                              size="sm"
+                              disabled={isSelfRequest}
+                              onClick={() => handleDecision(req.id, "approve")}
+                              className="text-xs min-h-[44px] lg:min-h-[28px] lg:h-7 px-2 bg-green whitespace-nowrap"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
+                              {isSelfRequest ? "Aguarda 2º Admin" : "Aprovar"}
+                            </Button>
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() => handleDecision(req.id, "deny")}
+                              className="text-xs min-h-[44px] lg:min-h-[28px] lg:h-7 px-2 text-red hover:bg-red/10"
+                            >
+                              <XCircle className="h-3.5 w-3.5 mr-1" /> Negar
+                            </Button>
+                          </>
+                        )}
+
+                        {canUseGrant && (
+                          <>
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => handleEnterSupport(req)}
+                              className="text-xs min-h-[44px] lg:min-h-[28px] lg:h-7 px-2 whitespace-nowrap"
+                            >
+                              <ExternalLink className="h-3 w-3 mr-1 text-green" /> Acessar Gabinete
+                            </Button>
                             <Button
                               variant="ghost"
                               size="sm"
-                              onClick={() => setSelectedRequestDetails(req)}
-                              className="text-xs text-green hover:underline h-7 px-2"
+                              onClick={() => handleRevoke(req.id)}
+                              className="text-xs min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 px-2 text-red hover:bg-red/10"
+                              title="Revogar Concessão"
                             >
-                              Detalhes
+                              <Ban className="h-3.5 w-3.5" />
                             </Button>
-
-                            {req.status === "pending" && (
-                              <>
-                                <Button
-                                  variant="primary"
-                                  size="sm"
-                                  disabled={isSelfRequest}
-                                  onClick={() => handleDecision(req.id, "approve")}
-                                  className="text-xs h-7 px-2 bg-green whitespace-nowrap"
-                                >
-                                  <CheckCircle2 className="h-3.5 w-3.5 mr-1" />
-                                  {isSelfRequest ? "Aguarda 2º Admin" : "Aprovar"}
-                                </Button>
-                                <Button
-                                  variant="secondary"
-                                  size="sm"
-                                  onClick={() => handleDecision(req.id, "deny")}
-                                  className="text-xs h-7 px-2 text-red hover:bg-red/10"
-                                >
-                                  <XCircle className="h-3.5 w-3.5 mr-1" /> Negar
-                                </Button>
-                              </>
-                            )}
-
-                            {canUseGrant && (
-                              <>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={() => handleEnterSupport(req)}
-                                  className="text-xs h-7 px-2 whitespace-nowrap"
-                                >
-                                  <ExternalLink className="h-3 w-3 mr-1 text-green" /> Acessar Gabinete
-                                </Button>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() => handleRevoke(req.id)}
-                                  className="text-xs h-7 px-2 text-red hover:bg-red/10"
-                                  title="Revogar Concessão"
-                                >
-                                  <Ban className="h-3.5 w-3.5" />
-                                </Button>
-                              </>
-                            )}
-                          </div>
-                        </Td>
-                      </Tr>
+                          </>
+                        )}
+                      </div>
                     );
-                  })
-                )}
-              </Tbody>
-            </Table>
+                  },
+                },
+              ]}
+            />
           </CardContent>
         </Card>
       )}

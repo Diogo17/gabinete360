@@ -158,14 +158,12 @@ function mapProposalRow(row: Record<string, any>): ParticipationRow {
 }
 
 export default function ParticipacaoPage() {
-  const { organization, role, isLoading: isOrgLoading } = useOrganization();
-  const isLeader =
-    role === "parliamentarian" ||
-    role === "chief_of_staff" ||
-    role === "owner" ||
-    role === "admin";
+  const { organization, isLeadership: isLeader, isLoading: isOrgLoading } = useOrganization();
 
   const [proposals, setProposals] = useState<ParticipationRow[]>([]);
+  const [page, setPage] = useState(1);
+  const [totalProposals, setTotalProposals] = useState(0);
+  const PROPOSAL_PAGE_SIZE = 18;
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -204,22 +202,37 @@ export default function ParticipacaoPage() {
     setLoading(true);
     setLoadError(null);
     const supabase = createClient();
-    const { data, error } = await supabase
-      .from("popular_participation")
-      .select("*")
-      .eq("organization_id", organization.id)
-      .order("votes_count", { ascending: false })
-      .order("created_at", { ascending: false });
+    const from = (page - 1) * PROPOSAL_PAGE_SIZE;
+    const to = from + PROPOSAL_PAGE_SIZE - 1;
+    const [propRes, votesRes] = await Promise.all([
+      supabase
+        .from("popular_participation")
+        .select("*", { count: "exact" })
+        .eq("organization_id", organization.id)
+        .order("votes_count", { ascending: false })
+        .order("created_at", { ascending: false })
+        .range(from, to),
+      supabase
+        .from("popular_participation_votes")
+        .select("proposal_id")
+        .eq("organization_id", organization.id),
+    ]);
 
-    if (error) {
-      setLoadError(error.message || "Falha ao carregar propostas comunitárias.");
+    if (propRes.error) {
+      setLoadError(propRes.error.message || "Falha ao carregar propostas comunitárias.");
       setLoading(false);
       return;
     }
 
-    setProposals((data ?? []).map((row) => mapProposalRow(row as Record<string, any>)));
+    const persistedVotes: Record<string, boolean> = {};
+    for (const v of votesRes.data ?? []) {
+      if (v?.proposal_id) persistedVotes[String(v.proposal_id)] = true;
+    }
+    setVotedIds(persistedVotes);
+    setTotalProposals(propRes.count ?? (propRes.data?.length ?? 0));
+    setProposals((propRes.data ?? []).map((row) => mapProposalRow(row as Record<string, any>)));
     setLoading(false);
-  }, [organization?.id, isOrgLoading]);
+  }, [organization?.id, isOrgLoading, page]);
 
   useEffect(() => {
     void loadProposals();
@@ -248,6 +261,9 @@ export default function ParticipacaoPage() {
     try {
       const res = await supportParticipationProposalAction(organization.id, id);
       if (!res.success || !res.data) {
+        if ((res as any).alreadyVoted) {
+          setVotedIds((prev) => ({ ...prev, [id]: true }));
+        }
         setActionError(res.error || "Não foi possível registrar o apoio.");
         return;
       }
@@ -480,6 +496,7 @@ export default function ParticipacaoPage() {
             onAction={() => setIsNewModalOpen(true)}
           />
         ) : (
+          <>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {filteredProposals.map((p) => (
               <Card key={p.id} className="border-line flex flex-col justify-between p-4">
@@ -612,6 +629,22 @@ export default function ParticipacaoPage() {
               </Card>
             ))}
           </div>
+          {totalProposals > PROPOSAL_PAGE_SIZE && (
+            <div className="flex items-center justify-between pt-2 text-xs text-muted">
+              <span>
+                Página {page} de {Math.max(1, Math.ceil(totalProposals / PROPOSAL_PAGE_SIZE))} ({totalProposals} sugestões)
+              </span>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                  Anterior
+                </Button>
+                <Button variant="outline" size="sm" disabled={page >= Math.ceil(totalProposals / PROPOSAL_PAGE_SIZE)} onClick={() => setPage((p) => p + 1)}>
+                  Próxima
+                </Button>
+              </div>
+            </div>
+          )}
+        </>
         )}
       </div>
 

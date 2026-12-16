@@ -3,7 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient as createAdminSupabase } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
 import { checkRateLimitAsync } from "@/lib/rate-limit";
-import { isModuleEnabledForOrganization } from "@/lib/tenant/entitlements";
+import { requireModuleEnabled } from "@/lib/tenant/entitlements";
+import { requireApiOrgModule } from "@/lib/tenant/api-guard";
 import { callGeminiMultimodal, extractJsonObject } from "@/lib/ai/gemini-client";
 import { DOCUMENT_MATRIX, getDocumentMatrixSpec, isSimilarChecklistLabel } from "@/lib/legislative/document-matrix";
 import { JANUARIA_MG_LEGAL_PRESET } from "@/lib/legislative/presets/januaria-mg";
@@ -158,37 +159,31 @@ function buildFallbackPayload(fileName: string, detectedType: LegislativeType): 
 export async function GET(req: NextRequest) {
   try {
     const supabase = await createClient();
-    const {
-      data: { user },
-      error: authErr,
-    } = await supabase.auth.getUser();
-    if (authErr || !user) {
-      return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
-    }
-
-    const organizationId = req.nextUrl.searchParams.get("organizationId") || "";
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(organizationId)) {
+    const rawOrgId = req.nextUrl.searchParams.get("organizationId") || "";
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawOrgId)) {
       return NextResponse.json({ error: "organizationId obrigatório." }, { status: 400 });
     }
 
-    const { data: membership } = await supabase
-      .from("memberships")
-      .select("id")
-      .eq("organization_id", organizationId)
-      .eq("user_id", user.id)
-      .eq("status", "active")
-      .maybeSingle();
+    const guard = await requireApiOrgModule({
+      supabase,
+      req,
+      preferredOrgId: rawOrgId,
+      moduleKey: "legislative",
+    });
+    if (!guard.ok) return guard.response;
+    const { organizationId } = guard;
 
-    if (!membership) {
-      return NextResponse.json({ error: "Acesso negado à organização." }, { status: 403 });
-    }
+    const page = Math.max(1, Number(req.nextUrl.searchParams.get("page") || 1));
+    const pageSize = Math.min(100, Math.max(1, Number(req.nextUrl.searchParams.get("limit") || 25)));
+    const from = (page - 1) * pageSize;
+    const to = from + pageSize - 1;
 
-    const { data: rows, error } = await supabase
+    const { data: rows, error, count } = await supabase
       .from("document_ingestions")
-      .select("*")
+      .select("*", { count: "exact" })
       .eq("organization_id", organizationId)
       .order("created_at", { ascending: false })
-      .limit(25);
+      .range(from, to);
 
     if (error) {
       return NextResponse.json({ error: error.message }, { status: 500 });
@@ -207,7 +202,11 @@ export async function GET(req: NextRequest) {
       })
     );
 
-    return NextResponse.json({ success: true, items: enriched });
+    return NextResponse.json({
+      success: true,
+      items: enriched,
+      pagination: { page, limit: pageSize, total: count ?? enriched.length },
+    });
   } catch (err: unknown) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Erro ao listar ingestões de PDF." },
@@ -280,12 +279,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Acesso negado a esta organização." }, { status: 403 });
     }
 
-    const enabled = await isModuleEnabledForOrganization(orgIdInput, "legislative");
-    if (!enabled) {
-      return NextResponse.json(
-        { error: "Módulo Produção Legislativa desabilitado para esta organização." },
-        { status: 403 }
-      );
+    const modCheck = await requireModuleEnabled(orgIdInput, "legislative");
+    if (!modCheck.ok) {
+      return NextResponse.json({ error: modCheck.error }, { status: modCheck.status });
     }
 
     const { data: orgRow } = await supabase

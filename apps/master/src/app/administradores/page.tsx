@@ -11,6 +11,7 @@ import {
   Button,
   Input,
   Select,
+  ResponsiveTable,
   Table,
   Thead,
   Tbody,
@@ -348,104 +349,126 @@ export default function AdminsManagementPage() {
             </div>
             <Badge variant="green" dot>Sincronizado</Badge>
           </CardHeader>
-          <CardContent className="p-0 overflow-x-auto">
-            <Table>
-              <Thead>
-                <Tr>
-                  <Th>Operador / E-mail</Th>
-                  <Th>Perfil de Acesso</Th>
-                  <Th>Autenticação MFA</Th>
-                  <Th>Último Acesso</Th>
-                  <Th>Status</Th>
-                  <Th className="text-right">Ações</Th>
-                </Tr>
-              </Thead>
-              <Tbody>
-                {admins.map((admin) => (
-                  <Tr key={admin.id} className="hover:bg-paper/40 transition-colors">
-                    <Td>
+          <CardContent className="p-3 md:p-0">
+            <ResponsiveTable
+              data={admins}
+              keyExtractor={(admin) => admin.id}
+              emptyMessage="Nenhum operador cadastrado no Control Plane."
+              columns={[
+                {
+                  key: "operator",
+                  header: "Operador / E-mail",
+                  mobileRole: "title",
+                  cell: (admin) => (
+                    <div>
                       <div className="font-semibold text-xs text-ink">{admin.display_name}</div>
-                      <div className="text-[11px] text-muted font-mono">{admin.email}</div>
-                    </Td>
-                    <Td>{getRoleBadge(admin.role)}</Td>
-                    <Td>
-                      {admin.mfa_enabled ? (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-green">
-                          <CheckCircle2 className="h-3 w-3" /> AAL2 Verificado
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-gold">
-                          <AlertTriangle className="h-3 w-3" /> Pendente QR
-                        </span>
+                      <div className="text-[11px] text-muted font-mono break-all">{admin.email}</div>
+                    </div>
+                  ),
+                },
+                {
+                  key: "role",
+                  header: "Perfil de Acesso",
+                  mobileLabel: "Perfil",
+                  mobileRole: "subtitle",
+                  cell: (admin) => getRoleBadge(admin.role),
+                },
+                {
+                  key: "mfa",
+                  header: "Autenticação MFA",
+                  mobileLabel: "MFA",
+                  cell: (admin) =>
+                    admin.mfa_enabled ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-green">
+                        <CheckCircle2 className="h-3 w-3" /> AAL2 Verificado
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-gold">
+                        <AlertTriangle className="h-3 w-3" /> Pendente QR
+                      </span>
+                    ),
+                },
+                {
+                  key: "last_login_at",
+                  header: "Último Acesso",
+                  mobileLabel: "Último Acesso",
+                  className: "text-xs text-muted",
+                  cell: (admin) =>
+                    admin.last_login_at ? new Date(admin.last_login_at).toLocaleString("pt-BR") : "Sem registro",
+                },
+                {
+                  key: "status",
+                  header: "Status",
+                  mobileRole: "badge",
+                  cell: (admin) =>
+                    admin.status === "active" ? (
+                      <Badge variant="green" dot>Ativo</Badge>
+                    ) : admin.status === "invited" ? (
+                      <Badge variant="amber" dot>Convidado</Badge>
+                    ) : (
+                      <Badge variant="red" dot>{admin.status}</Badge>
+                    ),
+                },
+                {
+                  key: "actions",
+                  header: "Ações",
+                  headerClassName: "text-right",
+                  className: "text-right",
+                  mobileRole: "actions",
+                  cell: (admin) => (
+                    <div className="flex items-center justify-end gap-1">
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleEditOpen(admin)}
+                        className="text-xs text-muted hover:text-ink min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 px-2"
+                        title="Editar Perfil, Papel e Status"
+                      >
+                        <Edit2 className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleResetMfa(admin)}
+                        className="text-xs text-amber-700 hover:bg-amber-50 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 px-2"
+                        title="Resetar MFA TOTP"
+                      >
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => handleResendInvite(admin)}
+                        className="text-xs text-blue hover:bg-blue/10 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 px-2"
+                        title="Reenviar Convite / Link"
+                      >
+                        <Send className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setSelectedAdminHistory(admin)}
+                        className="text-xs text-green hover:underline min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 px-2"
+                        title="Detalhes"
+                      >
+                        <History className="h-3.5 w-3.5" />
+                      </Button>
+                      {admin.id !== currentAdminId && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => handleDeleteAdmin(admin.id, admin.display_name)}
+                          className="text-xs text-red hover:bg-red/10 min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 px-2"
+                          title="Remover / Revogar Administrador"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </Button>
                       )}
-                    </Td>
-                    <Td className="text-xs text-muted">
-                      {admin.last_login_at ? new Date(admin.last_login_at).toLocaleString("pt-BR") : "Sem registro"}
-                    </Td>
-                    <Td>
-                      {admin.status === "active" ? (
-                        <Badge variant="green" dot>Ativo</Badge>
-                      ) : admin.status === "invited" ? (
-                        <Badge variant="amber" dot>Convidado</Badge>
-                      ) : (
-                        <Badge variant="red" dot>{admin.status}</Badge>
-                      )}
-                    </Td>
-                    <Td className="text-right">
-                      <div className="flex items-center justify-end gap-1">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => handleEditOpen(admin)}
-                          className="text-xs text-muted hover:text-ink h-7 px-2"
-                          title="Editar Perfil, Papel e Status"
-                        >
-                          <Edit2 className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => handleResetMfa(admin)}
-                          className="text-xs text-amber-700 hover:bg-amber-50 h-7 px-2"
-                          title="Resetar MFA TOTP"
-                        >
-                          <RefreshCw className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => handleResendInvite(admin)}
-                          className="text-xs text-blue hover:bg-blue/10 h-7 px-2"
-                          title="Reenviar Convite / Link"
-                        >
-                          <Send className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setSelectedAdminHistory(admin)}
-                          className="text-xs text-green hover:underline h-7 px-2"
-                          title="Detalhes"
-                        >
-                          <History className="h-3.5 w-3.5" />
-                        </Button>
-                        {admin.id !== currentAdminId && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => handleDeleteAdmin(admin.id, admin.display_name)}
-                            className="text-xs text-red hover:bg-red/10 h-7 px-2"
-                            title="Remover / Revogar Administrador"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
-                        )}
-                      </div>
-                    </Td>
-                  </Tr>
-                ))}
-              </Tbody>
-            </Table>
+                    </div>
+                  ),
+                },
+              ]}
+            />
           </CardContent>
         </Card>
       )}

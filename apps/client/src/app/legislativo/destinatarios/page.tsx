@@ -52,12 +52,8 @@ const CHANNEL_LABELS: Record<string, string> = {
 };
 
 export default function DestinatariosPage() {
-  const { organization, role, isLoading: isOrgLoading } = useOrganization();
-  const isLeader =
-    role === "parliamentarian" ||
-    role === "chief_of_staff" ||
-    role === "owner" ||
-    role === "admin";
+  const { organization, role, isLeadership, canManageChamber, isLoading: isOrgLoading } = useOrganization();
+  const isLeader = isLeadership || canManageChamber || role === "legislative_clerk";
 
   const [recipients, setRecipients] = useState<SmartRecipientRow[]>([]);
   const [loading, setLoading] = useState(true);

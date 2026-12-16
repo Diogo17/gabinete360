@@ -1,5 +1,6 @@
 import type { UserRole } from "@gabinete360/types";
 import { getCurrentMembership } from "../auth/actions";
+import { isOrganizationActive } from "../tenant/entitlements";
 
 export type CabinetRole =
   | "parliamentarian"
@@ -149,6 +150,12 @@ export async function requireMembership(organizationId: string) {
       `UNAUTHORIZED_TENANT_ACCESS: Acesso não autorizado à organização ${organizationId}.`
     );
   }
+  const orgActive = await isOrganizationActive(membership.organization_id);
+  if (!orgActive.active) {
+    throw new Error(
+      `SUSPENDED_TENANT: A organização ${organizationId} encontra-se suspensa ou inativa (${orgActive.status}).`
+    );
+  }
   return membership;
 }
 
@@ -159,6 +166,13 @@ export async function requireRole(allowedRoles: UserRole[], organizationId?: str
   const membership = await getCurrentMembership(organizationId);
   if (!membership || membership.status !== "active") {
     throw new Error("UNAUTHORIZED_ACCESS: Sessão sem membership ativo.");
+  }
+
+  const orgActive = await isOrganizationActive(membership.organization_id);
+  if (!orgActive.active) {
+    throw new Error(
+      `SUSPENDED_TENANT: Contrato ou organização suspensa (${orgActive.status}).`
+    );
   }
 
   if (!allowedRoles.includes(membership.role as UserRole)) {

@@ -5,6 +5,8 @@ import { revalidatePath } from "next/cache";
 import { cookies } from "next/headers";
 import { z } from "zod";
 import { createClient } from "../supabase/server";
+import { checkPlanQuota, requireModuleEnabled } from "../tenant/entitlements";
+import { isLeadershipRole } from "../rbac/roles";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -138,6 +140,16 @@ export async function createDemandAction(input: DemandInput): Promise<DemandActi
       return { success: false, error: "Usuário sem vínculo ativo com nenhuma organização." };
     }
     const { organizationId, workspaceId } = tenant;
+
+    const modCheck = await requireModuleEnabled(organizationId, "demands");
+    if (!modCheck.ok) {
+      return { success: false, error: modCheck.error };
+    }
+    const quotaCheck = await checkPlanQuota(organizationId, "demands_month");
+    if (!quotaCheck.ok) {
+      return { success: false, error: quotaCheck.error };
+    }
+
     const normalizedPriority = normalizePriority(input.priority);
 
     let categoryId: string | null = null;
@@ -513,8 +525,16 @@ export async function deleteDemandAction(demandId: string): Promise<DemandAction
       .eq("status", "active")
       .maybeSingle();
 
-    if (!membership || !["parliamentarian", "chief_of_staff", "owner", "admin"].includes(membership.role)) {
-      return { success: false, error: "Apenas o parlamentar ou chefia pode excluir demandas." };
+    let allowed = isLeadershipRole(membership?.role);
+    if (!allowed && membership) {
+      const { data: govCtx } = await supabase.rpc("get_chamber_governance_context", {
+        p_org_id: tenant.organizationId,
+      });
+      allowed = Boolean(govCtx?.caller_is_active_president);
+    }
+
+    if (!membership || !allowed) {
+      return { success: false, error: "Apenas a Presidência ativa, parlamentar ou chefia pode excluir demandas." };
     }
 
     const { error } = await supabase

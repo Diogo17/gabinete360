@@ -3,6 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { createClient } from "../supabase/server";
 import { normAmendmentSchema, normArticleCreateSchema } from "../validation/schemas";
+import { requireModuleEnabled } from "../tenant/entitlements";
 import type {
   NormChangeKind,
   NormDocument,
@@ -19,10 +20,11 @@ function formatDatePtBr(isoDate: string): string {
   return `${m[3]}/${m[2]}/${m[1]}`;
 }
 
-export async function listNormDocumentsAction(): Promise<{
+export async function listNormDocumentsAction(organizationId?: string): Promise<{
   success: boolean;
   error?: string;
   documents?: NormDocument[];
+  canManageNorms?: boolean;
 }> {
   const supabase = await createClient();
   const {
@@ -30,15 +32,24 @@ export async function listNormDocumentsAction(): Promise<{
   } = await supabase.auth.getUser();
   if (!user) return { success: false, error: "Não autenticado." };
 
-  const { data, error } = await supabase
-    .from("norm_documents")
-    .select("*")
-    .eq("is_active", true)
-    .order("norm_code", { ascending: true })
-    .order("norm_year", { ascending: true });
+  const [{ data, error }, { data: canWrite }] = await Promise.all([
+    supabase
+      .from("norm_documents")
+      .select("*")
+      .eq("is_active", true)
+      .order("norm_code", { ascending: true })
+      .order("norm_year", { ascending: true }),
+    supabase.rpc("can_write_norm_document", {
+      p_org_id: organizationId && UUID_REGEX.test(organizationId) ? organizationId : null,
+    }),
+  ]);
 
   if (error) return { success: false, error: error.message };
-  return { success: true, documents: (data ?? []) as NormDocument[] };
+  return {
+    success: true,
+    documents: (data ?? []) as NormDocument[],
+    canManageNorms: Boolean(canWrite),
+  };
 }
 
 export async function getNormTreeAction(normDocumentId: string): Promise<{
@@ -190,6 +201,20 @@ export async function registerNormNodeAmendmentAction(input: {
     .eq("id", node.norm_document_id)
     .maybeSingle();
 
+  const { data: canWrite } = await supabase.rpc("can_write_norm_document", {
+    p_org_id: (doc?.organization_id as string | null) ?? null,
+  });
+  if (!canWrite) {
+    return {
+      success: false,
+      error: "Apenas a Presidência, Secretaria Legislativa ou Procuradoria pode consolidar alterações nas normas.",
+    };
+  }
+  if (doc?.organization_id) {
+    const modCheck = await requireModuleEnabled(doc.organization_id as string, "legislative");
+    if (!modCheck.ok) return { success: false, error: modCheck.error };
+  }
+
   const { data: existingVers } = await supabase
     .from("norm_node_versions")
     .select("version_order")
@@ -315,6 +340,26 @@ export async function createNormArticleNodeAction(input: {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) return { success: false, error: "Usuário não autenticado." };
+
+  const { data: docRow } = await supabase
+    .from("norm_documents")
+    .select("organization_id")
+    .eq("id", input.normDocumentId)
+    .maybeSingle();
+
+  const { data: canWrite } = await supabase.rpc("can_write_norm_document", {
+    p_org_id: (docRow?.organization_id as string | null) ?? null,
+  });
+  if (!canWrite) {
+    return {
+      success: false,
+      error: "Apenas a Presidência, Secretaria Legislativa ou Procuradoria pode incluir dispositivos normativos.",
+    };
+  }
+  if (docRow?.organization_id) {
+    const modCheck = await requireModuleEnabled(docRow.organization_id as string, "legislative");
+    if (!modCheck.ok) return { success: false, error: modCheck.error };
+  }
 
   const { data: lastNode } = await supabase
     .from("norm_nodes")

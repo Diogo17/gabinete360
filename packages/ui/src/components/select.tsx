@@ -40,7 +40,7 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(
               ...style,
             }}
             className={cn(
-              "block h-10 w-full appearance-none rounded-md border border-line bg-surface px-3 py-2 text-base sm:text-sm text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green focus-visible:border-transparent disabled:cursor-not-allowed disabled:opacity-50 pr-8",
+              "block min-h-[44px] lg:min-h-[38px] h-11 lg:h-10 w-full appearance-none rounded-md border border-line bg-surface px-3 py-2 text-base sm:text-sm text-ink transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-green focus-visible:border-transparent disabled:cursor-not-allowed disabled:opacity-50 pr-8",
               error && "border-red focus-visible:ring-red",
               className
             )}

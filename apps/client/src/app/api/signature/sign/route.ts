@@ -6,6 +6,7 @@ import { createClient } from '@/lib/supabase/server';
 import { buildOfficialPdfBuffer } from '@/lib/signature/pdf-artifact';
 import { checkRateLimitAsync, getClientIp } from '@/lib/rate-limit';
 import { withSpan } from '@/lib/telemetry';
+import { requireModuleEnabled } from '@/lib/tenant/entitlements';
 import {
   buildMinimizedEvidence,
   computeDocumentHash,
@@ -111,6 +112,11 @@ export async function POST(req: NextRequest) {
         { error: 'Acesso negado a este gabinete.' },
         { status: 403 }
       );
+    }
+
+    const modCheck = await requireModuleEnabled(requestRow.organization_id, 'legislative');
+    if (!modCheck.ok) {
+      return NextResponse.json({ error: modCheck.error }, { status: modCheck.status });
     }
 
     if (requestRow.expires_at && new Date(requestRow.expires_at).getTime() <= Date.now()) {

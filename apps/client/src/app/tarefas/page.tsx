@@ -105,14 +105,12 @@ function formatDueDate(dueAt: string | null): string {
 }
 
 export default function TarefasPage() {
-  const { organization, role, isLoading: isOrgLoading } = useOrganization();
-  const isLeader =
-    role === "parliamentarian" ||
-    role === "chief_of_staff" ||
-    role === "owner" ||
-    role === "admin";
+  const { organization, isLeadership: isLeader, isLoading: isOrgLoading } = useOrganization();
 
   const [tasks, setTasks] = useState<TaskRow[]>([]);
+  const [page, setPage] = useState(1);
+  const [totalTasks, setTotalTasks] = useState(0);
+  const TASK_PAGE_SIZE = 20;
   const [members, setMembers] = useState<MemberOption[]>([]);
   const [demands, setDemands] = useState<DemandOption[]>([]);
   const [loading, setLoading] = useState(true);
@@ -157,13 +155,16 @@ export default function TarefasPage() {
     setLoading(true);
     setLoadError(null);
     const supabase = createClient();
+    const from = (page - 1) * TASK_PAGE_SIZE;
+    const to = from + TASK_PAGE_SIZE - 1;
 
     const [tasksRes, assignmentsRes, membershipsRes, demandsRes] = await Promise.all([
       supabase
         .from("tasks")
-        .select("*")
+        .select("*", { count: "exact" })
         .eq("organization_id", organization.id)
-        .order("created_at", { ascending: false }),
+        .order("created_at", { ascending: false })
+        .range(from, to),
       supabase
         .from("task_assignments")
         .select("task_id, membership_id")
@@ -186,6 +187,7 @@ export default function TarefasPage() {
       setLoading(false);
       return;
     }
+    setTotalTasks(tasksRes.count ?? (tasksRes.data?.length ?? 0));
 
     const userIds = (membershipsRes.data ?? [])
       .map((m: { user_id?: string }) => m.user_id)
@@ -261,7 +263,7 @@ export default function TarefasPage() {
     setMembers(memberList);
     setTasks(normalizedTasks);
     setLoading(false);
-  }, [organization?.id, isOrgLoading]);
+  }, [organization?.id, isOrgLoading, page]);
 
   useEffect(() => {
     void loadTasks();
@@ -498,6 +500,7 @@ export default function TarefasPage() {
             onAction={() => setIsNewModalOpen(true)}
           />
         ) : (
+          <>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             {filteredTasks.map((t) => (
               <Card key={t.id} className="border-line p-4 space-y-3">
@@ -587,6 +590,22 @@ export default function TarefasPage() {
               </Card>
             ))}
           </div>
+          {totalTasks > TASK_PAGE_SIZE && (
+            <div className="flex items-center justify-between pt-2 text-xs text-muted">
+              <span>
+                Página {page} de {Math.max(1, Math.ceil(totalTasks / TASK_PAGE_SIZE))} ({totalTasks} tarefas)
+              </span>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                  Anterior
+                </Button>
+                <Button variant="outline" size="sm" disabled={page >= Math.ceil(totalTasks / TASK_PAGE_SIZE)} onClick={() => setPage((p) => p + 1)}>
+                  Próxima
+                </Button>
+              </div>
+            </div>
+          )}
+        </>
         )}
       </div>
 

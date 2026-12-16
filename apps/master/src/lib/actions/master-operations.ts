@@ -399,13 +399,21 @@ export async function consumeSupportGrantAction(requestId: string) {
     metadata: { scope: grantRes.data.grant_scope },
   });
 
+  const clientAppUrl =
+    process.env.NEXT_PUBLIC_CLIENT_APP_URL ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    (process.env.NODE_ENV !== "production" ? "http://localhost:3000" : "");
+
   revalidatePath("/suporte");
   return {
     success: true as const,
     data: {
+      grantId: grantRes.data.id as string,
       orgId: tenantRes.data?.external_runtime_org_id || null,
       slug: tenantRes.data?.slug || "",
       scope: grantRes.data.grant_scope,
+      expiresAt: grantRes.data.expires_at,
+      clientAppUrl,
     },
   };
 }

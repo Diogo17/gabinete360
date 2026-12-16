@@ -5,12 +5,7 @@ import {
   Card,
   CardContent,
   Badge,
-  Table,
-  Thead,
-  Tbody,
-  Tr,
-  Th,
-  Td,
+  ResponsiveTable,
   Button,
   Input,
   Select,
@@ -781,97 +776,123 @@ export default function OrganizationsManagementPage() {
 
                 {isExpanded && (
                   <div className="bg-card divide-y divide-line">
-                    <div className="overflow-x-auto">
-                      <Table>
-                        <Thead>
-                          <Tr className="bg-paper/20">
-                            <Th className="pl-12">Workspace / Gabinete</Th>
-                            <Th>Tipo</Th>
-                            <Th>Titular / Responsável</Th>
-                            <Th className="text-center">Membros</Th>
-                            <Th>Status</Th>
-                            <Th className="text-right pr-4">Ações</Th>
-                          </Tr>
-                        </Thead>
-                        <Tbody>
-                          {org.workspaces.map((ws) => (
-                            <Tr key={ws.id} className="hover:bg-mint/10 transition-colors">
-                              <Td className="pl-12 font-medium text-xs text-ink">
-                                <div className="flex items-center gap-2">
-                                  <span className="text-muted">•</span>
-                                  <span>{ws.name}</span>
-                                </div>
-                              </Td>
-                              <Td>
-                                <span className="text-[11px] font-semibold text-muted uppercase">
-                                  {ws.kind === "presidency"
-                                    ? "Presidência"
-                                    : ws.kind === "committee"
-                                      ? "Comissão"
-                                      : ws.kind === "leadership"
-                                        ? "Liderança"
-                                        : "Gabinete"}
-                                </span>
-                              </Td>
-                              <Td className="text-xs text-muted">{ws.parliamentarian || "—"}</Td>
-                              <Td className="text-center text-xs font-semibold">{ws.membersCount}</Td>
-                              <Td>
-                                {ws.status === "active" ? (
-                                  <Badge variant="green" dot>Ativo</Badge>
-                                ) : (
-                                  <Badge variant="amber" dot>Suspenso</Badge>
-                                )}
-                              </Td>
-                              <Td className="text-right pr-4">
-                                <div className="flex items-center justify-end gap-1">
+                    <div className="p-3 md:p-0">
+                      <ResponsiveTable
+                        data={org.workspaces}
+                        keyExtractor={(ws) => ws.id}
+                        emptyMessage="Nenhum workspace cadastrado nesta organização."
+                        columns={[
+                          {
+                            key: "name",
+                            header: "Workspace / Gabinete",
+                            headerClassName: "pl-12",
+                            className: "pl-12 font-medium text-xs text-ink",
+                            mobileRole: "title",
+                            cell: (ws) => (
+                              <div className="flex items-center gap-2">
+                                <span className="text-muted hidden md:inline">•</span>
+                                <span>{ws.name}</span>
+                              </div>
+                            ),
+                          },
+                          {
+                            key: "kind",
+                            header: "Tipo",
+                            mobileLabel: "Tipo",
+                            mobileRole: "subtitle",
+                            cell: (ws) => (
+                              <span className="text-[11px] font-semibold text-muted uppercase">
+                                {ws.kind === "presidency"
+                                  ? "Presidência"
+                                  : ws.kind === "committee"
+                                    ? "Comissão"
+                                    : ws.kind === "leadership"
+                                      ? "Liderança"
+                                      : "Gabinete"}
+                              </span>
+                            ),
+                          },
+                          {
+                            key: "parliamentarian",
+                            header: "Titular / Responsável",
+                            mobileLabel: "Responsável",
+                            className: "text-xs text-muted",
+                            cell: (ws) => ws.parliamentarian || "—",
+                          },
+                          {
+                            key: "membersCount",
+                            header: "Membros",
+                            headerClassName: "text-center",
+                            className: "md:text-center text-xs font-semibold",
+                            mobileLabel: "Membros",
+                            cell: (ws) => ws.membersCount,
+                          },
+                          {
+                            key: "status",
+                            header: "Status",
+                            mobileRole: "badge",
+                            cell: (ws) =>
+                              ws.status === "active" ? (
+                                <Badge variant="green" dot>Ativo</Badge>
+                              ) : (
+                                <Badge variant="amber" dot>Suspenso</Badge>
+                              ),
+                          },
+                          {
+                            key: "actions",
+                            header: "Ações",
+                            headerClassName: "text-right pr-4",
+                            className: "text-right pr-4",
+                            mobileRole: "actions",
+                            cell: (ws) => (
+                              <div className="flex items-center justify-end gap-1">
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => setSelectedWorkspace({ orgName: org.name, ws })}
+                                  className="text-xs text-green hover:underline min-h-[44px] lg:min-h-[28px] lg:h-7 px-2"
+                                >
+                                  Inspecionar
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 lg:w-7 p-0"
+                                  title="Editar Workspace"
+                                  aria-label={`Editar workspace ${ws.name}`}
+                                  onClick={() => {
+                                    setModalError(null);
+                                    setEditingWsId(ws.id);
+                                    setWsName(ws.name);
+                                    setWsKind(ws.kind);
+                                    setWsStatus(ws.status === "active" ? "active" : "inactive");
+                                    setWsModalOrg(org);
+                                  }}
+                                >
+                                  <Edit2 className="h-3.5 w-3.5 text-muted" />
+                                </Button>
+                                {org.workspaces.length > 1 && (
                                   <Button
                                     variant="ghost"
                                     size="sm"
-                                    onClick={() => setSelectedWorkspace({ orgName: org.name, ws })}
-                                    className="text-xs text-green hover:underline h-7 px-2"
-                                  >
-                                    Inspecionar
-                                  </Button>
-                                  <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    className="h-7 w-7 p-0"
-                                    title="Editar Workspace"
-                                    aria-label={`Editar workspace ${ws.name}`}
-                                    onClick={() => {
-                                      setModalError(null);
-                                      setEditingWsId(ws.id);
-                                      setWsName(ws.name);
-                                      setWsKind(ws.kind);
-                                      setWsStatus(ws.status === "active" ? "active" : "inactive");
-                                      setWsModalOrg(org);
+                                    className="min-h-[44px] min-w-[44px] lg:min-h-0 lg:min-w-0 lg:h-7 lg:w-7 p-0 text-red hover:bg-red/10"
+                                    title="Remover Workspace"
+                                    aria-label={`Remover workspace ${ws.name}`}
+                                    onClick={async () => {
+                                      if (!confirm(`Remover workspace "${ws.name}"?`)) return;
+                                      const r = await deleteWorkspaceAction(org.id, ws.id);
+                                      if (!r.success) setActionError(r.error);
+                                      else await loadOrganizations();
                                     }}
                                   >
-                                    <Edit2 className="h-3 w-3 text-muted" />
+                                    <Trash2 className="h-3.5 w-3.5" />
                                   </Button>
-                                  {org.workspaces.length > 1 && (
-                                    <Button
-                                      variant="ghost"
-                                      size="sm"
-                                      className="h-7 w-7 p-0 text-red hover:bg-red/10"
-                                      title="Remover Workspace"
-                                      aria-label={`Remover workspace ${ws.name}`}
-                                      onClick={async () => {
-                                        if (!confirm(`Remover workspace "${ws.name}"?`)) return;
-                                        const r = await deleteWorkspaceAction(org.id, ws.id);
-                                        if (!r.success) setActionError(r.error);
-                                        else await loadOrganizations();
-                                      }}
-                                    >
-                                      <Trash2 className="h-3 w-3" />
-                                    </Button>
-                                  )}
-                                </div>
-                              </Td>
-                            </Tr>
-                          ))}
-                        </Tbody>
-                      </Table>
+                                )}
+                              </div>
+                            ),
+                          },
+                        ]}
+                      />
                     </div>
 
                     {/* Departments sub-strip */}

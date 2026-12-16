@@ -69,6 +69,10 @@ export function ClientShell({
     role,
     isModuleEnabled,
     entitlementsConfigured,
+    isTenantSuspended,
+    tenantStatus,
+    jitSession,
+    endJitSession,
     isLoading,
     loadError,
   } = useOrganization();
@@ -260,7 +264,13 @@ export function ClientShell({
     if (currentPath.startsWith("/cidadaos")) return "crm";
     if (currentPath.startsWith("/agenda")) return "agenda";
     if (currentPath.startsWith("/tarefas") || currentPath.startsWith("/equipe")) return "team";
-    if (currentPath.startsWith("/legislativo")) return "legislative";
+    if (
+      currentPath.startsWith("/legislativo") ||
+      currentPath.startsWith("/plenario") ||
+      currentPath.startsWith("/normas")
+    ) {
+      return "legislative";
+    }
     if (currentPath.startsWith("/fiscalizacao")) return "inspections";
     if (currentPath.startsWith("/participacao")) return "participation";
     if (currentPath.startsWith("/denuncias")) return "reports_vault";
@@ -720,7 +730,44 @@ export function ClientShell({
         </div>
       }
     >
-      {isRouteBlocked ? (
+      {jitSession?.active && (
+        <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <strong>Sessão de Suporte Técnico JIT Auditada:</strong>{" "}
+            <span>
+              Inquilino <strong>{jitSession.tenantName}</strong> · Escopo{" "}
+              <code className="font-mono">{jitSession.scope}</code> · Expira às{" "}
+              {new Date(jitSession.expiresAt).toLocaleTimeString("pt-BR", {
+                hour: "2-digit",
+                minute: "2-digit",
+              })}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void endJitSession()}
+            className="min-h-[44px] lg:min-h-[34px] shrink-0 rounded-md border border-amber-400 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+          >
+            Encerrar Sessão JIT
+          </button>
+        </div>
+      )}
+      {!isLoading && isTenantSuspended ? (
+        <div className="rounded-xl border border-line bg-card p-8">
+          <ForbiddenState
+            title="Acesso Suspenso ou Contrato Inativo"
+            message={`O ambiente "${organization?.name || "selecionado"}" está com status "${tenantStatus || organization?.status || "suspenso"}" no Painel Master (Control Plane). Entre em contato com o suporte institucional ou selecione outro gabinete ativo na barra superior.`}
+            backLabel="Sair da Conta"
+            onBack={async () => {
+              try {
+                await signOut();
+              } finally {
+                window.location.assign("/login");
+              }
+            }}
+          />
+        </div>
+      ) : isRouteBlocked ? (
         <div className="rounded-xl border border-line bg-card p-8">
           <ForbiddenState
             title="Módulo desativado no Control Plane"

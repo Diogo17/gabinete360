@@ -3,6 +3,7 @@
 import { createClient as createAdminSupabase } from "@supabase/supabase-js";
 import { revalidatePath } from "next/cache";
 import { createClient } from "../supabase/server";
+import { requireModuleEnabled } from "../tenant/entitlements";
 import { callGeminiText, extractJsonObject } from "../ai/gemini-client";
 import { buildOfficialPdfBuffer } from "../signature/pdf-artifact";
 import { PLENARY_SESSION_TYPE_LABELS } from "../legislative/plenary-rules";
@@ -65,20 +66,23 @@ async function requireChamberForBooks(organizationId: string, requireWrite = fal
   }
 
   const chamberId = ctx.chamber.id;
-  if (requireWrite) {
-    const { data: canControl } = await supabase.rpc("can_control_chamber_plenary", {
-      p_chamber_org_id: chamberId,
-      p_user_id: user.id,
-    });
-    if (!canControl) {
-      throw new Error("Apenas a Presidência ou Secretaria Legislativa pode escriturar Livros Oficiais.");
-    }
+  const modCheck = await requireModuleEnabled(chamberId, "legislative");
+  if (!modCheck.ok) {
+    throw new Error(modCheck.error);
+  }
+  const { data: canControl } = await supabase.rpc("can_control_chamber_plenary", {
+    p_chamber_org_id: chamberId,
+    p_user_id: user.id,
+  });
+  const canWriteBooks = Boolean(canControl);
+  if (requireWrite && !canWriteBooks) {
+    throw new Error("Apenas a Presidência ou Secretaria Legislativa pode escriturar Livros Oficiais.");
   }
 
   const admin = getAdminSupabase();
   if (!admin) throw new Error("Service role indisponível.");
 
-  return { user, ctx, chamberId, chamberName: ctx.chamber.name, admin };
+  return { user, ctx, chamberId, chamberName: ctx.chamber.name, admin, canWriteBooks };
 }
 
 async function ensureNineBooksSeeded(admin: NonNullable<ReturnType<typeof getAdminSupabase>>, chamberId: string) {
@@ -154,6 +158,7 @@ export async function getOfficialBooksOverviewAction(
   success: boolean;
   error?: string;
   chamberName?: string;
+  canWriteBooks?: boolean;
   books?: ChamberOfficialBook[];
   entries?: ChamberBookEntry[];
   entriesTotal?: number;
@@ -168,7 +173,7 @@ export async function getOfficialBooksOverviewAction(
     const from = (page - 1) * pageSize;
     const to = from + pageSize - 1;
 
-    const { chamberId, chamberName, admin } = await requireChamberForBooks(organizationId, false);
+    const { chamberId, chamberName, admin, canWriteBooks } = await requireChamberForBooks(organizationId, false);
     const books = await ensureNineBooksSeeded(admin, chamberId);
 
     const [entriesRes, sessionsRes, approvedItemsRes, proposalsRes, normDocsRes] = await Promise.all([
@@ -212,6 +217,7 @@ export async function getOfficialBooksOverviewAction(
     return {
       success: true,
       chamberName,
+      canWriteBooks,
       books,
       entries: (entriesRes.data ?? []) as ChamberBookEntry[],
       entriesTotal: entriesRes.count ?? (entriesRes.data?.length ?? 0),

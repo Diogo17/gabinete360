@@ -93,9 +93,7 @@ function csvSafeCell(val: unknown): string {
 }
 
 export default function DemandasPage() {
-  const { organization, role } = useOrganization();
-  const isLeader =
-    role === "parliamentarian" || role === "chief_of_staff" || role === "owner" || role === "admin";
+  const { organization, isLeadership: isLeader } = useOrganization();
   const [viewMode, setViewMode] = useState<"list" | "kanban">("list");
   const [editingDemand, setEditingDemand] = useState<DemoDemand | null>(null);
   const [editTitle, setEditTitle] = useState("");

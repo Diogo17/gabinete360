@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ClientShell } from "@/components/client-shell";
 import { useOrganization } from "@/lib/tenant/context";
+import { createClient } from "@/lib/supabase/client";
 import {
   deleteParliamentaryAmendmentAction,
   listParliamentaryAmendmentsAction,
@@ -60,6 +61,10 @@ interface AmendmentRow {
     | "liquidada"
     | "cancelada";
   technical_impediment_reason: string | null;
+  executive_justification_deadline: string | null;
+  reallocation_deadline: string | null;
+  executive_pl_deadline: string | null;
+  chamber_deliberation_deadline: string | null;
   notes: string | null;
 }
 
@@ -92,12 +97,7 @@ function fmtCurrency(val: number) {
 }
 
 export default function EmendasImpositivasPage() {
-  const { organization, role } = useOrganization();
-  const isLeader =
-    role === "owner" ||
-    role === "admin" ||
-    role === "parliamentarian" ||
-    role === "chief_of_staff";
+  const { organization, isLeadership: isLeader } = useOrganization();
 
   const [fiscalYear, setFiscalYear] = useState<number>(new Date().getFullYear());
   const [rclInput, setRclInput] = useState<string>("180000000");
@@ -117,6 +117,11 @@ export default function EmendasImpositivasPage() {
   const [executedAmount, setExecutedAmount] = useState("0");
   const [status, setStatus] = useState<AmendmentRow["status"]>("planejada");
   const [impedimentReason, setImpedimentReason] = useState("");
+  const [execJustificationDeadline, setExecJustificationDeadline] = useState("");
+  const [reallocationDeadline, setReallocationDeadline] = useState("");
+  const [execPlDeadline, setExecPlDeadline] = useState("");
+  const [chamberDeliberationDeadline, setChamberDeliberationDeadline] = useState("");
+  const [chamberSeats, setChamberSeats] = useState<number>(15);
   const [notes, setNotes] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -124,7 +129,15 @@ export default function EmendasImpositivasPage() {
     if (!organization?.id) return;
     setLoading(true);
     setError(null);
-    const res = await listParliamentaryAmendmentsAction(organization.id, fiscalYear);
+    const supabase = createClient();
+    const [res, govCtxRes] = await Promise.all([
+      listParliamentaryAmendmentsAction(organization.id, fiscalYear),
+      supabase.rpc("get_chamber_governance_context", { p_org_id: organization.id }),
+    ]);
+    const totalSeats = Number((govCtxRes.data as any)?.legislature?.total_seats);
+    if (Number.isFinite(totalSeats) && totalSeats > 0) {
+      setChamberSeats(totalSeats);
+    }
     if (!res.success) {
       setError(res.error || "Erro ao carregar emendas impositivas.");
     } else {
@@ -146,7 +159,7 @@ export default function EmendasImpositivasPage() {
 
   const rclVal = Math.max(0, Number(rclInput) || 0);
   const globalLimit2Pct = rclVal * 0.02;
-  const perCouncilorLimit = globalLimit2Pct / 15; // LOM Art. 20 § 2º: 15 vereadores em Januária
+  const perCouncilorLimit = globalLimit2Pct / Math.max(1, chamberSeats); // LOM Art. 20 § 2º: cadeiras ativas da legislatura
   const healthPercent = totalAllocated > 0 ? Math.round((totalHealth / totalAllocated) * 100) : 0;
   const healthCompliant = totalAllocated === 0 || healthPercent >= 50;
 
@@ -162,6 +175,10 @@ export default function EmendasImpositivasPage() {
     setExecutedAmount("0");
     setStatus("planejada");
     setImpedimentReason("");
+    setExecJustificationDeadline("");
+    setReallocationDeadline("");
+    setExecPlDeadline("");
+    setChamberDeliberationDeadline("");
     setNotes("");
     setModalOpen(true);
   };
@@ -178,6 +195,10 @@ export default function EmendasImpositivasPage() {
     setExecutedAmount(String(r.executed_amount));
     setStatus(r.status);
     setImpedimentReason(r.technical_impediment_reason || "");
+    setExecJustificationDeadline(r.executive_justification_deadline ? r.executive_justification_deadline.slice(0, 10) : "");
+    setReallocationDeadline(r.reallocation_deadline ? r.reallocation_deadline.slice(0, 10) : "");
+    setExecPlDeadline(r.executive_pl_deadline ? r.executive_pl_deadline.slice(0, 10) : "");
+    setChamberDeliberationDeadline(r.chamber_deliberation_deadline ? r.chamber_deliberation_deadline.slice(0, 10) : "");
     setNotes(r.notes || "");
     setModalOpen(true);
   };
@@ -201,6 +222,10 @@ export default function EmendasImpositivasPage() {
       executed_amount: Math.max(0, Number(executedAmount) || 0),
       status,
       technical_impediment_reason: impedimentReason,
+      executive_justification_deadline: execJustificationDeadline || undefined,
+      reallocation_deadline: reallocationDeadline || undefined,
+      executive_pl_deadline: execPlDeadline || undefined,
+      chamber_deliberation_deadline: chamberDeliberationDeadline || undefined,
       notes,
     });
     setSaving(false);
@@ -249,7 +274,7 @@ export default function EmendasImpositivasPage() {
             <strong className="text-green">Emendas Individuais Impositivas — LOM Art. 125-A (Emenda nº 22/2024)</strong>
             <p className="text-ink mt-0.5">
               Limite global de <strong>2% da RCL</strong> dividido igualmente pelos{" "}
-              <strong>15 vereadores (Art. 20 § 2º)</strong>, com mínimo obrigatório de{" "}
+              <strong>{chamberSeats} vereadores (LOM Art. 20 § 2º)</strong>, com mínimo obrigatório de{" "}
               <strong>50% em Saúde</strong> e identificação orçamentária por dígito (
               <strong>6 = Atividade</strong> · <strong>7 = Projeto</strong>).
             </p>
@@ -272,7 +297,7 @@ export default function EmendasImpositivasPage() {
 
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           <Card className="p-4 border-line space-y-1">
-            <div className="text-xs text-muted">Cota Individual Estimada (2% RCL ÷ 15)</div>
+            <div className="text-xs text-muted">Cota Individual Estimada (2% RCL ÷ {chamberSeats})</div>
             <div className="text-xl font-bold text-ink">{fmtCurrency(perCouncilorLimit)}</div>
             <div className="flex items-center gap-1.5 pt-1 text-[11px]">
               <span className="text-muted">RCL base (R$):</span>
@@ -397,6 +422,33 @@ export default function EmendasImpositivasPage() {
                       {r.technical_impediment_reason && (
                         <div className="text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-1 mt-1">
                           <strong>Impedimento Técnico:</strong> {r.technical_impediment_reason}
+                        </div>
+                      )}
+                      {(r.executive_justification_deadline ||
+                        r.reallocation_deadline ||
+                        r.executive_pl_deadline ||
+                        r.chamber_deliberation_deadline) && (
+                        <div className="flex flex-wrap gap-1.5 pt-1 text-[11px] text-muted">
+                          {r.executive_justification_deadline && (
+                            <Badge variant="neutral">
+                              Justif. Executivo: {new Date(r.executive_justification_deadline).toLocaleDateString("pt-BR")}
+                            </Badge>
+                          )}
+                          {r.reallocation_deadline && (
+                            <Badge variant="neutral">
+                              Remanejamento: {new Date(r.reallocation_deadline).toLocaleDateString("pt-BR")}
+                            </Badge>
+                          )}
+                          {r.executive_pl_deadline && (
+                            <Badge variant="neutral">
+                              PL Executivo: {new Date(r.executive_pl_deadline).toLocaleDateString("pt-BR")}
+                            </Badge>
+                          )}
+                          {r.chamber_deliberation_deadline && (
+                            <Badge variant="neutral">
+                              Delib. Câmara: {new Date(r.chamber_deliberation_deadline).toLocaleDateString("pt-BR")}
+                            </Badge>
+                          )}
                         </div>
                       )}
                     </div>
@@ -559,6 +611,41 @@ export default function EmendasImpositivasPage() {
               />
             </div>
           )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+            <div>
+              <label className="font-semibold block mb-1">Prazo Justif. Executivo (30d)</label>
+              <Input
+                type="date"
+                value={execJustificationDeadline}
+                onChange={(e) => setExecJustificationDeadline(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Prazo Indicação Remanejamento (30d)</label>
+              <Input
+                type="date"
+                value={reallocationDeadline}
+                onChange={(e) => setReallocationDeadline(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Prazo Envio PL Executivo (30d)</label>
+              <Input
+                type="date"
+                value={execPlDeadline}
+                onChange={(e) => setExecPlDeadline(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Prazo Deliberação Câmara (45d)</label>
+              <Input
+                type="date"
+                value={chamberDeliberationDeadline}
+                onChange={(e) => setChamberDeliberationDeadline(e.target.value)}
+              />
+            </div>
+          </div>
 
           <div>
             <label className="font-semibold block mb-1">Observações / Processo</label>

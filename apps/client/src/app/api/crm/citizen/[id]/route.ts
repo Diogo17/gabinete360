@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { requireApiOrgModule } from "@/lib/tenant/api-guard";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -17,42 +18,14 @@ export async function GET(
     }
 
     const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
+    const guard = await requireApiOrgModule({
+      supabase,
+      req,
+      moduleKey: "crm",
+    });
+    if (!guard.ok) return guard.response;
 
-    if (authError || !user) {
-      return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
-    }
-
-    const queryOrgId = req.nextUrl.searchParams.get("organizationId") || "";
-    const cookieOrgId = req.cookies.get("gabinete360_org_id")?.value || "";
-    const preferredOrgId = UUID_REGEX.test(queryOrgId)
-      ? queryOrgId
-      : UUID_REGEX.test(cookieOrgId)
-        ? cookieOrgId
-        : null;
-
-    let membershipQuery = supabase
-      .from("memberships")
-      .select("organization_id")
-      .eq("user_id", user.id)
-      .eq("status", "active");
-
-    if (preferredOrgId) {
-      membershipQuery = membershipQuery.eq("organization_id", preferredOrgId);
-    } else {
-      membershipQuery = membershipQuery.order("created_at", { ascending: true });
-    }
-
-    const { data: membership } = await membershipQuery.limit(1).maybeSingle();
-
-    if (!membership) {
-      return NextResponse.json({ error: "Acesso negado." }, { status: 403 });
-    }
-
-    const orgId = membership.organization_id;
+    const orgId = guard.organizationId;
 
     const { data: citizen, error: citizenError } = await supabase
       .from("citizens")

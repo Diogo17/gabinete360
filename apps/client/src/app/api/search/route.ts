@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
+import { requireApiOrgModule } from "@/lib/tenant/api-guard";
+import { getOrganizationEntitlements } from "@/lib/tenant/entitlements";
 
 const SearchQuerySchema = z.object({
   q: z.string().trim().min(2, "Termo de busca deve ter ao menos 2 caracteres.").max(120),
@@ -13,15 +15,6 @@ const SearchQuerySchema = z.object({
 export async function GET(req: NextRequest) {
   try {
     const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
-    }
-
     const parsed = SearchQuerySchema.safeParse({
       q: req.nextUrl.searchParams.get("q") ?? "",
       organizationId: req.nextUrl.searchParams.get("organizationId") || undefined,
@@ -36,43 +29,43 @@ export async function GET(req: NextRequest) {
 
     const { q, organizationId } = parsed.data;
 
-    let membershipQuery = supabase
-      .from("memberships")
-      .select("organization_id")
-      .eq("user_id", user.id)
-      .eq("status", "active");
+    const guard = await requireApiOrgModule({
+      supabase,
+      req,
+      preferredOrgId: organizationId,
+    });
+    if (!guard.ok) return guard.response;
 
-    if (organizationId) {
-      membershipQuery = membershipQuery.eq("organization_id", organizationId);
-    }
-
-    const { data: membership } = await membershipQuery.limit(1).maybeSingle();
-    if (!membership) {
-      return NextResponse.json({ error: "Acesso negado." }, { status: 403 });
-    }
-
-    const orgId = membership.organization_id;
+    const orgId = guard.organizationId;
+    const entitlements = await getOrganizationEntitlements(orgId);
+    const hasMod = (k: string) => !entitlements.configured || entitlements.enabledModules.includes(k);
     const pattern = `%${q}%`;
 
     const [{ data: demands }, { data: citizens }, { data: legislative }] = await Promise.all([
-      supabase
-        .from("demands")
-        .select("id, title, protocol, status, priority")
-        .eq("organization_id", orgId)
-        .ilike("title", pattern)
-        .limit(10),
-      supabase
-        .from("citizens")
-        .select("id, name, neighborhood, phone")
-        .eq("organization_id", orgId)
-        .ilike("name", pattern)
-        .limit(10),
-      supabase
-        .from("legislative_items")
-        .select("id, type, number, title, status")
-        .eq("organization_id", orgId)
-        .ilike("title", pattern)
-        .limit(10),
+      hasMod("demands")
+        ? supabase
+            .from("demands")
+            .select("id, title, protocol, status, priority")
+            .eq("organization_id", orgId)
+            .ilike("title", pattern)
+            .limit(10)
+        : Promise.resolve({ data: [] as any[] }),
+      hasMod("crm")
+        ? supabase
+            .from("citizens")
+            .select("id, name, neighborhood, phone")
+            .eq("organization_id", orgId)
+            .ilike("name", pattern)
+            .limit(10)
+        : Promise.resolve({ data: [] as any[] }),
+      hasMod("legislative")
+        ? supabase
+            .from("legislative_items")
+            .select("id, type, number, title, status")
+            .eq("organization_id", orgId)
+            .ilike("title", pattern)
+            .limit(10)
+        : Promise.resolve({ data: [] as any[] }),
     ]);
 
     return NextResponse.json({

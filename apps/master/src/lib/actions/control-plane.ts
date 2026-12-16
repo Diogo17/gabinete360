@@ -13,8 +13,10 @@ import {
 import { cpQuery, requireVerifiedMasterContext } from "../supabase/control-plane";
 import { MASTER_PERMISSIONS, logPlatformAuditEvent } from "../rbac";
 import {
+  deleteOperationalOrganizationCascade,
   ensureOrganizationOperationalDefaults,
   syncDefaultEntitlementsForTenant,
+  syncOrganizationOperationalStatus,
 } from "./provision-helpers";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -506,11 +508,7 @@ export async function createTenantAction(input: CreateTenantInput) {
       await cpQuery(adminClient, "platform_tenants", (t) => t.delete().eq("id", newTenantId));
     } catch {}
     try {
-      await adminClient.from("parliamentary_profiles").delete().eq("organization_id", orgRow.id);
-      await adminClient.from("demand_categories").delete().eq("organization_id", orgRow.id);
-      await adminClient.from("memberships").delete().eq("organization_id", orgRow.id);
-      await adminClient.from("workspaces").delete().eq("organization_id", orgRow.id);
-      await adminClient.from("organizations").delete().eq("id", orgRow.id);
+      await deleteOperationalOrganizationCascade(adminClient, orgRow.id);
     } catch {}
     if (createdAuthUserId) {
       await adminClient.from("memberships").delete().eq("user_id", createdAuthUserId);
@@ -893,6 +891,7 @@ export async function updateTenantAction(
       await cpQuery(adminClient, "tenant_subscriptions", (t) =>
         t.update({ plan_id: planId }).eq("tenant_id", tenantId).eq("status", "active")
       );
+      await syncDefaultEntitlementsForTenant(adminClient, tenantId, planId, admin.id);
     }
   }
 
@@ -932,10 +931,7 @@ export async function toggleTenantStatusAction(
   }
 
   if (upd.data.external_runtime_org_id) {
-    await adminClient
-      .from("organizations")
-      .update({ status: nextStatus })
-      .eq("id", upd.data.external_runtime_org_id);
+    await syncOrganizationOperationalStatus(adminClient, upd.data.external_runtime_org_id, nextStatus);
   }
 
   await logPlatformAuditEvent({
@@ -1500,11 +1496,27 @@ export async function completeProvisioningJobAction(jobId: string) {
       .in("status", ["pending", "running", "failed"])
   );
 
-  await cpQuery(adminClient, "platform_tenants", (t) =>
-    t
-      .update({ status: "active", lifecycle_state: "active", updated_at: nowIso })
-      .eq("id", jobRes.data.tenant_id)
-  );
+  const jobType = String(jobRes.data.job_type || "create");
+  if (jobType === "suspend") {
+    await cpQuery(adminClient, "platform_tenants", (t) =>
+      t.update({ status: "suspended", updated_at: nowIso }).eq("id", jobRes.data.tenant_id)
+    );
+    await syncOrganizationOperationalStatus(adminClient, jobRes.data.tenant_id, "suspended");
+  } else if (jobType === "close") {
+    await cpQuery(adminClient, "platform_tenants", (t) =>
+      t
+        .update({ status: "archived", lifecycle_state: "offboarded", updated_at: nowIso })
+        .eq("id", jobRes.data.tenant_id)
+    );
+    await syncOrganizationOperationalStatus(adminClient, jobRes.data.tenant_id, "suspended");
+  } else if (jobType === "create" || jobType === "resume") {
+    await cpQuery(adminClient, "platform_tenants", (t) =>
+      t
+        .update({ status: "active", lifecycle_state: "active", updated_at: nowIso })
+        .eq("id", jobRes.data.tenant_id)
+    );
+    await syncOrganizationOperationalStatus(adminClient, jobRes.data.tenant_id, "active");
+  }
 
   await logPlatformAuditEvent({
     actorAdminId: admin.id,
@@ -1512,6 +1524,7 @@ export async function completeProvisioningJobAction(jobId: string) {
     resourceType: "tenant_provisioning_jobs",
     resourceId: jobId,
     tenantId: jobRes.data.tenant_id,
+    metadata: { job_type: jobType },
   });
 
   revalidatePath("/provisionamento");

@@ -1,8 +1,10 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { createClient as createAdminSupabase } from "@supabase/supabase-js";
 import { createClient } from "../supabase/server";
 import { safeHttpUrl } from "../security/sanitize";
+import { isLeadershipRole } from "../rbac/roles";
 import {
   parliamentaryProfileSchema,
   type ParliamentaryProfileFormData,
@@ -21,7 +23,12 @@ export interface ProfileActionResult {
   data?: any;
 }
 
-const ADMIN_ROLES = new Set(["parliamentarian", "chief_of_staff", "owner", "admin"]);
+function getProfileAdminClient() {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !serviceKey) return null;
+  return createAdminSupabase(url, serviceKey);
+}
 
 /**
  * Atualiza os dados de perfil (nome, cargo, telefone, foto) do usuário autenticado no Operational Plane.
@@ -105,10 +112,18 @@ export async function saveParliamentaryPortalProfile(
       return { success: false, error: "Acesso negado a esta organização." };
     }
 
-    if (!ADMIN_ROLES.has(membership.role)) {
+    let hasLeadership = isLeadershipRole(membership.role);
+    if (!hasLeadership) {
+      const { data: govCtx } = await supabase.rpc("get_chamber_governance_context", {
+        p_org_id: input.organizationId,
+      });
+      hasLeadership = Boolean(govCtx?.caller_is_active_president || govCtx?.caller_can_manage_chamber);
+    }
+
+    if (!hasLeadership) {
       return {
         success: false,
-        error: "Apenas o parlamentar titular ou chefia de gabinete podem editar o perfil público.",
+        error: "Apenas a Presidência ativa, parlamentar titular ou chefia de gabinete podem editar o perfil público.",
       };
     }
 
@@ -203,7 +218,7 @@ export async function saveParliamentaryPortalProfile(
     }
 
     // Sincroniza perfil pessoal quando o usuário logado é o titular
-    if (membership.role === "parliamentarian" || membership.role === "owner") {
+    if (membership.role === "parliamentarian" || membership.role === "owner" || membership.role === "president") {
       const displayName = input.fullName
         ? `${input.fullName} (${input.legislatorName})`
         : input.legislatorName;
@@ -222,6 +237,67 @@ export async function saveParliamentaryPortalProfile(
           success: false,
           error: profErr.message || "Perfil parlamentar salvo, mas houve erro ao atualizar seu perfil pessoal.",
         };
+      }
+    }
+
+    // Sincronização bidirecional Client -> Master Control Plane (tenants e contato principal)
+    const adminClient = getProfileAdminClient();
+    if (adminClient) {
+      const { data: orgLink } = await adminClient
+        .from("organizations")
+        .select("platform_tenant_id")
+        .eq("id", input.organizationId)
+        .maybeSingle();
+
+      const platformTenantId = orgLink?.platform_tenant_id as string | null | undefined;
+      if (platformTenantId) {
+        await adminClient
+          .schema("control_plane")
+          .from("platform_tenants")
+          .update({
+            name: input.cabinetName,
+            legal_name: `${input.cabinetName} - ${input.municipality}/${input.state.toUpperCase()}`,
+            slug: input.portalSlug,
+            updated_at: nowIso,
+          })
+          .eq("id", platformTenantId);
+
+        if (input.officialEmail || input.officialPhone) {
+          const contactName = input.fullName || input.legislatorName;
+          const { data: primaryContact } = await adminClient
+            .schema("control_plane")
+            .from("platform_tenant_contacts")
+            .select("id")
+            .eq("tenant_id", platformTenantId)
+            .eq("is_primary", true)
+            .limit(1)
+            .maybeSingle();
+
+          if (primaryContact?.id) {
+            await adminClient
+              .schema("control_plane")
+              .from("platform_tenant_contacts")
+              .update({
+                name: contactName,
+                email: input.officialEmail || null,
+                phone: input.officialPhone || null,
+                updated_at: nowIso,
+              })
+              .eq("id", primaryContact.id);
+          } else {
+            await adminClient
+              .schema("control_plane")
+              .from("platform_tenant_contacts")
+              .insert({
+                tenant_id: platformTenantId,
+                contact_type: "administrative",
+                name: contactName,
+                email: input.officialEmail || null,
+                phone: input.officialPhone || null,
+                is_primary: true,
+              });
+          }
+        }
       }
     }
 

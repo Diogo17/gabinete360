@@ -85,12 +85,7 @@ function normalizeCitizenRow(
 }
 
 export default function CidadaosPage() {
-  const { organization, role } = useOrganization();
-  const isLeader =
-    role === "parliamentarian" ||
-    role === "chief_of_staff" ||
-    role === "owner" ||
-    role === "admin";
+  const { organization, isLeadership: isLeader } = useOrganization();
   const [citizens, setCitizens] = useState<DemoCitizen[]>([]);
   const [search, setSearch] = useState("");
   const [tagFilter, setTagFilter] = useState("all");
@@ -474,7 +469,7 @@ export default function CidadaosPage() {
           <div className="p-3 bg-white rounded-lg border border-line">
             <div className="text-[11px] text-muted font-medium">Contato Telefônico</div>
             <div className="text-xl font-bold font-heading text-ink">
-              {citizens.filter((c) => c.preferred_channel === "phone" || c.preferred_channel === "whatsapp").length}
+              {citizens.filter((c) => c.preferred_channel === "phone").length}
             </div>
             <div className="text-[10px] text-muted">Atendimento direto</div>
           </div>
@@ -907,8 +902,8 @@ export default function CidadaosPage() {
                 value={preferredChannel}
                 onChange={(e) => setPreferredChannel(e.target.value)}
                 options={[
-                  { value: "phone", label: "Ligação / Mensagem" },
-                  { value: "whatsapp", label: "Mensagem Direta (Tel.)" },
+                  { value: "phone", label: "Ligação / Telefone" },
+                  { value: "portal", label: "Portal Digital" },
                   { value: "email", label: "E-mail" },
                   { value: "in_person", label: "Presencial no Gabinete" },
                 ]}
@@ -1006,8 +1001,8 @@ export default function CidadaosPage() {
                 value={editChannel}
                 onChange={(e) => setEditChannel(e.target.value)}
                 options={[
-                  { value: "phone", label: "Ligação / Mensagem" },
-                  { value: "whatsapp", label: "Mensagem Direta (Tel.)" },
+                  { value: "phone", label: "Ligação / Telefone" },
+                  { value: "portal", label: "Portal Digital" },
                   { value: "email", label: "E-mail" },
                   { value: "in_person", label: "Presencial no Gabinete" },
                 ]}

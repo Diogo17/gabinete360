@@ -4,6 +4,10 @@ import { revalidatePath } from "next/cache";
 import { assertPasswordSecurity } from "@gabinete360/types";
 import { cpQuery, requireVerifiedMasterContext } from "../supabase/control-plane";
 import { MASTER_PERMISSIONS, logPlatformAuditEvent } from "../rbac";
+import {
+  deleteOperationalOrganizationCascade,
+  syncOrganizationOperationalStatus,
+} from "./provision-helpers";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -53,11 +57,18 @@ export async function archiveOrDeleteOrganizationAction(
 
   if (mode === "suspend" || mode === "activate") {
     const nextStatus = mode === "suspend" ? "suspended" : "active";
-    const { error } = await adminClient
-      .from("organizations")
-      .update({ status: nextStatus })
-      .eq("id", organizationId);
-    if (error) return { success: false as const, error: error.message };
+    await syncOrganizationOperationalStatus(adminClient, organizationId, nextStatus);
+
+    if (org.platform_tenant_id) {
+      await cpQuery(adminClient, "platform_tenants", (t) =>
+        t
+          .update({
+            status: nextStatus,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("id", org.platform_tenant_id)
+      );
+    }
 
     await logPlatformAuditEvent({
       actorAdminId: admin.id,
@@ -69,6 +80,7 @@ export async function archiveOrDeleteOrganizationAction(
     });
 
     revalidatePath("/organizacoes");
+    revalidatePath("/clientes");
     revalidatePath("/");
     return { success: true as const };
   }
@@ -80,20 +92,23 @@ export async function archiveOrDeleteOrganizationAction(
     };
   }
 
-  // Desvincula referência no tenant caso exista antes da remoção
-  if (org.platform_tenant_id) {
-    await cpQuery(adminClient, "platform_tenants", (t) =>
-      t.update({ external_runtime_org_id: null }).eq("external_runtime_org_id", organizationId)
-    );
+  const cascade = await deleteOperationalOrganizationCascade(adminClient, organizationId);
+  if (!cascade.ok) {
+    return { success: false as const, error: cascade.error || "Não foi possível excluir a organização." };
   }
 
-  const { error: delErr } = await adminClient
-    .from("organizations")
-    .delete()
-    .eq("id", organizationId);
-
-  if (delErr) {
-    return { success: false as const, error: delErr.message };
+  // Atualiza referência no tenant caso exista após exclusão operacional
+  if (org.platform_tenant_id) {
+    await cpQuery(adminClient, "platform_tenants", (t) =>
+      t
+        .update({
+          external_runtime_org_id: null,
+          status: "archived",
+          lifecycle_state: "archived",
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", org.platform_tenant_id)
+    );
   }
 
   await logPlatformAuditEvent({

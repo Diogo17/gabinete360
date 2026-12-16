@@ -20,11 +20,7 @@
    - `009_security_rls_and_rpc_fixes.sql`
    - `010_memberships_team_and_legislative_grants.sql`
    - `011_rls_initplan_hardening_and_control_plane_sync.sql`
-3. Caso utilize o módulo de WhatsApp, execute também na sequência:
-   - `supabase/migrations/20261125_whatsapp_integration.sql`
-   - `supabase/migrations/20261126_whatsapp_rls.sql`
-   - `supabase/migrations/20261126_whatsapp_rls_hardening.sql`
-4. **Resultado esperado:** O Supabase exibirá `Success. No rows returned` para cada script, com RLS e constraints alinhados às rotas de produção.
+3. **Resultado esperado:** O Supabase exibirá `Success. No rows returned` para cada script, com RLS e constraints alinhados às rotas de produção.
 
 ---
 

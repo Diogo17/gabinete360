@@ -4,9 +4,9 @@ import { z } from "zod";
 import { createClient } from "@/lib/supabase/server";
 import { checkRateLimitAsync } from "@/lib/rate-limit";
 import { withSpan } from "@/lib/telemetry";
+import { requireApiOrgModule } from "@/lib/tenant/api-guard";
 
 const UuidSchema = z.string().uuid("citizenId inválido.");
-const ADMIN_ROLES = new Set(["parliamentarian", "chief_of_staff", "owner", "admin"]);
 
 const AnonymizeSchema = z.object({
   action: z.literal("anonymize"),
@@ -14,25 +14,6 @@ const AnonymizeSchema = z.object({
   organizationId: z.string().uuid("organizationId inválido.").optional(),
   reason: z.string().trim().min(5, "Informe o motivo da solicitação (mín. 5 caracteres).").max(500),
 });
-
-async function resolveMembership(
-  supabase: Awaited<ReturnType<typeof createClient>>,
-  userId: string,
-  organizationId?: string
-) {
-  let query = supabase
-    .from("memberships")
-    .select("id, organization_id, role")
-    .eq("user_id", userId)
-    .eq("status", "active");
-
-  if (organizationId) {
-    query = query.eq("organization_id", organizationId);
-  }
-
-  const { data } = await query.limit(1).maybeSingle();
-  return data;
-}
 
 /**
  * LGPD Art. 18 (II e V) — Exportação estruturada dos dados pessoais do titular,
@@ -52,19 +33,15 @@ export async function GET(req: NextRequest) {
     }
 
     const supabase = await createClient();
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser();
-
-    if (authError || !user) {
-      return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
-    }
-
-    const membership = await resolveMembership(supabase, user.id, orgParam);
-    if (!membership) {
-      return NextResponse.json({ error: "Acesso negado." }, { status: 403 });
-    }
+    const guard = await requireApiOrgModule({
+      supabase,
+      req,
+      preferredOrgId: orgParam,
+      moduleKey: "crm",
+    });
+    if (!guard.ok) return guard.response;
+    const { user, organizationId } = guard;
+    const membership = { organization_id: organizationId };
 
     const rateLimit = await checkRateLimitAsync(`lgpd:export:${membership.organization_id}:${user.id}`, {
       windowMs: 60 * 1000,
@@ -144,17 +121,16 @@ export async function POST(req: NextRequest) {
     }
 
     const { citizenId, organizationId, reason } = parsed.data;
-    const membership = await resolveMembership(supabase, user.id, organizationId);
-    if (!membership) {
-      return NextResponse.json({ error: "Acesso negado." }, { status: 403 });
-    }
-
-    if (!ADMIN_ROLES.has(membership.role)) {
-      return NextResponse.json(
-        { error: "Apenas o parlamentar ou chefia de gabinete podem executar anonimização LGPD." },
-        { status: 403 }
-      );
-    }
+    const guard = await requireApiOrgModule({
+      supabase,
+      req,
+      preferredOrgId: organizationId,
+      moduleKey: "crm",
+      requireLeadership: true,
+    });
+    if (!guard.ok) return guard.response;
+    const { organizationId: orgId } = guard;
+    const membership = { organization_id: orgId };
 
     const rateLimit = await checkRateLimitAsync(`lgpd:anonymize:${membership.organization_id}:${user.id}`, {
       windowMs: 60 * 1000,

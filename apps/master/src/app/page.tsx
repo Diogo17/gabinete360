@@ -9,12 +9,7 @@ import {
   CardTitle,
   CardContent,
   Badge,
-  Table,
-  Thead,
-  Tbody,
-  Tr,
-  Th,
-  Td,
+  ResponsiveTable,
   NoticeBanner,
   Button,
   DemoWatermark, // Retained for contract compatibility (05-master-portal.test.ts)
@@ -239,7 +234,7 @@ export default function MasterDashboardPage() {
           {/* Main Two Column Section */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <Card className="lg:col-span-2">
-              <CardHeader className="flex-row items-center justify-between pb-3">
+              <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3">
                 <div>
                   <CardTitle>Clientes Contratantes</CardTitle>
                   <p className="text-xs text-muted mt-0.5">
@@ -251,7 +246,7 @@ export default function MasterDashboardPage() {
                     <button
                       type="button"
                       onClick={() => setFilterType("all")}
-                      className={`px-2.5 py-1 rounded text-xs font-semibold transition-colors ${
+                      className={`min-h-[44px] lg:min-h-[30px] px-2.5 py-1 rounded text-xs font-semibold transition-colors ${
                         filterType === "all" ? "bg-white text-green shadow-xs" : "text-muted hover:text-ink"
                       }`}
                     >
@@ -260,7 +255,7 @@ export default function MasterDashboardPage() {
                     <button
                       type="button"
                       onClick={() => setFilterType("chamber")}
-                      className={`px-2.5 py-1 rounded text-xs font-semibold transition-colors ${
+                      className={`min-h-[44px] lg:min-h-[30px] px-2.5 py-1 rounded text-xs font-semibold transition-colors ${
                         filterType === "chamber" ? "bg-white text-green shadow-xs" : "text-muted hover:text-ink"
                       }`}
                     >
@@ -269,7 +264,7 @@ export default function MasterDashboardPage() {
                     <button
                       type="button"
                       onClick={() => setFilterType("cabinet")}
-                      className={`px-2.5 py-1 rounded text-xs font-semibold transition-colors ${
+                      className={`min-h-[44px] lg:min-h-[30px] px-2.5 py-1 rounded text-xs font-semibold transition-colors ${
                         filterType === "cabinet" ? "bg-white text-green shadow-xs" : "text-muted hover:text-ink"
                       }`}
                     >
@@ -278,58 +273,69 @@ export default function MasterDashboardPage() {
                   </div>
                 </div>
               </CardHeader>
-              <CardContent className="p-0">
-                <Table>
-                  <Thead>
-                    <Tr>
-                      <Th>Cliente / Contratante</Th>
-                      <Th>Tipo</Th>
-                      <Th>Plano</Th>
-                      <Th>Status</Th>
-                      <Th>Workspaces</Th>
-                      <Th>Localidade</Th>
-                    </Tr>
-                  </Thead>
-                  <Tbody>
-                    {filteredClients.length === 0 ? (
-                      <Tr>
-                        <Td colSpan={6} className="text-center py-8 text-xs text-muted">
-                          Nenhum inquilino cadastrado no Control Plane até o momento.
-                        </Td>
-                      </Tr>
-                    ) : (
-                      filteredClients.map((client) => (
-                        <Tr key={client.id} className="hover:bg-paper/40 transition-colors">
-                          <Td className="font-semibold text-ink">
-                            <div>
-                              <span>{client.name}</span>
-                              <div className="text-[10px] text-muted font-normal">{client.mrr}</div>
-                            </div>
-                          </Td>
-                          <Td>
-                            <Badge variant={client.customer_type === "municipal_chamber" ? "blue" : "neutral"}>
-                              {client.customer_type === "municipal_chamber" ? "Câmara Municipal" : "Gabinete Individual"}
-                            </Badge>
-                          </Td>
-                          <Td className="text-xs font-medium">{client.plan_name}</Td>
-                          <Td>
-                            {client.status === "active" ? (
-                              <Badge variant="green" dot>
-                                Ativo
-                              </Badge>
-                            ) : (
-                              <Badge variant="amber" dot>
-                                {client.status}
-                              </Badge>
-                            )}
-                          </Td>
-                          <Td className="font-bold text-center">{client.workspaces_count}</Td>
-                          <Td className="text-xs text-muted">{client.city}</Td>
-                        </Tr>
-                      ))
-                    )}
-                  </Tbody>
-                </Table>
+              <CardContent className="p-3 md:p-0">
+                <ResponsiveTable
+                  data={filteredClients}
+                  keyExtractor={(client) => client.id}
+                  emptyMessage="Nenhum inquilino cadastrado no Control Plane até o momento."
+                  columns={[
+                    {
+                      key: "name",
+                      header: "Cliente / Contratante",
+                      mobileRole: "title",
+                      cell: (client) => (
+                        <div>
+                          <span className="font-semibold text-ink">{client.name}</span>
+                          <div className="text-[10px] text-muted font-normal">{client.mrr}</div>
+                        </div>
+                      ),
+                    },
+                    {
+                      key: "customer_type",
+                      header: "Tipo",
+                      mobileLabel: "Tipo",
+                      mobileRole: "subtitle",
+                      cell: (client) => (
+                        <Badge variant={client.customer_type === "municipal_chamber" ? "blue" : "neutral"}>
+                          {client.customer_type === "municipal_chamber" ? "Câmara Municipal" : "Gabinete Individual"}
+                        </Badge>
+                      ),
+                    },
+                    {
+                      key: "plan_name",
+                      header: "Plano",
+                      mobileLabel: "Plano",
+                      className: "text-xs font-medium",
+                      cell: (client) => client.plan_name,
+                    },
+                    {
+                      key: "status",
+                      header: "Status",
+                      mobileRole: "badge",
+                      cell: (client) =>
+                        client.status === "active" ? (
+                          <Badge variant="green" dot>Ativo</Badge>
+                        ) : (
+                          <Badge variant="amber" dot>{client.status}</Badge>
+                        ),
+                    },
+                    {
+                      key: "workspaces",
+                      header: "Workspaces",
+                      headerClassName: "text-center",
+                      className: "font-bold md:text-center",
+                      mobileLabel: "Workspaces",
+                      cell: (client) => client.workspaces_count,
+                    },
+                    {
+                      key: "city",
+                      header: "Localidade",
+                      mobileLabel: "Localidade",
+                      className: "text-xs text-muted",
+                      cell: (client) => client.city,
+                    },
+                  ]}
+                />
                 <div className="flex items-center justify-between border-t border-line px-5 py-3 bg-paper/20">
                   <span className="text-xs text-muted">
                     Exibindo {filteredClients.length} de {tenants.length} clientes registrados

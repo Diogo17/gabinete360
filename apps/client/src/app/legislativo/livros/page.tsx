@@ -63,9 +63,10 @@ const ENTRY_STATUS_LABELS: Record<string, { label: string; variant: "neutral" | 
 };
 
 export default function ChamberOfficialBooksPage() {
-  const { organization, parliamentaryProfile, profile } = useOrganization();
+  const { organization, parliamentaryProfile, profile, isLeadership, canManageChamber } = useOrganization();
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [canWriteBooks, setCanWriteBooks] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<PhaseETab>("livros");
@@ -112,6 +113,7 @@ export default function ChamberOfficialBooksPage() {
         return;
       }
       if (res.chamberName) setChamberName(res.chamberName);
+      setCanWriteBooks(Boolean(res.canWriteBooks || isLeadership || canManageChamber));
       setBooks(res.books ?? []);
       setEntries(res.entries ?? []);
       const sList = res.sessions ?? [];
@@ -124,7 +126,7 @@ export default function ChamberOfficialBooksPage() {
     } finally {
       setLoading(false);
     }
-  }, [organization?.id, selectedSessionId, selectedAgendaId]);
+  }, [organization?.id, selectedSessionId, selectedAgendaId, isLeadership, canManageChamber]);
 
   useEffect(() => {
     void loadData();
@@ -294,20 +296,27 @@ export default function ChamberOfficialBooksPage() {
               <Scale className="h-4 w-4 mr-1" /> LOM &amp; Regimento
             </Button>
           </Link>
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => {
-              setManualForm((prev) => ({ ...prev, bookCode: selectedBookCode }));
-              setIsNewEntryOpen(true);
-            }}
-          >
-            <Plus className="h-4 w-4 mr-1" /> Novo Registro em Livro
-          </Button>
+          {canWriteBooks && (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                setManualForm((prev) => ({ ...prev, bookCode: selectedBookCode }));
+                setIsNewEntryOpen(true);
+              }}
+            >
+              <Plus className="h-4 w-4 mr-1" /> Novo Registro em Livro
+            </Button>
+          )}
         </div>
       }
     >
       <div className="space-y-6">
+        {!loading && !canWriteBooks && (
+          <NoticeBanner variant="institutional">
+            <strong>Modo Consulta:</strong> A escrituração nos Livros Oficiais, autógrafos e consolidação de normas é privativa da Presidência e Secretaria Legislativa.
+          </NoticeBanner>
+        )}
         {error && (
           <div className="p-3 rounded-lg border border-red/30 bg-red/5 text-xs text-red">{error}</div>
         )}
@@ -381,16 +390,18 @@ export default function ChamberOfficialBooksPage() {
                       {activeBook?.legal_basis} · {activeBook?.description}
                     </p>
                   </div>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => {
-                      setManualForm((prev) => ({ ...prev, bookCode: selectedBookCode }));
-                      setIsNewEntryOpen(true);
-                    }}
-                  >
-                    <Plus className="h-3.5 w-3.5 mr-1" /> Escriturar neste Livro
-                  </Button>
+                  {canWriteBooks && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setManualForm((prev) => ({ ...prev, bookCode: selectedBookCode }));
+                        setIsNewEntryOpen(true);
+                      }}
+                    >
+                      <Plus className="h-3.5 w-3.5 mr-1" /> Escriturar neste Livro
+                    </Button>
+                  )}
                 </div>
               </CardHeader>
               <CardContent className="space-y-3 text-xs">
@@ -485,7 +496,7 @@ export default function ChamberOfficialBooksPage() {
               </CardHeader>
               <CardContent className="space-y-4 text-xs">
                 <p className="text-muted">
-                  Consolida automaticamente a lista de presença dos vereadores, o resultado nominal ou secreto das deliberações e os oradores inscritos na Tribuna em PDF privado pronto para disponibilização 48h antes da reunião seguinte (`RI Art. 41 § 3º`).
+                  Consolida automaticamente a lista de presença dos vereadores, o resultado nominal ou secreto das deliberações e os oradores inscritos na Tribuna em PDF privado pronto para disponibilização 48h antes da reunião seguinte (<code>RI Art. 41 § 3º</code>).
                 </p>
                 <Select
                   label="Sessão Plenária"
@@ -501,7 +512,7 @@ export default function ChamberOfficialBooksPage() {
                 </Select>
                 <Button
                   variant="primary"
-                  disabled={busy || !selectedSessionId}
+                  disabled={busy || !selectedSessionId || !canWriteBooks}
                   onClick={handleGenerateMinutes}
                 >
                   <FileCheck2 className="h-4 w-4 mr-1.5" /> Lavrar Ata no Livro 1 e Gerar PDF
@@ -519,7 +530,7 @@ export default function ChamberOfficialBooksPage() {
               </CardHeader>
               <CardContent className="space-y-4 text-xs">
                 <p className="text-muted">
-                  Incorpora automaticamente emendas aprovadas ligadas ao projeto principal, registra no Livro 4 e calcula o prazo constitucional de **15 dias úteis** para sanção ou veto do Prefeito (`LOM Art. 52`).
+                  Incorpora automaticamente emendas aprovadas ligadas ao projeto principal, registra no Livro 4 e calcula o prazo constitucional de <strong>15 dias úteis</strong> para sanção ou veto do Prefeito (<code>LOM Art. 52</code>).
                 </p>
                 <Select
                   label="Matéria Aprovada em Plenário"
@@ -541,7 +552,7 @@ export default function ChamberOfficialBooksPage() {
                 />
                 <Button
                   variant="primary"
-                  disabled={busy || !selectedAgendaId}
+                  disabled={busy || !selectedAgendaId || !canWriteBooks}
                   onClick={handleGenerateAutograph}
                 >
                   <CheckCircle2 className="h-4 w-4 mr-1.5" /> Emitir Autógrafo + Calcular 15 Dias Úteis
@@ -594,7 +605,7 @@ export default function ChamberOfficialBooksPage() {
                     onChange={(e) => setNormForm({ ...normForm, sourceText: e.target.value })}
                     required
                   />
-                  <Button type="submit" variant="primary" disabled={busy}>
+                  <Button type="submit" variant="primary" disabled={busy || !canWriteBooks}>
                     <Sparkles className="h-4 w-4 mr-1.5" /> Gerar Fila de Consolidação
                   </Button>
                 </form>
@@ -638,7 +649,7 @@ export default function ChamberOfficialBooksPage() {
                         {p.proposed_text}
                       </div>
 
-                      {p.status === "pending_review" && (
+                      {canWriteBooks && p.status === "pending_review" && (
                         <div className="flex flex-wrap gap-2 pt-1">
                           <Button
                             size="sm"
@@ -726,7 +737,7 @@ export default function ChamberOfficialBooksPage() {
               Cancelar
             </Button>
             <Button type="submit" variant="primary" disabled={busy}>
-              {busy ? "Lavando Assento..." : "Lavrar Registro & Gerar PDF"}
+              {busy ? "Lavrando Assento..." : "Lavrar Registro & Gerar PDF"}
             </Button>
           </div>
         </form>
