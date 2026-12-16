@@ -35,7 +35,7 @@ export async function sendTransactionalEmail(
   }
 
   const from =
-    process.env.EMAIL_FROM?.trim() || "Gabinete Digital 360° <no-reply@gabinete360.com.br>";
+    process.env.EMAIL_FROM?.trim() || "Gabinete Digital 360° <no-reply@gabinete360.br>";
 
   try {
     const res = await fetch("https://api.resend.com/emails", {

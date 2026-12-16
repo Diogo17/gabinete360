@@ -48,6 +48,7 @@ import {
   sendClientPasswordResetAction,
   getOrganizationPortalProfileAction,
   upsertOrganizationPortalProfileAction,
+  updateChamberStructureAction,
 } from "../../lib/actions/master-organizations";
 
 interface OrganizationTreeItem {
@@ -55,9 +56,15 @@ interface OrganizationTreeItem {
   platformTenantId?: string | null;
   parentChamberOrgId?: string | null;
   parentChamberName?: string | null;
+  legislatureId?: string | null;
   legislatureName?: string | null;
+  legislatureStartsOn?: string | null;
+  legislatureEndsOn?: string | null;
   linkedCouncilorsCount?: number;
   totalSeats?: number | null;
+  includeVice2?: boolean;
+  mesaTermYears?: 1 | 2;
+  allowMesaReelection?: boolean;
   activePresidentName?: string | null;
   scheduledNextPresidentLabel?: string | null;
   name: string;
@@ -180,6 +187,18 @@ export default function OrganizationsManagementPage() {
     roleTitle: "",
     phone: "",
     newPassword: "",
+  });
+
+  // Chamber Structure & Mesa Modal
+  const [structureModalOrg, setStructureModalOrg] = useState<OrganizationTreeItem | null>(null);
+  const [structureForm, setStructureForm] = useState({
+    legislatureName: "Legislatura 2025–2028",
+    startsOn: "2025-01-01",
+    endsOn: "2028-12-31",
+    totalSeats: "15",
+    includeVice2: true,
+    mesaTermYears: "2" as "1" | "2",
+    allowMesaReelection: false,
   });
 
   // Portal Público Manager Modal
@@ -693,6 +712,28 @@ export default function OrganizationsManagementPage() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 self-end lg:self-center">
+                    {org.kind === "chamber" && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-8 text-xs whitespace-nowrap"
+                        onClick={() => {
+                          setModalError(null);
+                          setStructureModalOrg(org);
+                          setStructureForm({
+                            legislatureName: org.legislatureName || "Legislatura 2025–2028",
+                            startsOn: org.legislatureStartsOn || "2025-01-01",
+                            endsOn: org.legislatureEndsOn || "2028-12-31",
+                            totalSeats: String(org.totalSeats ?? 15),
+                            includeVice2: org.includeVice2 ?? true,
+                            mesaTermYears: String(org.mesaTermYears ?? 2) as "1" | "2",
+                            allowMesaReelection: Boolean(org.allowMesaReelection),
+                          });
+                        }}
+                      >
+                        <Building2 className="h-3.5 w-3.5 mr-1 text-gold" /> Estrutura & Mesa
+                      </Button>
+                    )}
                     <Button
                       variant="outline"
                       size="sm"
@@ -1569,6 +1610,119 @@ export default function OrganizationsManagementPage() {
             </div>
           </form>
         )}
+      </Modal>
+
+      {/* Modal: Chamber Structure & Mesa Config */}
+      <Modal
+        isOpen={!!structureModalOrg}
+        onClose={() => setStructureModalOrg(null)}
+        title={`Estrutura & Mesa Diretora — ${structureModalOrg?.name}`}
+        description="Ajuste quantidade de cadeiras, legislatura e composição de cargos da Mesa Diretora"
+        size="md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!structureModalOrg) return;
+            setModalError(null);
+            setSaving(true);
+            try {
+              const res = await updateChamberStructureAction(structureModalOrg.id, {
+                legislatureId: structureModalOrg.legislatureId,
+                totalSeats: Number(structureForm.totalSeats) || 15,
+                legislatureName: structureForm.legislatureName,
+                startsOn: structureForm.startsOn,
+                endsOn: structureForm.endsOn,
+                includeVice2: structureForm.includeVice2,
+                mesaTermYears: structureForm.mesaTermYears === "1" ? 1 : 2,
+                allowMesaReelection: structureForm.allowMesaReelection,
+              });
+              if (!res.success) {
+                setModalError(res.error);
+                return;
+              }
+              setStructureModalOrg(null);
+              await loadOrganizations();
+            } finally {
+              setSaving(false);
+            }
+          }}
+          className="space-y-4 text-xs"
+        >
+          {modalError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-red">{modalError}</div>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              label="Total de Cadeiras (Vereadores) *"
+              type="number"
+              min={5}
+              max={100}
+              value={structureForm.totalSeats}
+              onChange={(e) => setStructureForm({ ...structureForm, totalSeats: e.target.value })}
+              required
+            />
+            <Select
+              label="Duração da Mesa Diretora"
+              value={structureForm.mesaTermYears}
+              onChange={(e) =>
+                setStructureForm({ ...structureForm, mesaTermYears: e.target.value as "1" | "2" })
+              }
+            >
+              <option value="2">Bienal (2 anos)</option>
+              <option value="1">Anual (1 ano)</option>
+            </Select>
+          </div>
+          <Input
+            label="Legislatura Ativa"
+            value={structureForm.legislatureName}
+            onChange={(e) => setStructureForm({ ...structureForm, legislatureName: e.target.value })}
+          />
+          <div className="grid grid-cols-2 gap-3">
+            <Input
+              label="Início da Legislatura"
+              type="date"
+              value={structureForm.startsOn}
+              onChange={(e) => setStructureForm({ ...structureForm, startsOn: e.target.value })}
+            />
+            <Input
+              label="Término da Legislatura"
+              type="date"
+              value={structureForm.endsOn}
+              onChange={(e) => setStructureForm({ ...structureForm, endsOn: e.target.value })}
+            />
+          </div>
+          <div className="space-y-2 rounded-lg border border-line bg-paper p-3">
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={structureForm.includeVice2}
+                onChange={(e) => setStructureForm({ ...structureForm, includeVice2: e.target.checked })}
+                className="h-4 w-4 accent-[#176B52]"
+              />
+              <span>Manter 2º Vice-Presidente ativo (desmarque para Mesa de 4 cargos)</span>
+            </label>
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={structureForm.allowMesaReelection}
+                onChange={(e) =>
+                  setStructureForm({ ...structureForm, allowMesaReelection: e.target.checked })
+                }
+                className="h-4 w-4 accent-[#176B52]"
+              />
+              <span>Permitir reeleição imediata para o mesmo cargo da Mesa</span>
+            </label>
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            <Button type="button" variant="outline" size="sm" onClick={() => setStructureModalOrg(null)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={saving}>
+              {saving ? "Salvando..." : "Salvar Estrutura"}
+            </Button>
+          </div>
+        </form>
       </Modal>
 
       {/* Modal: Delete Org Confirmation */}

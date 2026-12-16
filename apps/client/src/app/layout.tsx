@@ -3,7 +3,7 @@ import { Analytics } from "@vercel/analytics/next";
 import "./globals.css";
 import { OrganizationProvider } from "../lib/tenant/context";
 
-const siteUrl = process.env.NEXT_PUBLIC_APP_URL || "https://gabinete360.com.br";
+const siteUrl = process.env.NEXT_PUBLIC_APP_URL || "https://gabinete360.br";
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),

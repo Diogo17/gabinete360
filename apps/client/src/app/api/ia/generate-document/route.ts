@@ -9,6 +9,10 @@ import {
   type NormArticleEntry,
 } from "@/lib/legislative/presets/januaria-norm-articles";
 import { JANUARIA_DOCUMENT_STRUCTURES } from "@/lib/legislative/presets/januaria-document-templates";
+import {
+  resolveChamberNormScope,
+  searchTenantLegalContextForAI,
+} from "@/lib/legislative/tenant-norms";
 import { runRedFlagChecker } from "@/lib/legislative/red-flag-checker";
 import { checkDocumentCompetency } from "@/lib/legislative/competency";
 import { buildConfidencePanel } from "@/lib/legislative/confidence-panel";
@@ -78,12 +82,12 @@ const DOC_PREFIX_MAP: Record<Exclude<DocTypeKey, "auto">, string> = {
 const DOC_LABEL_MAP: Record<Exclude<DocTypeKey, "auto">, string> = {
   indicacao: "Indicação",
   requerimento: "Requerimento",
-  pedido_informacao: "Pedido de Informações (LOM Art. 67, XIV / RI Art. 247)",
+  pedido_informacao: "Pedido de Informações",
   oficio: "Ofício Parlamentar",
   mocao: "Moção",
   projeto_de_lei: "Projeto de Lei Ordinária",
-  projeto_de_lei_complementar: "Projeto de Lei Complementar (LOM Art. 48)",
-  proposta_emenda_lom: "Proposta de Emenda à LOM (LOM Art. 46)",
+  projeto_de_lei_complementar: "Projeto de Lei Complementar",
+  proposta_emenda_lom: "Proposta de Emenda à LOM",
   decreto_legislativo: "Projeto de Decreto Legislativo",
   projeto_de_resolucao: "Projeto de Resolução",
 };
@@ -189,6 +193,9 @@ function buildNormativeFallbackDocument(params: {
   chamberName: string;
   municipality: string;
   suggestedNumber: string;
+  lomLabel: string;
+  riLabel: string;
+  isJanuaria: boolean;
   norms: NormArticleEntry[];
 }): AiGeneratedDocumentPayload {
   const selectedType =
@@ -196,7 +203,9 @@ function buildNormativeFallbackDocument(params: {
       ? inferAutoDocumentType(params.topic)
       : params.documentType;
 
-  const template = JANUARIA_DOCUMENT_STRUCTURES.find((t) => t.documentType === selectedType);
+  const template = params.isJanuaria
+    ? JANUARIA_DOCUMENT_STRUCTURES.find((t) => t.documentType === selectedType)
+    : undefined;
   const localLabel = params.districtOrNeighborhood
     ? `${params.districtOrNeighborhood} (${params.municipality})`
     : params.municipality;
@@ -231,7 +240,7 @@ function buildNormativeFallbackDocument(params: {
     "",
     `Excelentíssimo Senhor Presidente da ${params.chamberName},`,
     "",
-    `O(A) Vereador(a) infra-assinado(a), ${params.legislatorName}, no uso das atribuições que lhe conferem a Lei Orgânica do Município nº 1/1990 (atualizada até a Emenda nº 22/2024) e o Regimento Interno nº 1/1990 desta Casa Legislativa, vem, respeitosamente, apresentar a presente proposição (${DOC_LABEL_MAP[selectedType]}), nos termos a seguir expostos:`,
+    `O(A) Vereador(a) infra-assinado(a), ${params.legislatorName}, no uso das atribuições que lhe conferem a ${params.lomLabel} e o ${params.riLabel} desta Casa Legislativa, vem, respeitosamente, apresentar a presente proposição (${DOC_LABEL_MAP[selectedType]}), nos termos a seguir expostos:`,
     "",
     selectedType === "projeto_de_lei" || selectedType === "projeto_de_lei_complementar"
       ? [
@@ -270,28 +279,28 @@ function buildNormativeFallbackDocument(params: {
     fullText: sections.join("\n"),
     justificationSummary: `Fundamentação jurídica e social apoiada em ${citedNorms
       .map((c) => c.articleRef)
-      .join(", ") || "LOM e Regimento Interno de Januária-MG"}.`,
+      .join(", ") || `${params.lomLabel} e ${params.riLabel}`}.`,
     citedNorms,
     commissionRoute:
       selectedType === "projeto_de_lei" || selectedType === "projeto_de_lei_complementar"
-        ? "Comissão de Legislação, Justiça e Redação (RI Art. 102) e Comissões Temáticas pertinentes (RI Art. 101)"
-        : "Leitura no Pequeno Expediente (RI Art. 30 e Art. 37 § 1º) / Despacho da Presidência ou Plenário (RI Arts. 216–217)",
+        ? "Comissão de Legislação, Justiça e Redação e Comissões Temáticas pertinentes"
+        : "Leitura no Expediente / Despacho da Presidência ou Plenário conforme Regimento Interno",
     proceduralDeadline: template
       ? `${template.legalBasis} — prazo de comissão ${template.commissionDeadlineDays} dias`
-      : "Prazo regimental padrão de Januária-MG (RI Art. 130 § 5º)",
+      : "Prazo regimental conforme Lei Orgânica e Regimento Interno vigentes",
     quorumAndTurns:
       selectedType === "proposta_emenda_lom"
-        ? "2 turnos, interstício mínimo de 10 dias, quórum qualificado de 2/3 (LOM Art. 46)"
+        ? "2 turnos e quórum qualificado de 2/3 dos membros da Câmara (CF Art. 29 / LOM)"
         : selectedType === "projeto_de_lei_complementar"
-        ? "Maioria absoluta e prazos regimentais em dobro (LOM Art. 48 c/c RI Art. 182)"
+        ? "Quórum de maioria absoluta dos membros conforme Lei Orgânica Municipal"
         : selectedType === "decreto_legislativo"
-        ? "Para Cidadania Honorária: 2 turnos e 2/3 dos votos em sessão solene (RI Art. 201)"
-        : "Deliberação ordinária / apresentação no Pequeno Expediente conforme Regimento Interno",
+        ? "Deliberação nos termos do Regimento Interno da Câmara"
+        : "Deliberação ordinária conforme Regimento Interno da Casa",
     requiredAttachments:
       template?.draftSections ?? ["Epígrafe", "Ementa", "Preâmbulo", "Texto", "Justificativa"],
     tribunaTalkingPoints: [
       `Contextualizar a demanda da população em ${localLabel}.`,
-      `Destacar o embasamento legal em ${citedNorms[0]?.articleRef || "LOM e Regimento Interno"}.`,
+      `Destacar o embasamento legal em ${citedNorms[0]?.articleRef || params.lomLabel}.`,
       "Cobrar cronograma objetivo de execução ou resposta formal dentro do prazo regimental.",
     ],
   };
@@ -333,8 +342,9 @@ export async function POST(req: NextRequest) {
     }
 
     // Carregar contexto do mandato (OP-05: NUNCA consultar a tabela `reports` do cofre sigiloso)
-    const [profileRes, dbNormsRes, recentLegRes, recentDemandsRes, recentInspRes] =
+    const [scope, profileRes, recentLegRes, recentDemandsRes, recentInspRes] =
       await Promise.all([
+        resolveChamberNormScope(supabase, orgId),
         supabase
           .from("parliamentary_profiles")
           .select(
@@ -342,14 +352,6 @@ export async function POST(req: NextRequest) {
           )
           .eq("organization_id", orgId)
           .maybeSingle(),
-        supabase
-          .from("legal_norm_articles")
-          .select(
-            "jurisdiction_key, norm_code, norm_title, article_ref, chapter_title, topic_tags, applies_to, summary, full_text"
-          )
-          .eq("jurisdiction_key", "januaria-mg")
-          .eq("is_active", true)
-          .limit(25),
         supabase
           .from("legislative_items")
           .select("id, type, number, year, title, status")
@@ -369,6 +371,13 @@ export async function POST(req: NextRequest) {
           .order("created_at", { ascending: false })
           .limit(4),
       ]);
+
+    const topicsCombined = `${input.topic} ${input.districtOrNeighborhood || ""} ${input.beneficiaryOrTarget || ""}`;
+    const tenantLegalCtx = await searchTenantLegalContextForAI(supabase, {
+      scope,
+      topicsText: topicsCombined,
+      limit: 6,
+    });
 
     let sourceContextText = "";
     if (input.sourceId && input.sourceType !== "manual") {
@@ -419,31 +428,32 @@ export async function POST(req: NextRequest) {
     const legislatorName =
       profile?.full_name || profile?.legislator_name || "Vereador(a) do Mandato";
     const partySuffix = profile?.party ? ` (${profile.party})` : "";
-    const municipality = profile?.municipality || "Januária";
-    const stateUf = profile?.state || "MG";
-    const chamberName = profile?.chamber_name || `Câmara Municipal de ${municipality}-${stateUf}`;
+    const municipality = profile?.municipality || scope.municipality || "Município";
+    const stateUf = profile?.state || scope.state || "MG";
+    const chamberName =
+      profile?.chamber_name || scope.chamberName || `Câmara Municipal de ${municipality}-${stateUf}`;
+    const lomLabel = scope.governanceConfig?.lom_citation_label || `Lei Orgânica de ${municipality}`;
+    const riLabel = scope.governanceConfig?.ri_citation_label || `Regimento Interno da ${chamberName}`;
 
-    const dbNorms: NormArticleEntry[] = (dbNormsRes.data ?? []).map((row) => ({
-      jurisdictionKey: row.jurisdiction_key,
-      normCode: row.norm_code as "LOM" | "RI",
-      normTitle: row.norm_title,
-      articleRef: row.article_ref,
-      chapterTitle: row.chapter_title,
-      topicTags: row.topic_tags ?? [],
-      appliesTo: row.applies_to ?? [],
-      summary: row.summary,
-      fullText: row.full_text,
+    const rankedStaticNorms: NormArticleEntry[] = scope.isJanuaria
+      ? findRelevantJanuariaArticles(topicsCombined, input.documentType, 4)
+      : [];
+
+    const tenantEntries: NormArticleEntry[] = tenantLegalCtx.sources.map((s) => ({
+      jurisdictionKey: scope.jurisdictionKey,
+      normCode: s.label.startsWith("RI") ? "RI" : "LOM",
+      normTitle: s.label,
+      articleRef: s.label,
+      chapterTitle: scope.chamberName,
+      topicTags: [],
+      appliesTo: [],
+      summary: s.summary,
+      fullText: s.summary,
     }));
-
-    const rankedStaticNorms = findRelevantJanuariaArticles(
-      `${input.topic} ${input.districtOrNeighborhood || ""} ${input.beneficiaryOrTarget || ""}`,
-      input.documentType,
-      6
-    );
 
     const seenRefs = new Set<string>();
     const relevantNorms: NormArticleEntry[] = [];
-    for (const art of [...rankedStaticNorms, ...dbNorms]) {
+    for (const art of [...tenantEntries, ...rankedStaticNorms]) {
       if (!seenRefs.has(art.articleRef)) {
         seenRefs.add(art.articleRef);
         relevantNorms.push(art);
@@ -469,14 +479,12 @@ export async function POST(req: NextRequest) {
 
     const systemPrompt = [
       "Você é o Consultor Legislativo e Redator Parlamentar Sênior do Gabinete Digital 360°.",
-      `Você redige proposições oficiais perfeitamente compatíveis com a ${chamberName}, observando a Lei Orgânica do Município de Januária nº 1/1990 (vigência Emenda nº 22/2024) e o Regimento Interno nº 1/1990 (Res. nº 6/2022 e Res. nº 2/2024).`,
+      `Você redige proposições oficiais perfeitamente compatíveis com a ${chamberName} (${municipality}/${stateUf}), observando ${lomLabel} e ${riLabel}.`,
       "REGRAS CONSTITUCIONAIS E REGIMENTAIS INVIOLÁVEIS:",
-      "1. LOM Art. 49 (Iniciativa Exclusiva do Prefeito): Se o usuário pedir criação de cargo, reajuste salarial de servidor do Executivo, criação/estruturação de Secretaria ou lei que imponha despesa orçamentária obrigatória direta ao Executivo, NÃO gere Projeto de Lei com vício de iniciativa — selecione `indicacao` ou `requerimento`/`pedido_informacao` explicando a regra do Art. 49 da LOM na justificativa.",
-      "2. LOM Art. 178: É proibido atribuir nome de pessoa viva a bens ou serviços públicos (exige 1 ano de falecimento, salvo personalidade marcante em altas funções).",
-      "3. LOM Art. 48 + RI Art. 182: Códigos, Plano Diretor, Estatuto dos Servidores, Guarda Municipal e zoneamento exigem Lei Complementar (maioria absoluta e prazos em dobro).",
-      "4. RI Art. 155 § 5º: Utilidade pública de entidade civil exige 3 documentos no protocolo (atestado do Juiz de Direito, prova de personalidade jurídica e Estatuto autenticado).",
-      "5. RI Art. 156: Aponte eventual cautela contra proposição idêntica ou semelhante já em tramitação.",
-      "6. Nunca invente fatos, números de contratos ou valores financeiros não fornecidos no contexto.",
+      "1. Iniciativa Exclusiva do Prefeito (CF Art. 61 § 1º): Se o usuário pedir criação de cargo, reajuste salarial de servidor do Executivo, criação/estruturação de Secretaria ou lei que imponha despesa orçamentária obrigatória direta ao Executivo, NÃO gere Projeto de Lei com vício de iniciativa — selecione `indicacao` ou `requerimento`/`pedido_informacao` orientando o encaminhamento ao Executivo.",
+      "2. Técnica Legislativa (LC 95/1998): Mantenha Epígrafe, Ementa, Preâmbulo, Articulado e Justificativa coerentes com os diplomas informados no contexto.",
+      "3. Nunca cite leis, decretos ou números de artigos pertencentes a outro município que não esteja listado no contexto normativo da Casa ativa.",
+      "4. Nunca invente fatos, números de contratos ou valores financeiros não fornecidos no contexto.",
       "Responda EXCLUSIVAMENTE em JSON válido (sem markdown extra), seguindo exatamente o schema solicitado.",
     ].join("\n");
 
@@ -485,7 +493,7 @@ export async function POST(req: NextRequest) {
       `SOLICITAÇÃO DO GABINETE / TÓPICO: ${input.topic}`,
       `ESPÉCIE SOLICITADA: ${
         input.documentType === "auto"
-          ? "AUTO (escolha a espécie juridicamente correta conforme LOM e Regimento Interno)"
+          ? "AUTO (escolha a espécie juridicamente correta conforme LOM e Regimento Interno da Casa)"
           : `${input.documentType} (${DOC_LABEL_MAP[input.documentType]})`
       }`,
       input.districtOrNeighborhood
@@ -498,10 +506,14 @@ export async function POST(req: NextRequest) {
       `NUMERAÇÃO E DATA DO DOCUMENTO: Utilize exatamente "${prelimNumber}" e a data "${todayStr}". NÃO desenhe linhas de assinatura com underscores ("____") nem deixe lacunas como "XXXX" ou "[inserir]"; finalize diretamente com o nome completo e cargo do(a) parlamentar.`,
       sourceContextText ? `ORIGEM NO SISTEMA: ${sourceContextText}` : "",
       "",
+      tenantLegalCtx.promptContext,
+      "",
       "ARTIGOS NORMATIVOS INDEXADOS RELEVANTES:",
-      ...relevantNorms.map(
-        (n) => `- [${n.normCode} | ${n.articleRef}] ${n.chapterTitle}: ${n.summary}\n  Texto-chave: ${n.fullText}`
-      ),
+      ...(relevantNorms.length > 0
+        ? relevantNorms.map(
+            (n) => `- [${n.normCode} | ${n.articleRef}] ${n.chapterTitle}: ${n.summary}\n  Texto-chave: ${n.fullText}`
+          )
+        : ["- Nenhum dispositivo específico cadastrado ainda para esta cidade; utilize técnica legislativa constitucional geral sem inventar numeração de artigos locais."]),
       "",
       "EXEMPLOS DE TRAMITAÇÃO RECENTE DO GABINETE (para evitar duplicidade RI Art. 156):",
       ...((recentLegRes.data ?? []).map(
@@ -526,20 +538,20 @@ export async function POST(req: NextRequest) {
           recipientName: "Autoridade destinatária formal",
           recipientInstitution: "Órgão ou Casa destinatária",
           fullText:
-            "TEXTO INTEGRAL DA PROPOSIÇÃO pronto para protocolo e impressão (incluindo Epígrafe com numeração sugerida, Ementa, Preâmbulo citando LOM nº 1/1990 Emenda 22/2024 e RI nº 1/1990, Artigos ou Dispositivo principal, Justificativa fundamentada e Fecho oficial de Januária-MG)",
+            `TEXTO INTEGRAL DA PROPOSIÇÃO pronto para protocolo e impressão (incluindo Epígrafe com numeração sugerida, Ementa, Preâmbulo citando ${lomLabel} e ${riLabel}, Artigos ou Dispositivo principal, Justificativa fundamentada e Fecho oficial de ${municipality}-${stateUf})`,
           justificationSummary: "Resumo executivo da fundamentação jurídica e social (2-3 linhas)",
           citedNorms: [
             {
               normCode: "LOM ou RI ou CONST",
-              articleRef: "Ex: LOM Art. 15, XL",
+              articleRef: "Dispositivo normativo ou norma aplicável do município ativo",
               rationale: "Como este artigo fundamenta a proposição",
             },
           ],
-          commissionRoute: "Comissões permanentes competentes conforme RI Arts. 101-106",
+          commissionRoute: "Comissões permanentes competentes da Câmara",
           proceduralDeadline: "Prazos regimentais/LOM aplicáveis",
           quorumAndTurns: "Turnos de votação e quórum exigido",
           requiredAttachments: ["Lista de documentos/anexos exigidos no protocolo, se houver"],
-          tribunaTalkingPoints: ["3 tópicos objetivos para defesa oral na Tribuna (RI Art. 40)"],
+          tribunaTalkingPoints: ["3 tópicos objetivos para defesa oral na Tribuna"],
         },
         null,
         2
@@ -592,13 +604,13 @@ export async function POST(req: NextRequest) {
             .trim(),
           justificationSummary:
             parsedJson.justificationSummary?.trim() ||
-            "Fundamentação alinhada à LOM e ao Regimento Interno de Januária-MG.",
+            `Fundamentação alinhada a ${lomLabel} e ${riLabel}.`,
           citedNorms: Array.isArray(parsedJson.citedNorms)
             ? parsedJson.citedNorms.slice(0, 6)
             : [],
           commissionRoute:
             parsedJson.commissionRoute?.trim() ||
-            "Legislação, Justiça e Redação (RI Art. 102) e Comissão Temática pertinente",
+            "Comissão de Legislação, Justiça e Redação e Comissão Temática pertinente",
           proceduralDeadline:
             parsedJson.proceduralDeadline?.trim() || "Prazos conforme LOM e RI vigentes",
           quorumAndTurns:
@@ -615,7 +627,7 @@ export async function POST(req: NextRequest) {
 
     if (!docPayload) {
       generationMode = "normative_fallback";
-      usedModel = "januaria-normative-fallback";
+      usedModel = "normative-fallback";
       docPayload = buildNormativeFallbackDocument({
         topic: input.topic,
         documentType: input.documentType,
@@ -626,6 +638,9 @@ export async function POST(req: NextRequest) {
         chamberName,
         municipality: `${municipality}-${stateUf}`,
         suggestedNumber: prelimNumber,
+        lomLabel,
+        riLabel,
+        isJanuaria: scope.isJanuaria,
         norms: relevantNorms,
       });
     }

@@ -11,7 +11,7 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { slug } = await params;
   const data = await getPublicPortalData({ slug });
-  const siteUrl = process.env.NEXT_PUBLIC_APP_URL || "https://gabinete360.com.br";
+  const siteUrl = process.env.NEXT_PUBLIC_APP_URL || "https://gabinete360.br";
   const canonicalUrl = `${siteUrl}/portal/${slug}`;
 
   if (!data?.profile) {

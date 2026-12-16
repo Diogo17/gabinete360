@@ -15,6 +15,7 @@
     "typecheck": "turbo run typecheck",
     "clean": "turbo run clean",
     "test:e2e": "node tests/e2e/harness/runner.ts",
+    "test:security": "node --strip-types tests/security/security-regression.test.ts",
     "test:e2e:tier1": "node tests/e2e/harness/runner.ts --tier=1",
     "test:e2e:tier2": "node tests/e2e/harness/runner.ts --tier=2",
     "test:e2e:tier3": "node tests/e2e/harness/runner.ts --tier=3",

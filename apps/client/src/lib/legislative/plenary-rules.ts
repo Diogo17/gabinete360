@@ -1,6 +1,8 @@
 import type {
   ChamberCouncilor,
+  ChamberGovernanceConfig,
   ChamberMesaRole,
+  ChamberMesaRoleConfig,
   PlenaryAgendaItemKind,
   PlenarySessionType,
   PlenarySpeechKind,
@@ -69,7 +71,108 @@ export const MESA_ROLE_LABELS: Record<ChamberMesaRole, string> = {
   vice_presidente_2: "2º Vice-Presidente",
   secretario_1: "1º Secretário",
   secretario_2: "2º Secretário",
+  secretario_3: "3º Secretário",
+  tesoureiro: "Tesoureiro(a)",
+  procurador_mesa: "Procurador(a) da Mesa",
 };
+
+export const ALL_MESA_ROLE_OPTIONS: Array<{ key: ChamberMesaRole; defaultLabel: string; required?: boolean }> = [
+  { key: "presidente", defaultLabel: "Presidente da Câmara", required: true },
+  { key: "vice_presidente_1", defaultLabel: "1º Vice-Presidente" },
+  { key: "vice_presidente_2", defaultLabel: "2º Vice-Presidente" },
+  { key: "secretario_1", defaultLabel: "1º Secretário" },
+  { key: "secretario_2", defaultLabel: "2º Secretário" },
+  { key: "secretario_3", defaultLabel: "3º Secretário" },
+  { key: "tesoureiro", defaultLabel: "Tesoureiro(a)" },
+  { key: "procurador_mesa", defaultLabel: "Procurador(a) da Mesa" },
+];
+
+export const DEFAULT_MESA_ROLES_CONFIG: ChamberMesaRoleConfig[] = [
+  { key: "presidente", label: "Presidente da Câmara", active: true, sort_order: 1, required: true },
+  { key: "vice_presidente_1", label: "1º Vice-Presidente", active: true, sort_order: 2 },
+  { key: "vice_presidente_2", label: "2º Vice-Presidente", active: true, sort_order: 3 },
+  { key: "secretario_1", label: "1º Secretário", active: true, sort_order: 4 },
+  { key: "secretario_2", label: "2º Secretário", active: true, sort_order: 5 },
+];
+
+/**
+ * Resolve lista ordenada de cargos ativos da Mesa Diretora a partir da configuração da Câmara.
+ */
+export function resolveChamberMesaRoles(
+  config?: ChamberGovernanceConfig | null,
+  includeVice2Override?: boolean
+): ChamberMesaRoleConfig[] {
+  const base: ChamberMesaRoleConfig[] =
+    Array.isArray(config?.mesa_roles_config) && config.mesa_roles_config.length > 0
+      ? [...config.mesa_roles_config]
+      : [...DEFAULT_MESA_ROLES_CONFIG];
+
+  const sorted = base
+    .filter((r) => Boolean(r?.key))
+    .sort((a, b) => Number(a.sort_order ?? 99) - Number(b.sort_order ?? 99));
+
+  return sorted.filter((r) => {
+    if (r.key === "presidente") return true;
+    if (r.key === "vice_presidente_2" && typeof includeVice2Override === "boolean") {
+      return includeVice2Override;
+    }
+    return r.active !== false;
+  });
+}
+
+export function getMesaRoleLabel(
+  role: ChamberMesaRole | string,
+  config?: ChamberGovernanceConfig | null
+): string {
+  const custom = config?.mesa_roles_config?.find((r) => r.key === role)?.label;
+  if (custom && custom.trim()) return custom;
+  return MESA_ROLE_LABELS[role as ChamberMesaRole] || role;
+}
+
+export function buildLegislatureTermPeriods(
+  startsOn?: string | null,
+  endsOn?: string | null,
+  termYears: 1 | 2 = 2
+): string[] {
+  const startYear = Number((startsOn || "2025-01-01").slice(0, 4)) || 2025;
+  const endYear = Number((endsOn || "2028-12-31").slice(0, 4)) || startYear + 3;
+  const step = termYears === 1 ? 1 : 2;
+  const periods: string[] = [];
+  for (let y = startYear; y <= endYear; y += step) {
+    if (step === 1) {
+      periods.push(String(y));
+    } else {
+      const to = Math.min(endYear, y + step - 1);
+      periods.push(to === y ? String(y) : `${y}-${to}`);
+    }
+  }
+  return periods.length > 0 ? periods : ["2025-2026", "2027-2028"];
+}
+
+export function parseTermPeriodBounds(period: string): { startsOn: string; endsOn: string } {
+  const trimmed = (period || "").trim();
+  const pairMatch = trimmed.match(/^(\d{4})\s*[-/]\s*(\d{4})$/);
+  if (pairMatch) {
+    return { startsOn: `${pairMatch[1]}-01-01`, endsOn: `${pairMatch[2]}-12-31` };
+  }
+  const singleMatch = trimmed.match(/^(\d{4})$/);
+  if (singleMatch) {
+    return { startsOn: `${singleMatch[1]}-01-01`, endsOn: `${singleMatch[1]}-12-31` };
+  }
+  const yr = new Date().getFullYear();
+  return { startsOn: `${yr}-01-01`, endsOn: `${yr + 1}-12-31` };
+}
+
+export function formatDynamicQuorumLabel(rule: QuorumRule | null | undefined, totalSeats = 15): string {
+  const t = getQuorumThresholds(totalSeats);
+  if (rule === "dois_tercos") {
+    return `2/3 dos Membros (${t.twoThirds} votos)`;
+  }
+  if (rule === "maioria_absoluta") {
+    return `Maioria Absoluta (${t.absoluteMajority} votos)`;
+  }
+  return "Maioria Simples";
+}
 
 export interface QuorumThresholds {
   totalSeats: number;

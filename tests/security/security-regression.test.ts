@@ -509,4 +509,52 @@ assert.equal(
   "SEC-031 regression: 20261215/20261216 migrations RLS/grants or parliamentary amendment tenant actions missing"
 );
 
-console.log("✔ Security regression checks passed (SEC-001..SEC-031)");
+// SEC-032: Multi-tenant norms isolation (per-organization RLS & scoped lookup)
+const normsIsolationMig = read("supabase/migrations/20261218150000_multi_tenant_norms_isolation.sql");
+const normasSearchRoute = read("apps/client/src/app/api/normas/search/route.ts");
+const tenantNormsLib = read("apps/client/src/lib/legislative/tenant-norms.ts");
+assert.equal(
+  normsIsolationMig.includes("CREATE OR REPLACE FUNCTION public.can_read_norm_document") &&
+    normsIsolationMig.includes("CREATE POLICY legal_norm_articles_authenticated_read") &&
+    normasSearchRoute.includes("resolveChamberNormScope") &&
+    tenantNormsLib.includes('.eq("organization_id", opts.targetOrgId)'),
+  true,
+  "SEC-032 regression: multi-tenant norms isolation missing in migration, helper, or /api/normas/search"
+);
+
+// SEC-033: /api/normas/import-pdf must enforce module guard, write role check, and rate limit
+const importNormPdfRoute = read("apps/client/src/app/api/normas/import-pdf/route.ts");
+assert.equal(
+  importNormPdfRoute.includes("requireApiOrgModule") &&
+    importNormPdfRoute.includes('"legislative"') &&
+    importNormPdfRoute.includes("can_write_norm_document") &&
+    importNormPdfRoute.includes("checkRateLimitAsync"),
+  true,
+  "SEC-033 regression: /api/normas/import-pdf missing auth, module guard, role check, or rate limit"
+);
+
+// SEC-034: chamber_governance_configs RLS + custom domain host lookup hardening + gabinete360.br support
+const govCfgMig = read("supabase/migrations/20261218140000_chamber_governance_configs_and_mesa_roles.sql");
+const customHostMig = read("supabase/migrations/20261218160000_custom_domain_host_lookup.sql");
+const clientMw = read("apps/client/src/middleware.ts");
+assert.equal(
+  govCfgMig.includes("ALTER TABLE public.chamber_governance_configs ENABLE ROW LEVEL SECURITY") &&
+    customHostMig.includes("SECURITY DEFINER") &&
+    customHostMig.includes("SET search_path") &&
+    clientMw.includes("gabinete360") &&
+    clientMw.includes("resolveCustomHostTenantSlug"),
+  true,
+  "SEC-034 regression: chamber governance RLS, hardened custom domain lookup, or gabinete360.br middleware support missing"
+);
+
+// SEC-035: CI workflow and .env.example must never ship real Supabase fallback URLs or keys
+for (const cfgPath of [".github/workflows/ci.yml", ".env.example"]) {
+  const cfg = read(cfgPath);
+  assert.equal(
+    cfg.includes("efughosfkbirbjaqwyya") || cfg.includes("sb_publishable_ftto26963Xzb"),
+    false,
+    `SEC-035 regression: hardcoded Supabase URL or key found in ${cfgPath}`
+  );
+}
+
+console.log("✔ Security regression checks passed (SEC-001..SEC-035)");

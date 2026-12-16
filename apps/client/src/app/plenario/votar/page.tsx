@@ -17,8 +17,8 @@ import {
 import {
   PLENARY_SESSION_TYPE_LABELS,
   PLENARY_SPEECH_PRESETS,
+  formatDynamicQuorumLabel,
 } from "@/lib/legislative/plenary-rules";
-import { QUORUM_LABELS } from "@/lib/legislative/document-matrix";
 import { computeWordDiffTokens } from "@/lib/legislative/version-compare";
 import type {
   ChamberCouncilor,
@@ -70,6 +70,7 @@ function TerminalVotacaoContent() {
   const [selectedSessionId, setSelectedSessionId] = useState(initialSessionId);
 
   const [session, setSession] = useState<PlenarySession | null>(null);
+  const [totalSeats, setTotalSeats] = useState<number>(15);
   const [myCouncilor, setMyCouncilor] = useState<ChamberCouncilor | null>(null);
   const [attendance, setAttendance] = useState<PlenaryAttendance[]>([]);
   const [agendaItems, setAgendaItems] = useState<PlenaryAgendaItem[]>([]);
@@ -112,6 +113,7 @@ function TerminalVotacaoContent() {
       return;
     }
     setSession(res.session);
+    if (res.legislature?.total_seats) setTotalSeats(res.legislature.total_seats);
     setMyCouncilor(res.myCouncilor ?? null);
     setCouncilors(res.councilors ?? []);
     setAttendance(res.attendance ?? []);
@@ -418,7 +420,7 @@ function TerminalVotacaoContent() {
                   </CardTitle>
                   {activeItem && (
                     <div className="flex items-center gap-1.5">
-                      <Badge variant="neutral">{QUORUM_LABELS[activeItem.quorum_rule]}</Badge>
+                      <Badge variant="neutral">{formatDynamicQuorumLabel(activeItem.quorum_rule, totalSeats)}</Badge>
                       <Badge variant={activeItem.voting_mode === "secreta" ? "red" : "neutral"}>
                         {activeItem.voting_mode === "secreta" ? (
                           <>

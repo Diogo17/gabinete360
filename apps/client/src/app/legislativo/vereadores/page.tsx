@@ -12,9 +12,16 @@ import {
   removeCouncilorAdvisorAction,
   revealCouncilorCpfAction,
   updateChamberCouncilorAction,
+  updateChamberGovernanceConfigAction,
   upsertChamberMesaTermAction,
   type ChamberAdvisorRow,
 } from "../../../lib/actions/chamber-governance";
+import {
+  ALL_MESA_ROLE_OPTIONS,
+  buildLegislatureTermPeriods,
+  parseTermPeriodBounds,
+  resolveChamberMesaRoles,
+} from "../../../lib/legislative/plenary-rules";
 import {
   isValidBrazilianCpf,
   normalizeCabinetSlug,
@@ -24,6 +31,7 @@ import {
   type ChamberLegislature,
   type ChamberMandateStatus,
   type ChamberMesaRole,
+  type ChamberMesaRoleConfig,
   type ChamberMesaTerm,
   type ChamberMesaTermStatus,
 } from "@gabinete360/types";
@@ -61,14 +69,6 @@ import {
   UserPlus,
   Users,
 } from "lucide-react";
-
-const MESA_ROLE_LABELS: Record<ChamberMesaRole, string> = {
-  presidente: "Presidente da Câmara",
-  vice_presidente_1: "1º Vice-Presidente",
-  vice_presidente_2: "2º Vice-Presidente (RI Art. 76)",
-  secretario_1: "1º Secretário",
-  secretario_2: "2º Secretário",
-};
 
 const MANDATE_STATUS_LABELS: Record<ChamberMandateStatus, string> = {
   titular: "Titular",
@@ -132,7 +132,7 @@ export default function ChamberVereadoresPage() {
   >([]);
   const [advisors, setAdvisors] = useState<ChamberAdvisorRow[]>([]);
 
-  const [selectedBiennium, setSelectedBiennium] = useState<"2025-2026" | "2027-2028">("2027-2028");
+  const [selectedBiennium, setSelectedBiennium] = useState<string>("2027-2028");
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
   const [wizardStep, setWizardStep] = useState<1 | 2 | 3 | 4>(1);
   const [slugTouched, setSlugTouched] = useState(false);
@@ -143,7 +143,27 @@ export default function ChamberVereadoresPage() {
   const [revealingCpf, setRevealingCpf] = useState(false);
 
   const [isMesaModalOpen, setIsMesaModalOpen] = useState(false);
+  const [isGovConfigModalOpen, setIsGovConfigModalOpen] = useState(false);
   const [isAdvisorModalOpen, setIsAdvisorModalOpen] = useState(false);
+  const [govConfigForm, setGovConfigForm] = useState({
+    legislatureName: "Legislatura 2025–2028",
+    startsOn: "2025-01-01",
+    endsOn: "2028-12-31",
+    totalSeats: "15",
+    mesaTermYears: "2" as "1" | "2",
+    allowMesaReelection: false,
+    lomCitationLabel: "Lei Orgânica Municipal",
+    riCitationLabel: "Regimento Interno da Câmara",
+    commissionsText: "",
+    districtsText: "",
+    roles: ALL_MESA_ROLE_OPTIONS.map((opt, idx) => ({
+      key: opt.key,
+      label: opt.defaultLabel,
+      active: idx < 5,
+      sort_order: idx + 1,
+      required: opt.required,
+    })) as ChamberMesaRoleConfig[],
+  });
   const [saving, setSaving] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
@@ -176,7 +196,7 @@ export default function ChamberVereadoresPage() {
 
   const [mesaForm, setMesaForm] = useState({
     councilorId: "",
-    biennium: "2027-2028" as "2025-2026" | "2027-2028",
+    biennium: "2027-2028",
     mesaRole: "presidente" as ChamberMesaRole,
     startsOn: "2027-01-01",
     endsOn: "2028-12-31",
@@ -221,7 +241,24 @@ export default function ChamberVereadoresPage() {
 
   const totalSeats = context?.legislature?.total_seats ?? 15;
   const activeVoters = councilors.filter((c) => c.is_voting_active).length;
-  const mesaTermsForBiennium = mesaTerms.filter((t) => t.biennium === selectedBiennium);
+  const govConfig = context?.governance_config ?? null;
+  const activeMesaRoles = useMemo(
+    () => resolveChamberMesaRoles(govConfig),
+    [govConfig]
+  );
+  const termPeriods = useMemo(
+    () =>
+      buildLegislatureTermPeriods(
+        context?.legislature?.starts_on,
+        context?.legislature?.ends_on,
+        govConfig?.mesa_term_years ?? 2
+      ),
+    [context?.legislature?.starts_on, context?.legislature?.ends_on, govConfig?.mesa_term_years]
+  );
+  const effectiveSelectedPeriod = termPeriods.includes(selectedBiennium)
+    ? selectedBiennium
+    : termPeriods[termPeriods.length - 1] || "2027-2028";
+  const mesaTermsForBiennium = mesaTerms.filter((t) => t.biennium === effectiveSelectedPeriod);
   const councilorMap = useMemo(() => new Map(councilors.map((c) => [c.id, c])), [councilors]);
   const seatOccupantMap = useMemo(() => {
     const map = new Map<number, ChamberCouncilor>();
@@ -576,13 +613,53 @@ export default function ChamberVereadoresPage() {
               size="sm"
               onClick={() => {
                 setModalError(null);
+                const existingMap = new Map(
+                  (govConfig?.mesa_roles_config ?? []).map((r) => [r.key, r])
+                );
+                setGovConfigForm({
+                  legislatureName: context?.legislature?.name || "Legislatura 2025–2028",
+                  startsOn: context?.legislature?.starts_on || "2025-01-01",
+                  endsOn: context?.legislature?.ends_on || "2028-12-31",
+                  totalSeats: String(totalSeats),
+                  mesaTermYears: String(govConfig?.mesa_term_years ?? 2) as "1" | "2",
+                  allowMesaReelection: Boolean(govConfig?.allow_mesa_reelection),
+                  lomCitationLabel: govConfig?.lom_citation_label || "Lei Orgânica Municipal",
+                  riCitationLabel: govConfig?.ri_citation_label || "Regimento Interno da Câmara",
+                  commissionsText: (govConfig?.permanent_commissions ?? []).join("\n"),
+                  districtsText: (govConfig?.districts_regions ?? []).join("\n"),
+                  roles: ALL_MESA_ROLE_OPTIONS.map((opt, idx) => {
+                    const saved = existingMap.get(opt.key);
+                    return {
+                      key: opt.key,
+                      label: saved?.label || opt.defaultLabel,
+                      active:
+                        saved !== undefined
+                          ? Boolean(saved.active)
+                          : ["presidente", "vice_presidente_1", "vice_presidente_2", "secretario_1", "secretario_2"].includes(opt.key),
+                      sort_order: saved?.sort_order ?? idx + 1,
+                      required: opt.required,
+                    };
+                  }),
+                });
+                setIsGovConfigModalOpen(true);
+              }}
+            >
+              <ShieldCheck className="h-3.5 w-3.5 mr-1" /> Estrutura &amp; Cargos
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setModalError(null);
+                const bounds = parseTermPeriodBounds(effectiveSelectedPeriod);
+                const today = new Date().toISOString().slice(0, 10);
                 setMesaForm({
                   councilorId: councilors[0]?.id || "",
-                  biennium: selectedBiennium,
-                  mesaRole: "presidente",
-                  startsOn: selectedBiennium === "2027-2028" ? "2027-01-01" : "2025-01-01",
-                  endsOn: selectedBiennium === "2027-2028" ? "2028-12-31" : "2026-12-31",
-                  status: selectedBiennium === "2027-2028" ? "scheduled" : "active",
+                  biennium: effectiveSelectedPeriod,
+                  mesaRole: activeMesaRoles[0]?.key || "presidente",
+                  startsOn: bounds.startsOn,
+                  endsOn: bounds.endsOn,
+                  status: bounds.startsOn > today ? "scheduled" : "active",
                   notes: "",
                 });
                 setIsMesaModalOpen(true);
@@ -833,47 +910,56 @@ export default function ChamberVereadoresPage() {
               </div>
             </Card>
 
-            {/* Mesa Diretora por Biênio */}
+            {/* Mesa Diretora Dinâmica por Período */}
             <Card>
               <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3">
                 <div>
-                  <CardTitle className="text-base">Composição da Mesa Diretora (Biênio 2025–2026 &amp; 2027–2028)</CardTitle>
+                  <CardTitle className="text-base">
+                    Composição da Mesa Diretora ({activeMesaRoles.length} cargo{activeMesaRoles.length === 1 ? "" : "s"} ativo{activeMesaRoles.length === 1 ? "" : "s"})
+                  </CardTitle>
                   <p className="text-xs text-muted">
-                    Eleita para mandato de 2 anos, vedada a recondução ao mesmo cargo no biênio seguinte (LOM Art. 28 / RI Art. 78).
+                    Mandato de {govConfig?.mesa_term_years ?? 2} ano(s) ·{" "}
+                    {govConfig?.allow_mesa_reelection
+                      ? "Reeleição ao mesmo cargo permitida."
+                      : "Vedada a recondução ao mesmo cargo no mandato subsequente."}
                   </p>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  {(["2025-2026", "2027-2028"] as const).map((bi) => (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {termPeriods.map((bi) => (
                     <button
                       key={bi}
                       type="button"
                       onClick={() => setSelectedBiennium(bi)}
                       className={`min-h-[40px] lg:min-h-0 px-3 py-1.5 rounded-md text-xs font-semibold border cursor-pointer ${
-                        selectedBiennium === bi
+                        effectiveSelectedPeriod === bi
                           ? "bg-green text-white border-green"
                           : "bg-paper text-ink border-line hover:bg-card"
                       }`}
                     >
-                      Biênio {bi}
+                      {govConfig?.mesa_term_years === 1 ? `Exercício ${bi}` : `Biênio ${bi}`}
                     </button>
                   ))}
                 </div>
               </CardHeader>
-              <CardContent className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-                {(Object.keys(MESA_ROLE_LABELS) as ChamberMesaRole[]).map((roleKey) => {
-                  const term = mesaTermsForBiennium.find((t) => t.mesa_role === roleKey);
+              <CardContent
+                className={`grid grid-cols-1 sm:grid-cols-2 ${
+                  activeMesaRoles.length <= 4 ? "lg:grid-cols-4" : "lg:grid-cols-5"
+                } gap-3`}
+              >
+                {activeMesaRoles.map((roleCfg) => {
+                  const term = mesaTermsForBiennium.find((t) => t.mesa_role === roleCfg.key);
                   const holder = term ? councilorMap.get(term.councilor_id) : null;
                   return (
                     <div
-                      key={roleKey}
+                      key={roleCfg.key}
                       className={`rounded-lg border p-3 space-y-1.5 ${
-                        roleKey === "presidente" && holder
+                        roleCfg.key === "presidente" && holder
                           ? "border-green/40 bg-mint/30"
                           : "border-line bg-paper/40"
                       }`}
                     >
                       <div className="text-[10px] font-bold uppercase text-muted">
-                        {MESA_ROLE_LABELS[roleKey]}
+                        {roleCfg.label}
                       </div>
                       {holder && term ? (
                         <>
@@ -1212,7 +1298,7 @@ export default function ChamberVereadoresPage() {
                 <Input
                   label="E-mail Institucional (Público)"
                   type="email"
-                  placeholder="gabinete.vereador@januaria.mg.leg.br"
+                  placeholder={`gabinete.vereador@${context?.chamber?.slug || "camara"}.mg.leg.br`}
                   value={newForm.institutionalEmail}
                   onChange={(e) => setNewForm({ ...newForm, institutionalEmail: e.target.value })}
                 />
@@ -1254,7 +1340,7 @@ export default function ChamberVereadoresPage() {
                 <Input
                   label="E-mail de Login no Terminal & Gabinete"
                   type="email"
-                  placeholder="vereador@januaria.mg.leg.br"
+                  placeholder={`vereador@${context?.chamber?.slug || "camara"}.mg.leg.br`}
                   value={newForm.email}
                   onChange={(e) => setNewForm({ ...newForm, email: e.target.value })}
                 />
@@ -1683,7 +1769,7 @@ export default function ChamberVereadoresPage() {
         isOpen={isMesaModalOpen}
         onClose={() => setIsMesaModalOpen(false)}
         title="Configurar Cargo da Mesa Diretora"
-        description="Validação automática de biênio (2 anos) e proibição de reeleição ao mesmo cargo (LOM Art. 28 / RI Art. 78)."
+        description={`Mandato de ${govConfig?.mesa_term_years ?? 2} ano(s) — ${govConfig?.allow_mesa_reelection ? "Reeleição permitida" : "Vedada recondução imediata ao mesmo cargo"} (${govConfig?.ri_citation_label || "Regimento Interno"}).`}
       >
         <form onSubmit={handleSaveMesa} className="space-y-4 text-xs">
           {modalError && (
@@ -1691,29 +1777,35 @@ export default function ChamberVereadoresPage() {
           )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Select
-              label="Biênio *"
+              label="Período / Biênio *"
               value={mesaForm.biennium}
               onChange={(e) => {
-                const bi = e.target.value as "2025-2026" | "2027-2028";
+                const bi = e.target.value;
+                const bounds = parseTermPeriodBounds(bi);
+                const today = new Date().toISOString().slice(0, 10);
                 setMesaForm({
                   ...mesaForm,
                   biennium: bi,
-                  startsOn: bi === "2027-2028" ? "2027-01-01" : "2025-01-01",
-                  endsOn: bi === "2027-2028" ? "2028-12-31" : "2026-12-31",
+                  startsOn: bounds.startsOn,
+                  endsOn: bounds.endsOn,
+                  status: bounds.startsOn > today ? "scheduled" : "active",
                 });
               }}
-              options={[
-                { value: "2025-2026", label: "1º Biênio (2025–2026)" },
-                { value: "2027-2028", label: "2º Biênio (2027–2028)" },
-              ]}
+              options={termPeriods.map((p, idx) => ({
+                value: p,
+                label:
+                  govConfig?.mesa_term_years === 1
+                    ? `${idx + 1}º Ano (${p})`
+                    : `${idx + 1}º Biênio (${p})`,
+              }))}
             />
             <Select
               label="Cargo na Mesa *"
               value={mesaForm.mesaRole}
               onChange={(e) => setMesaForm({ ...mesaForm, mesaRole: e.target.value as ChamberMesaRole })}
-              options={(Object.keys(MESA_ROLE_LABELS) as ChamberMesaRole[]).map((k) => ({
-                value: k,
-                label: MESA_ROLE_LABELS[k],
+              options={activeMesaRoles.map((r) => ({
+                value: r.key,
+                label: r.label,
               }))}
             />
           </div>
@@ -1837,6 +1929,173 @@ export default function ChamberVereadoresPage() {
             </Button>
             <Button type="submit" variant="primary" disabled={saving}>
               {saving ? "Vinculando..." : "Vincular Assessor"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+      {/* Modal Estrutura Editável da Câmara & Mesa Diretora */}
+      <Modal
+        isOpen={isGovConfigModalOpen}
+        onClose={() => setIsGovConfigModalOpen(false)}
+        title="Estrutura Editável da Câmara & Mesa Diretora"
+        description="Configure cadeiras, cargos existentes na Mesa (ex.: 4 ou 5 cargos), comissões permanentes e regiões do município."
+        size="lg"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!organization?.id) return;
+            setModalError(null);
+            setSaving(true);
+            try {
+              const res = await updateChamberGovernanceConfigAction(organization.id, {
+                legislatureId: context?.legislature?.id,
+                legislatureName: govConfigForm.legislatureName,
+                legislatureStartsOn: govConfigForm.startsOn,
+                legislatureEndsOn: govConfigForm.endsOn,
+                totalSeats: Number(govConfigForm.totalSeats) || 15,
+                mesaTermYears: govConfigForm.mesaTermYears === "1" ? 1 : 2,
+                allowMesaReelection: govConfigForm.allowMesaReelection,
+                lomCitationLabel: govConfigForm.lomCitationLabel,
+                riCitationLabel: govConfigForm.riCitationLabel,
+                permanentCommissions: govConfigForm.commissionsText.split("\n"),
+                districtsRegions: govConfigForm.districtsText.split("\n"),
+                mesaRolesConfig: govConfigForm.roles,
+              });
+              if (!res.success) {
+                setModalError(res.error || "Não foi possível salvar a estrutura da Câmara.");
+                return;
+              }
+              setIsGovConfigModalOpen(false);
+              setSuccess("Estrutura institucional e composição da Mesa Diretora atualizadas.");
+              await loadData();
+            } finally {
+              setSaving(false);
+            }
+          }}
+          className="space-y-4 text-xs"
+        >
+          {modalError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-red">{modalError}</div>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            <Input
+              label="Total de Cadeiras *"
+              type="number"
+              min={5}
+              max={100}
+              value={govConfigForm.totalSeats}
+              onChange={(e) => setGovConfigForm({ ...govConfigForm, totalSeats: e.target.value })}
+              required
+            />
+            <Input
+              label="Legislatura"
+              value={govConfigForm.legislatureName}
+              onChange={(e) => setGovConfigForm({ ...govConfigForm, legislatureName: e.target.value })}
+            />
+            <Input
+              label="Início"
+              type="date"
+              value={govConfigForm.startsOn}
+              onChange={(e) => setGovConfigForm({ ...govConfigForm, startsOn: e.target.value })}
+            />
+            <Input
+              label="Término"
+              type="date"
+              value={govConfigForm.endsOn}
+              onChange={(e) => setGovConfigForm({ ...govConfigForm, endsOn: e.target.value })}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-center">
+            <Select
+              label="Mandato da Mesa Diretora"
+              value={govConfigForm.mesaTermYears}
+              onChange={(e) =>
+                setGovConfigForm({ ...govConfigForm, mesaTermYears: e.target.value as "1" | "2" })
+              }
+            >
+              <option value="2">Bienal (2 anos)</option>
+              <option value="1">Anual (1 ano)</option>
+            </Select>
+            <Input
+              label="Rótulo da Lei Orgânica"
+              value={govConfigForm.lomCitationLabel}
+              onChange={(e) => setGovConfigForm({ ...govConfigForm, lomCitationLabel: e.target.value })}
+            />
+            <Input
+              label="Rótulo do Regimento Interno"
+              value={govConfigForm.riCitationLabel}
+              onChange={(e) => setGovConfigForm({ ...govConfigForm, riCitationLabel: e.target.value })}
+            />
+          </div>
+
+          <label className="flex items-center gap-2 cursor-pointer text-ink">
+            <input
+              type="checkbox"
+              checked={govConfigForm.allowMesaReelection}
+              onChange={(e) =>
+                setGovConfigForm({ ...govConfigForm, allowMesaReelection: e.target.checked })
+              }
+              className="h-4 w-4 accent-[#176B52]"
+            />
+            <span>Permitir recondução/reeleição imediata para o mesmo cargo da Mesa Diretora</span>
+          </label>
+
+          <div className="rounded-lg border border-line bg-paper/40 p-3 space-y-2">
+            <div className="font-semibold text-ink">
+              Cargos Ativos &amp; Rótulos da Mesa Diretora (desmarque os inexistentes na Casa, ex.: 2º Vice-Presidente)
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {govConfigForm.roles.map((r, idx) => (
+                <div key={r.key} className="flex items-center gap-2 rounded border border-line bg-card p-2">
+                  <input
+                    type="checkbox"
+                    checked={r.active}
+                    disabled={r.key === "presidente"}
+                    onChange={(e) => {
+                      const next = [...govConfigForm.roles];
+                      next[idx] = { ...r, active: e.target.checked };
+                      setGovConfigForm({ ...govConfigForm, roles: next });
+                    }}
+                    className="h-4 w-4 accent-[#176B52] shrink-0"
+                  />
+                  <input
+                    type="text"
+                    value={r.label}
+                    onChange={(e) => {
+                      const next = [...govConfigForm.roles];
+                      next[idx] = { ...r, label: e.target.value };
+                      setGovConfigForm({ ...govConfigForm, roles: next });
+                    }}
+                    className="w-full rounded border border-line bg-paper px-2 py-1 text-xs text-ink"
+                  />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Textarea
+              label="Comissões Permanentes (1 por linha)"
+              rows={4}
+              value={govConfigForm.commissionsText}
+              onChange={(e) => setGovConfigForm({ ...govConfigForm, commissionsText: e.target.value })}
+            />
+            <Textarea
+              label="Distritos / Bairros / Comunidades do Município (1 por linha)"
+              rows={4}
+              value={govConfigForm.districtsText}
+              onChange={(e) => setGovConfigForm({ ...govConfigForm, districtsText: e.target.value })}
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setIsGovConfigModalOpen(false)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary" disabled={saving}>
+              {saving ? "Salvando..." : "Salvar Estrutura da Câmara"}
             </Button>
           </div>
         </form>

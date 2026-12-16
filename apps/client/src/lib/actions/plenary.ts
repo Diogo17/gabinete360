@@ -8,6 +8,7 @@ import { createClient } from "../supabase/server";
 import { requireModuleEnabled } from "../tenant/entitlements";
 import type {
   ChamberCouncilor,
+  ChamberGovernanceConfig,
   ChamberGovernanceContext,
   ChamberLegislature,
   ChamberMesaRole,
@@ -38,6 +39,10 @@ import {
   MESA_ROLE_LABELS,
   PLENARY_SPEECH_PRESETS,
   evaluatePlenaryVoteOutcome,
+  getMesaRoleLabel,
+  getQuorumThresholds,
+  parseTermPeriodBounds,
+  resolveChamberMesaRoles,
   resolveMesaAgeTiebreak,
   sortCouncilorsForSeats,
   validateExtraordinaryConvocation,
@@ -371,6 +376,13 @@ export async function createPlenarySessionAction(
 
   const activePresidentId = ctx.active_president?.councilor_id || null;
 
+  const resolvedRoles = resolveChamberMesaRoles(
+    ctx.governance_config,
+    input.includeVice2
+  );
+  const enabledRoleKeys = resolvedRoles.map((r) => r.key);
+  const absVotesNeeded = getQuorumThresholds(ctx.legislature?.total_seats ?? 15).absoluteMajority;
+
   const { data: created, error: createErr } = await admin
     .from("plenary_sessions")
     .insert({
@@ -393,7 +405,8 @@ export async function createPlenarySessionAction(
       election_config: isElection
         ? {
             target_biennium: input.targetBiennium || "2027-2028",
-            include_vice_2: input.includeVice2 ?? true,
+            include_vice_2: enabledRoleKeys.includes("vice_presidente_2"),
+            enabled_roles: enabledRoleKeys,
             pre_posse_checks: {},
           }
         : {},
@@ -429,26 +442,20 @@ export async function createPlenarySessionAction(
     );
   }
 
-  // Semeia pauta oficial dos cargos se for Eleição da Mesa Diretora (RI Art. 8º & 76)
+  // Semeia pauta oficial dos cargos ativos configurados para a Câmara
   if (isElection) {
-    const roles: ChamberMesaRole[] =
-      (input.includeVice2 ?? true)
-        ? ["presidente", "vice_presidente_1", "vice_presidente_2", "secretario_1", "secretario_2"]
-        : ["presidente", "vice_presidente_1", "secretario_1", "secretario_2"];
-
     const { data: seededItems } = await admin
       .from("plenary_agenda_items")
       .insert(
-        roles.map((r, idx) => ({
+        resolvedRoles.map((roleCfg, idx) => ({
           session_id: created.id,
           chamber_organization_id: chamberId,
           order_index: idx + 1,
           phase: "eleicao_mesa",
           item_kind: "eleicao_cargo",
-          code_label: `Eleição — ${MESA_ROLE_LABELS[r]}`,
-          title: `Eleição para ${MESA_ROLE_LABELS[r]} (${input.targetBiennium || "2027-2028"})`,
-          summary:
-            "Escrutínio secreto cargo a cargo (RI Art. 8º): 1º Escrutínio exige Maioria Absoluta (8 votos); eventual 2º Escrutínio disputa os 2 mais votados por Maioria Simples, desempatando pelo vereador mais idoso (RI Art. 8º § 2º).",
+          code_label: `Eleição — ${roleCfg.label}`,
+          title: `Eleição para ${roleCfg.label} (${input.targetBiennium || "2027-2028"})`,
+          summary: `Escrutínio secreto cargo a cargo: 1º Escrutínio exige Maioria Absoluta (${absVotesNeeded} votos); eventual 2º Escrutínio disputa os 2 mais votados por Maioria Simples, desempatando pelo vereador mais idoso.`,
           quorum_rule: "maioria_absoluta",
           voting_mode: "secreta",
           turn_number: 1,
@@ -479,6 +486,7 @@ export async function getPlenarySessionBundleAction(sessionId: string): Promise<
   session?: PlenarySession;
   chamber?: { id: string; name: string; slug: string };
   legislature?: ChamberLegislature | null;
+  governanceConfig?: ChamberGovernanceConfig | null;
   councilors?: ChamberCouncilor[];
   myCouncilor?: ChamberCouncilor | null;
   callerCanControl?: boolean;
@@ -525,6 +533,7 @@ export async function getPlenarySessionBundleAction(sessionId: string): Promise<
   const [
     orgRes,
     legRes,
+    govCfgRes,
     councilorsRes,
     attRes,
     agendaRes,
@@ -537,6 +546,7 @@ export async function getPlenarySessionBundleAction(sessionId: string): Promise<
   ] = await Promise.all([
     admin.from("organizations").select("id, name, slug").eq("id", chamberOrgId).maybeSingle(),
     admin.from("chamber_legislatures").select("*").eq("id", sessionRow.legislature_id).maybeSingle(),
+    admin.from("chamber_governance_configs").select("*").eq("organization_id", chamberOrgId).maybeSingle(),
     admin.from("chamber_councilors").select("*").eq("chamber_organization_id", chamberOrgId),
     admin.from("plenary_attendance").select("*").eq("session_id", sessionId),
     admin.from("plenary_agenda_items").select("*").eq("session_id", sessionId).order("order_index", { ascending: true }),
@@ -558,6 +568,7 @@ export async function getPlenarySessionBundleAction(sessionId: string): Promise<
     session: sessionRow as PlenarySession,
     chamber: orgRes.data as { id: string; name: string; slug: string },
     legislature: (legRes.data ?? null) as ChamberLegislature | null,
+    governanceConfig: (govCfgRes.data ?? null) as ChamberGovernanceConfig | null,
     councilors: sortedCouncilors,
     myCouncilor,
     callerCanControl: Boolean(canControl),
@@ -1655,6 +1666,7 @@ export async function updateElectionPrePosseAction(
   sessionId: string,
   input: {
     includeVice2?: boolean;
+    enabledRoles?: ChamberMesaRole[];
     targetBiennium?: string;
     councilorId?: string;
     checkPatch?: Partial<PlenaryPrePosseCheck>;
@@ -1663,9 +1675,49 @@ export async function updateElectionPrePosseAction(
   try {
     const { admin, session } = await requireChamberControlForSession(sessionId);
     const currentCfg: PlenaryElectionConfig = (session.election_config as PlenaryElectionConfig) || {};
+    const [{ data: govCfgRow }, { data: legRow }] = await Promise.all([
+      admin
+        .from("chamber_governance_configs")
+        .select("*")
+        .eq("organization_id", session.chamber_organization_id)
+        .maybeSingle(),
+      admin
+        .from("chamber_legislatures")
+        .select("total_seats")
+        .eq("id", session.legislature_id)
+        .maybeSingle(),
+    ]);
+
+    const govCfg = (govCfgRow as ChamberGovernanceConfig | null) ?? null;
+    const baseRoles = resolveChamberMesaRoles(
+      govCfg,
+      input.includeVice2 ?? currentCfg.include_vice_2
+    );
+
+    let enabledRoles: ChamberMesaRole[];
+    if (Array.isArray(input.enabledRoles) && input.enabledRoles.length > 0) {
+      const set = new Set<ChamberMesaRole>(["presidente", ...input.enabledRoles]);
+      enabledRoles = Array.from(set);
+    } else if (typeof input.includeVice2 === "boolean") {
+      const prevSet = new Set<ChamberMesaRole>(
+        currentCfg.enabled_roles && currentCfg.enabled_roles.length > 0
+          ? currentCfg.enabled_roles
+          : baseRoles.map((r) => r.key)
+      );
+      if (input.includeVice2) prevSet.add("vice_presidente_2");
+      else prevSet.delete("vice_presidente_2");
+      enabledRoles = Array.from(prevSet);
+    } else {
+      enabledRoles =
+        currentCfg.enabled_roles && currentCfg.enabled_roles.length > 0
+          ? currentCfg.enabled_roles
+          : baseRoles.map((r) => r.key);
+    }
+
     const nextCfg: PlenaryElectionConfig = {
       target_biennium: input.targetBiennium ?? currentCfg.target_biennium ?? "2027-2028",
-      include_vice_2: input.includeVice2 ?? currentCfg.include_vice_2 ?? true,
+      include_vice_2: enabledRoles.includes("vice_presidente_2"),
+      enabled_roles: enabledRoles,
       pre_posse_checks: { ...(currentCfg.pre_posse_checks || {}) },
     };
 
@@ -1682,6 +1734,70 @@ export async function updateElectionPrePosseAction(
       .eq("id", sessionId);
 
     if (error) return { success: false, error: error.message };
+
+    // Sincroniza itens pendentes da pauta de eleição (turn_number = 1) com os cargos ativos
+    if (input.includeVice2 !== undefined || input.enabledRoles !== undefined) {
+      const { data: existingAgenda } = await admin
+        .from("plenary_agenda_items")
+        .select("id, code_label, voting_status, order_index, turn_number")
+        .eq("session_id", sessionId)
+        .eq("item_kind", "eleicao_cargo")
+        .eq("turn_number", 1);
+
+      const currentItems = existingAgenda ?? [];
+      const absNeeded = getQuorumThresholds(Number(legRow?.total_seats || 15)).absoluteMajority;
+
+      // Remove cargos desabilitados que ainda estejam pendentes
+      const disabledRoles = (Object.keys(MESA_ROLE_LABELS) as ChamberMesaRole[]).filter(
+        (rk) => !enabledRoles.includes(rk)
+      );
+      for (const rk of disabledRoles) {
+        const labelCandidate = getMesaRoleLabel(rk, govCfg);
+        const stdCandidate = MESA_ROLE_LABELS[rk];
+        const match = currentItems.find(
+          (it: any) =>
+            it.voting_status === "pending" &&
+            (String(it.code_label).includes(labelCandidate) ||
+              String(it.code_label).includes(stdCandidate))
+        );
+        if (match?.id) {
+          await admin.from("plenary_agenda_items").delete().eq("id", match.id);
+        }
+      }
+
+      // Garante criação dos cargos habilitados ausentes
+      let maxOrder = currentItems.reduce(
+        (acc: number, it: any) => Math.max(acc, Number(it.order_index || 0)),
+        0
+      );
+      for (const rk of enabledRoles) {
+        const labelCandidate = getMesaRoleLabel(rk, govCfg);
+        const stdCandidate = MESA_ROLE_LABELS[rk];
+        const exists = currentItems.some(
+          (it: any) =>
+            String(it.code_label).includes(labelCandidate) ||
+            String(it.code_label).includes(stdCandidate)
+        );
+        if (!exists) {
+          maxOrder += 1;
+          await admin.from("plenary_agenda_items").insert({
+            session_id: sessionId,
+            chamber_organization_id: session.chamber_organization_id,
+            order_index: maxOrder,
+            phase: "eleicao_mesa",
+            item_kind: "eleicao_cargo",
+            code_label: `Eleição — ${labelCandidate}`,
+            title: `Eleição para ${labelCandidate} (${nextCfg.target_biennium})`,
+            summary: `Escrutínio secreto cargo a cargo: 1º Escrutínio exige Maioria Absoluta (${absNeeded} votos); eventual 2º Escrutínio disputa os 2 mais votados por Maioria Simples, desempatando pelo vereador mais idoso.`,
+            quorum_rule: "maioria_absoluta",
+            voting_mode: "secreta",
+            turn_number: 1,
+            voting_status: "pending",
+          });
+        }
+      }
+    }
+
     await broadcastPlenaryEvent(sessionId, "election_config_updated");
     return { success: true, electionConfig: nextCfg };
   } catch (err) {
@@ -1703,33 +1819,45 @@ export async function registerMesaCandidateAction(
     const cfg = (session.election_config as PlenaryElectionConfig) || {};
     const targetBiennium = cfg.target_biennium || "2027-2028";
 
-    // Verifica inelegibilidade por reeleição para o mesmo cargo (LOM Art. 28 / RI Art. 78)
-    const { data: priorTerms } = await admin
-      .from("chamber_mesa_terms")
-      .select("biennium, mesa_role, status")
-      .eq("chamber_organization_id", session.chamber_organization_id)
-      .eq("councilor_id", input.councilorId)
-      .eq("mesa_role", input.mesaRole)
-      .neq("biennium", targetBiennium)
-      .in("status", ["active", "ended"]);
+    const [{ data: govCfgRow }, { data: priorTerms }] = await Promise.all([
+      admin
+        .from("chamber_governance_configs")
+        .select("*")
+        .eq("organization_id", session.chamber_organization_id)
+        .maybeSingle(),
+      admin
+        .from("chamber_mesa_terms")
+        .select("biennium, mesa_role, status")
+        .eq("chamber_organization_id", session.chamber_organization_id)
+        .eq("councilor_id", input.councilorId)
+        .eq("mesa_role", input.mesaRole)
+        .neq("biennium", targetBiennium)
+        .in("status", ["active", "ended"]),
+    ]);
 
-    const priorSameRole = priorTerms?.[0] ?? null;
+    const govCfg = (govCfgRow as ChamberGovernanceConfig | null) ?? null;
+    const allowReelection = Boolean(govCfg?.allow_mesa_reelection);
+    const priorSameRole = !allowReelection ? priorTerms?.[0] ?? null : null;
     const isEligible = !priorSameRole;
     const ineligibilityReason = priorSameRole
-      ? `Vedação regimental de reeleição imediata para o mesmo cargo (exerceu em ${priorSameRole.biennium} — LOM Art. 28 / RI Art. 78).`
+      ? `Vedação regimental de reeleição imediata para o mesmo cargo (exerceu em ${priorSameRole.biennium}).`
       : null;
 
     let agendaId = input.agendaItemId || null;
     if (!agendaId) {
-      const { data: matchingItem } = await admin
+      const roleLabel = getMesaRoleLabel(input.mesaRole, govCfg);
+      const stdLabel = MESA_ROLE_LABELS[input.mesaRole];
+      const { data: candidateAgenda } = await admin
         .from("plenary_agenda_items")
-        .select("id")
+        .select("id, code_label")
         .eq("session_id", sessionId)
         .eq("item_kind", "eleicao_cargo")
-        .ilike("code_label", `%${MESA_ROLE_LABELS[input.mesaRole]}%`)
-        .order("order_index", { ascending: true })
-        .limit(1)
-        .maybeSingle();
+        .order("order_index", { ascending: true });
+      const matchingItem = (candidateAgenda ?? []).find(
+        (it: any) =>
+          String(it.code_label).includes(roleLabel) ||
+          String(it.code_label).includes(stdLabel)
+      );
       agendaId = (matchingItem?.id as string | undefined) || null;
     }
 
@@ -1887,9 +2015,7 @@ export async function consolidateMesaWinnerAction(sessionId: string, mesaRole: C
 
     const cfg = (session.election_config as PlenaryElectionConfig) || {};
     const biennium = cfg.target_biennium || "2027-2028";
-    const [startYear, endYear] = biennium.split("-");
-    const startsOn = `${startYear || "2027"}-01-01`;
-    const endsOn = `${endYear || "2028"}-12-31`;
+    const { startsOn, endsOn } = parseTermPeriodBounds(biennium);
     const today = new Date().toISOString().slice(0, 10);
     const termStatus = startsOn > today ? "scheduled" : "active";
 

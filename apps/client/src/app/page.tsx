@@ -450,7 +450,7 @@ export default function ClientDashboardPage() {
               Bom dia, {profile?.display_name || organization?.name || "Parlamentar"}!
             </h1>
             <p className="text-xs text-muted">
-              Aqui está o panorama operacional do seu gabinete parlamentar ({organization?.name || "Januária · MG"}).
+              Aqui está o panorama operacional do seu gabinete parlamentar ({organization?.name || "Gabinete 360°"}).
             </p>
           </div>
           <div className="flex items-center gap-2 flex-wrap">

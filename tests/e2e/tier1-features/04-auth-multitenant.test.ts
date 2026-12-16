@@ -65,20 +65,22 @@ describe('Tier 1: Authentication, Multi-Tenancy & RBAC (F9, F10, F11, F12)', { t
   // Feature 11: Multi-Tenant Resolution & Middleware
   test('F11.1: Multi-tenant slug resolution logic', () => {
     function resolveTenantSlug(hostname: string, pathname: string): string | null {
-      if (hostname.includes('.gabinete360.com.br')) {
-        const sub = hostname.split('.')[0];
-        if (sub && sub !== 'www' && sub !== 'app' && sub !== 'master') return sub;
+      const host = hostname.toLowerCase().replace(/:\d+$/, '');
+      const m = host.match(/^([a-z0-9-]+)\.gabinete360\.(?:br|com\.br)$/);
+      if (m && m[1] && !['www', 'app', 'master'].includes(m[1])) {
+        return m[1];
       }
       const match = pathname.match(/^\/org\/([a-z0-9-]+)/);
       if (match) return match[1];
       return 'gabinete-demo';
     }
 
-    assertEqual(resolveTenantSlug('mariana-costa.gabinete360.com.br', '/dashboard'), 'mariana-costa', 'Resolves subdomain');
+    assertEqual(resolveTenantSlug('mariana-costa.gabinete360.br', '/dashboard'), 'mariana-costa', 'Resolves canonical .br subdomain');
+    assertEqual(resolveTenantSlug('mariana-costa.gabinete360.com.br', '/dashboard'), 'mariana-costa', 'Resolves legacy .com.br subdomain');
     assertEqual(resolveTenantSlug('localhost:3000', '/org/camara-sp/demandas'), 'camara-sp', 'Resolves route prefix');
     assertEqual(resolveTenantSlug('localhost:3000', '/dashboard'), 'gabinete-demo', 'Falls back to default demo tenant');
-    assertEqual(resolveTenantSlug('app.gabinete360.com.br', '/dashboard'), 'gabinete-demo', 'Ignores app subdomain');
-    assertEqual(resolveTenantSlug('master.gabinete360.com.br', '/dashboard'), 'gabinete-demo', 'Ignores master subdomain');
+    assertEqual(resolveTenantSlug('app.gabinete360.br', '/dashboard'), 'gabinete-demo', 'Ignores app subdomain');
+    assertEqual(resolveTenantSlug('master.gabinete360.br', '/dashboard'), 'gabinete-demo', 'Ignores master subdomain');
   });
 
   test('F11.2: Tenant organization context verification', async () => {

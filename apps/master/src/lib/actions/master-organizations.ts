@@ -817,3 +817,171 @@ export async function upsertOrganizationPortalProfileAction(
   revalidatePath("/organizacoes");
   return { success: true as const, data };
 }
+
+export async function updateChamberStructureAction(
+  organizationId: string,
+  input: {
+    legislatureId?: string | null;
+    totalSeats: number;
+    legislatureName?: string;
+    startsOn?: string;
+    endsOn?: string;
+    includeVice2: boolean;
+    mesaTermYears?: 1 | 2;
+    allowMesaReelection?: boolean;
+  }
+) {
+  if (!UUID_REGEX.test(organizationId)) {
+    return { success: false as const, error: "Organização inválida." };
+  }
+  const seats = Number(input.totalSeats);
+  if (!Number.isInteger(seats) || seats < 5 || seats > 100) {
+    return { success: false as const, error: "Total de cadeiras deve estar entre 5 e 100." };
+  }
+
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.ORGANIZATIONS_MANAGE);
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient, admin } = auth.ctx;
+  const { data: orgRow } = await adminClient
+    .from("organizations")
+    .select("id, name, slug, kind, municipality")
+    .eq("id", organizationId)
+    .maybeSingle();
+
+  if (!orgRow || orgRow.kind !== "chamber") {
+    return { success: false as const, error: "Organização não é uma Câmara Municipal." };
+  }
+
+  if (input.legislatureId && UUID_REGEX.test(input.legislatureId)) {
+    await adminClient
+      .from("chamber_legislatures")
+      .update({
+        total_seats: seats,
+        ...(input.legislatureName?.trim() ? { name: input.legislatureName.trim() } : {}),
+        ...(input.startsOn ? { starts_on: input.startsOn } : {}),
+        ...(input.endsOn ? { ends_on: input.endsOn } : {}),
+      })
+      .eq("id", input.legislatureId)
+      .eq("chamber_organization_id", organizationId);
+  } else {
+    const { data: activeLeg } = await adminClient
+      .from("chamber_legislatures")
+      .select("id")
+      .eq("chamber_organization_id", organizationId)
+      .eq("status", "active")
+      .limit(1)
+      .maybeSingle();
+    if (activeLeg?.id) {
+      await adminClient
+        .from("chamber_legislatures")
+        .update({ total_seats: seats })
+        .eq("id", activeLeg.id);
+    }
+  }
+
+  const { data: currentCfg } = await adminClient
+    .from("chamber_governance_configs")
+    .select("*")
+    .eq("organization_id", organizationId)
+    .maybeSingle();
+
+  const baseRoles: any[] =
+    Array.isArray(currentCfg?.mesa_roles_config) && currentCfg.mesa_roles_config.length > 0
+      ? currentCfg.mesa_roles_config
+      : [
+          { key: "presidente", label: "Presidente da Câmara", active: true, sort_order: 1, required: true },
+          { key: "vice_presidente_1", label: "1º Vice-Presidente", active: true, sort_order: 2 },
+          { key: "vice_presidente_2", label: "2º Vice-Presidente", active: input.includeVice2, sort_order: 3 },
+          { key: "secretario_1", label: "1º Secretário", active: true, sort_order: 4 },
+          { key: "secretario_2", label: "2º Secretário", active: true, sort_order: 5 },
+        ];
+
+  const updatedRoles = baseRoles.map((r: any) => {
+    if (r.key === "vice_presidente_2") {
+      return { ...r, active: input.includeVice2 };
+    }
+    if (r.key === "vice_presidente_1" && (r.label === "1º Vice-Presidente" || r.label === "Vice-Presidente")) {
+      return { ...r, label: input.includeVice2 ? "1º Vice-Presidente" : "Vice-Presidente" };
+    }
+    return r;
+  });
+
+  await adminClient.from("chamber_governance_configs").upsert(
+    {
+      organization_id: organizationId,
+      jurisdiction_key: currentCfg?.jurisdiction_key || String(orgRow.slug),
+      mesa_roles_config: updatedRoles,
+      mesa_term_years: input.mesaTermYears ?? currentCfg?.mesa_term_years ?? 2,
+      allow_mesa_reelection:
+        input.allowMesaReelection ?? currentCfg?.allow_mesa_reelection ?? false,
+      lom_citation_label:
+        currentCfg?.lom_citation_label ||
+        (orgRow.municipality ? `Lei Orgânica de ${orgRow.municipality}` : "Lei Orgânica Municipal"),
+      ri_citation_label:
+        currentCfg?.ri_citation_label || `Regimento Interno — ${orgRow.name}`,
+    },
+    { onConflict: "organization_id" }
+  );
+
+  await logPlatformAuditEvent({
+    actorAdminId: admin.id,
+    action: "organization.chamber_structure.update",
+    resourceType: "organizations",
+    resourceId: organizationId,
+    metadata: { totalSeats: seats, includeVice2: input.includeVice2 },
+  });
+
+  revalidatePath("/organizacoes");
+  revalidatePath("/clientes");
+  return { success: true as const };
+}
+
+export async function updateTenantSubscriptionBillingAction(
+  tenantId: string,
+  input: {
+    status: "active" | "trialing" | "past_due" | "cancelled";
+    endsAt?: string | null;
+    billingRef?: string;
+    billingProvider?: string;
+  }
+) {
+  if (!UUID_REGEX.test(tenantId)) {
+    return { success: false as const, error: "Tenant inválido." };
+  }
+  const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.PLANS_MANAGE);
+  if (!auth.ok) return { success: false as const, error: auth.error };
+
+  const { adminClient, admin } = auth.ctx;
+  const subRes = await cpQuery<any>(adminClient, "tenant_subscriptions", (t) =>
+    t.select("id").eq("tenant_id", tenantId).order("starts_at", { ascending: false }).limit(1).maybeSingle()
+  );
+
+  if (!subRes.data?.id) {
+    return { success: false as const, error: "Assinatura do cliente não localizada." };
+  }
+
+  const upd = await cpQuery(adminClient, "tenant_subscriptions", (t) =>
+    t
+      .update({
+        status: input.status,
+        ends_at: input.endsAt || null,
+        billing_provider: input.billingProvider?.trim() || "manual_master",
+        external_billing_ref: input.billingRef?.trim() || null,
+      })
+      .eq("id", subRes.data.id)
+  );
+  if (upd.error) return { success: false as const, error: upd.error.message };
+
+  await logPlatformAuditEvent({
+    actorAdminId: admin.id,
+    action: "tenant.subscription.manual_update",
+    resourceType: "tenant_subscriptions",
+    resourceId: subRes.data.id,
+    tenantId,
+    metadata: input,
+  });
+
+  revalidatePath("/clientes");
+  return { success: true as const };
+}

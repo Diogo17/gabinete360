@@ -145,8 +145,8 @@ export function PlenaryDisplayShell({
             SESSÃO SECRETA EM CURSO
           </h1>
           <p className="text-lg text-slate-300">
-            Transmissão pública, galerias e consulta externa suspensas temporariamente nos termos dos{" "}
-            <strong>Arts. 26 e 27 do Regimento Interno</strong>.
+            Transmissão pública, galerias e consulta externa suspensas temporariamente nos termos do{" "}
+            <strong>{data.governanceConfig?.ri_citation_label || "Regimento Interno"}</strong>.
           </p>
         </div>
 
@@ -239,7 +239,8 @@ export function PlenaryDisplayShell({
       <footer className="border-t border-slate-800/80 bg-[#0A1122] px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
         <span className="flex items-center gap-1.5">
           <ShieldAlert className="h-3.5 w-3.5 text-[#C6A23D]" />
-          Lei Orgânica Municipal nº 1/1990 &amp; Regimento Interno nº 1/1990 — {data.chamber?.name}
+          {data.governanceConfig?.lom_citation_label || "Lei Orgânica Municipal"} &amp;{" "}
+          {data.governanceConfig?.ri_citation_label || "Regimento Interno"} — {data.chamber?.name}
         </span>
         <span>Sincronização Realtime · Modo atual: {sess.display_mode.toUpperCase()}</span>
       </footer>

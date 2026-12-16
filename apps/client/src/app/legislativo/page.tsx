@@ -523,10 +523,10 @@ export default function LegislativoPage() {
               Prazos LOM/RI
             </Link>
             <Link
-              href="/legislativo/januaria"
+              href="/legislativo/modelos"
               className="inline-flex items-center min-h-[40px] lg:min-h-0 px-2.5 py-1.5 rounded-lg border border-line bg-card hover:bg-paper font-semibold text-ink whitespace-nowrap"
             >
-              Modelos Januária-MG
+              Modelos LOM/RI
             </Link>
           </div>
         </div>

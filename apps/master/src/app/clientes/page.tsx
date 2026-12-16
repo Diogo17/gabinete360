@@ -30,6 +30,7 @@ import {
   Archive,
   Send,
   CheckCircle2,
+  CreditCard,
 } from "lucide-react";
 import { MasterShell } from "../../components/master-shell";
 import {
@@ -47,6 +48,7 @@ import {
   deleteTenantDomainAction,
   resendTenantOwnerInviteAction,
 } from "../../lib/actions/master-tenants";
+import { updateTenantSubscriptionBillingAction } from "../../lib/actions/master-organizations";
 
 interface TenantDomainRow {
   id: string;
@@ -61,6 +63,19 @@ interface TenantRow extends PlatformTenant {
   domains?: TenantDomainRow[];
   parent_chamber_org_id?: string | null;
   parent_chamber_name?: string | null;
+  total_seats?: number | null;
+  legislature_id?: string | null;
+  legislature_name?: string | null;
+  include_vice_2?: boolean;
+  mesa_term_years?: 1 | 2;
+  allow_mesa_reelection?: boolean;
+  subscription?: {
+    id: string;
+    status: string;
+    ends_at?: string | null;
+    billing_provider?: string | null;
+    external_billing_ref?: string | null;
+  } | null;
 }
 
 export default function ClientsManagementPage() {
@@ -81,6 +96,13 @@ export default function ClientsManagementPage() {
   const [selectedClient, setSelectedClient] = useState<TenantRow | null>(null);
   const [viewContactsClient, setViewContactsClient] = useState<TenantRow | null>(null);
   const [domainsClient, setDomainsClient] = useState<TenantRow | null>(null);
+  const [billingClient, setBillingClient] = useState<TenantRow | null>(null);
+  const [billingForm, setBillingForm] = useState({
+    status: "active" as "active" | "trialing" | "past_due" | "cancelled",
+    endsAt: "",
+    billingRef: "",
+    billingProvider: "manual_master",
+  });
   const [deleteTarget, setDeleteTarget] = useState<TenantRow | null>(null);
   const [confirmSlug, setConfirmSlug] = useState("");
 
@@ -120,6 +142,15 @@ export default function ClientsManagementPage() {
     owner_email: "",
     owner_role: "parliamentarian" as "parliamentarian" | "chief_of_staff",
     owner_password: "",
+    total_seats: "15",
+    legislature_name: "Legislatura 2025–2028",
+    legislature_starts_on: "2025-01-01",
+    legislature_ends_on: "2028-12-31",
+    include_vice_2: true,
+    mesa_term_years: "2",
+    allow_mesa_reelection: false,
+    billing_reference: "",
+    subscription_ends_at: "",
   });
 
   const loadClients = useCallback(async () => {
@@ -200,6 +231,15 @@ export default function ClientsManagementPage() {
       owner_email: "",
       owner_role: "parliamentarian",
       owner_password: "",
+      total_seats: "15",
+      legislature_name: "Legislatura 2025–2028",
+      legislature_starts_on: "2025-01-01",
+      legislature_ends_on: "2028-12-31",
+      include_vice_2: true,
+      mesa_term_years: "2",
+      allow_mesa_reelection: false,
+      billing_reference: "",
+      subscription_ends_at: "",
     });
   };
 
@@ -280,6 +320,15 @@ export default function ClientsManagementPage() {
       owner_email: "",
       owner_role: "parliamentarian",
       owner_password: "",
+      total_seats: String(tenant.total_seats ?? 15),
+      legislature_name: tenant.legislature_name || "Legislatura 2025–2028",
+      legislature_starts_on: "2025-01-01",
+      legislature_ends_on: "2028-12-31",
+      include_vice_2: tenant.include_vice_2 ?? true,
+      mesa_term_years: String(tenant.mesa_term_years ?? 2),
+      allow_mesa_reelection: Boolean(tenant.allow_mesa_reelection),
+      billing_reference: tenant.subscription?.external_billing_ref || "",
+      subscription_ends_at: tenant.subscription?.ends_at ? tenant.subscription.ends_at.slice(0, 10) : "",
     });
     setIsEditModalOpen(true);
   };
@@ -324,6 +373,21 @@ export default function ClientsManagementPage() {
         owner_email: formData.owner_email || formData.contact_email,
         owner_role: formData.owner_role,
         owner_password: formData.owner_password,
+        ...(formData.customer_type === "municipal_chamber"
+          ? {
+              total_seats: Number(formData.total_seats) || 15,
+              legislature_name: formData.legislature_name.trim() || "Legislatura 2025–2028",
+              legislature_starts_on: formData.legislature_starts_on || "2025-01-01",
+              legislature_ends_on: formData.legislature_ends_on || "2028-12-31",
+              include_vice_2: formData.include_vice_2,
+              mesa_term_years: formData.mesa_term_years === "1" ? 1 : 2,
+              allow_mesa_reelection: formData.allow_mesa_reelection,
+            }
+          : {}),
+        billing_reference: formData.billing_reference.trim() || null,
+        subscription_ends_at: formData.subscription_ends_at
+          ? new Date(`${formData.subscription_ends_at}T23:59:59Z`).toISOString()
+          : null,
       });
       if (!res.success) {
         setModalError(res.error);
@@ -685,6 +749,28 @@ export default function ClientsManagementPage() {
                         <Edit2 className="h-3.5 w-3.5 text-muted hover:text-ink" />
                       </Button>
 
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          setModalError(null);
+                          setBillingClient(client);
+                          setBillingForm({
+                            status: (client.subscription?.status as any) || "active",
+                            endsAt: client.subscription?.ends_at
+                              ? client.subscription.ends_at.slice(0, 10)
+                              : "",
+                            billingRef: client.subscription?.external_billing_ref || "",
+                            billingProvider:
+                              client.subscription?.billing_provider || "manual_master",
+                          });
+                        }}
+                        title="Cobrança & Assinatura Manual (Empenho / Boleto / Pix)"
+                        className="lg:h-7 lg:w-7 lg:p-0 text-blue"
+                      >
+                        <CreditCard className="h-3.5 w-3.5" />
+                      </Button>
+
                       {client.status !== "archived" && (
                         <Button
                           variant={client.status === "active" ? "ghost" : "secondary"}
@@ -800,10 +886,73 @@ export default function ClientsManagementPage() {
             </Select>
           </div>
 
+          {formData.customer_type === "municipal_chamber" && (
+            <div className="rounded-lg border border-blue/30 bg-blue/5 p-3 space-y-3">
+              <div className="text-xs font-bold text-ink">
+                Estrutura Institucional da Câmara (Legislatura, Cadeiras e Mesa Diretora)
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                <Input
+                  label="Total de Cadeiras *"
+                  type="number"
+                  min={5}
+                  max={100}
+                  value={formData.total_seats}
+                  onChange={(e) => setFormData({ ...formData, total_seats: e.target.value })}
+                />
+                <Input
+                  label="Nome da Legislatura"
+                  value={formData.legislature_name}
+                  onChange={(e) => setFormData({ ...formData, legislature_name: e.target.value })}
+                />
+                <Input
+                  label="Início da Legislatura"
+                  type="date"
+                  value={formData.legislature_starts_on}
+                  onChange={(e) => setFormData({ ...formData, legislature_starts_on: e.target.value })}
+                />
+                <Input
+                  label="Término da Legislatura"
+                  type="date"
+                  value={formData.legislature_ends_on}
+                  onChange={(e) => setFormData({ ...formData, legislature_ends_on: e.target.value })}
+                />
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-center text-xs">
+                <Select
+                  label="Duração da Mesa Diretora"
+                  value={formData.mesa_term_years}
+                  onChange={(e) => setFormData({ ...formData, mesa_term_years: e.target.value })}
+                >
+                  <option value="2">Bienal (2 anos)</option>
+                  <option value="1">Anual (1 ano)</option>
+                </Select>
+                <label className="flex items-center gap-2 text-xs text-ink pt-4 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={formData.include_vice_2}
+                    onChange={(e) => setFormData({ ...formData, include_vice_2: e.target.checked })}
+                    className="h-4 w-4 accent-[#176B52]"
+                  />
+                  <span>Incluir 2º Vice-Presidente (5 cargos)</span>
+                </label>
+                <label className="flex items-center gap-2 text-xs text-ink pt-4 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={formData.allow_mesa_reelection}
+                    onChange={(e) => setFormData({ ...formData, allow_mesa_reelection: e.target.checked })}
+                    className="h-4 w-4 accent-[#176B52]"
+                  />
+                  <span>Permitir recondução ao mesmo cargo</span>
+                </label>
+              </div>
+            </div>
+          )}
+
           {formData.customer_type === "individual_cabinet" && (
             <div className="rounded-lg border border-green/30 bg-mint/20 p-3 space-y-3">
               <div className="text-xs font-bold text-ink">
-                Vínculo Obrigatório à Câmara Municipal (Legislatura 2025–2028)
+                Vínculo Obrigatório à Câmara Municipal
               </div>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 <div className="md:col-span-2">
@@ -832,10 +981,10 @@ export default function ClientsManagementPage() {
                   </Select>
                 </div>
                 <Input
-                  label="Nº da Cadeira (1..15)"
+                  label={`Nº da Cadeira (1..${chamberOptions.find((c) => c.external_runtime_org_id === formData.parent_chamber_org_id)?.total_seats ?? 15})`}
                   type="number"
                   min={1}
-                  max={50}
+                  max={100}
                   placeholder="Opcional"
                   value={formData.seat_number}
                   onChange={(e) => setFormData({ ...formData, seat_number: e.target.value })}
@@ -843,7 +992,7 @@ export default function ClientsManagementPage() {
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <Input
-                  label="Data de Nascimento do Vereador (critério de desempate regimental RI Art. 8º § 2º)"
+                  label="Data de Nascimento do Vereador (critério de desempate por idade)"
                   type="date"
                   value={formData.birth_date}
                   onChange={(e) => setFormData({ ...formData, birth_date: e.target.value })}
@@ -990,6 +1139,21 @@ export default function ClientsManagementPage() {
             </label>
           </div>
 
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <Input
+              label="Referência Financeira (Empenho / Boleto / Pix Direto)"
+              placeholder="Ex.: Empenho 042/2026 ou Pix Mensal"
+              value={formData.billing_reference}
+              onChange={(e) => setFormData({ ...formData, billing_reference: e.target.value })}
+            />
+            <Input
+              label="Vencimento / Vigência Contratual (opcional)"
+              type="date"
+              value={formData.subscription_ends_at}
+              onChange={(e) => setFormData({ ...formData, subscription_ends_at: e.target.value })}
+            />
+          </div>
+
           <div className="flex items-center justify-end gap-2 pt-4 border-t border-line">
             <Button variant="outline" size="sm" type="button" onClick={() => setIsCreateModalOpen(false)} disabled={saving}>
               Cancelar
@@ -1052,6 +1216,21 @@ export default function ClientsManagementPage() {
               onChange={(e) => setFormData({ ...formData, state: e.target.value })}
             />
           </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <Input
+              label="Referência Financeira (Empenho / Boleto / Pix Direto)"
+              placeholder="Ex.: Empenho 042/2026 ou Pix Mensal"
+              value={formData.billing_reference}
+              onChange={(e) => setFormData({ ...formData, billing_reference: e.target.value })}
+            />
+            <Input
+              label="Vencimento / Vigência Contratual (opcional)"
+              type="date"
+              value={formData.subscription_ends_at}
+              onChange={(e) => setFormData({ ...formData, subscription_ends_at: e.target.value })}
+            />
+          </div>
+
           <div className="flex items-center justify-end gap-2 pt-4 border-t border-line">
             <Button variant="outline" size="sm" type="button" onClick={() => setIsEditModalOpen(false)} disabled={saving}>
               Cancelar
@@ -1257,6 +1436,87 @@ export default function ClientsManagementPage() {
             </Button>
           </form>
         </div>
+      </Modal>
+
+      {/* Modal: Manual Billing & Subscription Control */}
+      <Modal
+        isOpen={!!billingClient}
+        onClose={() => setBillingClient(null)}
+        title={`Cobrança & Assinatura Manual — ${billingClient?.name}`}
+        description="Controle administrativo de contrato, vencimento e referência (Empenho / Boleto / Pix direto)"
+        size="md"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!billingClient) return;
+            setModalError(null);
+            setSaving(true);
+            try {
+              const res = await updateTenantSubscriptionBillingAction(billingClient.id, {
+                status: billingForm.status,
+                endsAt: billingForm.endsAt
+                  ? new Date(`${billingForm.endsAt}T23:59:59Z`).toISOString()
+                  : null,
+                billingRef: billingForm.billingRef,
+                billingProvider: billingForm.billingProvider,
+              });
+              if (!res.success) {
+                setModalError(res.error);
+                return;
+              }
+              setBillingClient(null);
+              setActionSuccess(`Controle financeiro atualizado para "${billingClient.name}".`);
+              await loadClients();
+            } finally {
+              setSaving(false);
+            }
+          }}
+          className="space-y-4 text-xs"
+        >
+          {modalError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-red">{modalError}</div>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Select
+              label="Status da Assinatura"
+              value={billingForm.status}
+              onChange={(e) => setBillingForm({ ...billingForm, status: e.target.value as any })}
+            >
+              <option value="active">Ativa (Adimplente)</option>
+              <option value="trialing">Em Demonstração / Implantação</option>
+              <option value="past_due">Pendente / Atrasada</option>
+              <option value="cancelled">Encerrada</option>
+            </Select>
+            <Input
+              label="Vencimento / Vigência"
+              type="date"
+              value={billingForm.endsAt}
+              onChange={(e) => setBillingForm({ ...billingForm, endsAt: e.target.value })}
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              label="Modalidade (Manual Master)"
+              value={billingForm.billingProvider}
+              onChange={(e) => setBillingForm({ ...billingForm, billingProvider: e.target.value })}
+            />
+            <Input
+              label="Referência (Empenho / Boleto / Pix)"
+              placeholder="Ex.: Empenho 120/2026"
+              value={billingForm.billingRef}
+              onChange={(e) => setBillingForm({ ...billingForm, billingRef: e.target.value })}
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            <Button type="button" variant="outline" size="sm" onClick={() => setBillingClient(null)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary" size="sm" disabled={saving}>
+              {saving ? "Salvando..." : "Salvar Controle Financeiro"}
+            </Button>
+          </div>
+        </form>
       </Modal>
 
       {/* Modal: Hard Delete Confirmation */}

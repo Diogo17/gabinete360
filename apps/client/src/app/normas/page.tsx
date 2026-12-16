@@ -6,6 +6,7 @@ import { ClientShell } from "../../components/client-shell";
 import { useOrganization } from "../../lib/tenant/context";
 import { NormMarkupRenderer } from "../../components/norm-markup-renderer";
 import {
+  archiveNormDocumentAction,
   createNormArticleNodeAction,
   getNormTreeAction,
   listNormDocumentsAction,
@@ -14,6 +15,7 @@ import {
 import { computeWordDiffTokens } from "../../lib/legislative/version-compare";
 import type {
   NormChangeKind,
+  NormCode,
   NormDocument,
   NormNode,
 } from "@gabinete360/types";
@@ -32,6 +34,7 @@ import {
   Textarea,
 } from "@gabinete360/ui";
 import {
+  Archive,
   BookOpen,
   CalendarClock,
   Edit3,
@@ -40,6 +43,7 @@ import {
   Plus,
   Search,
   Sparkles,
+  Upload,
 } from "lucide-react";
 
 interface TimelineChangeItem {
@@ -136,6 +140,20 @@ function NormasVivasContent() {
     changeSummary: "",
   });
 
+  const [chamberLabel, setChamberLabel] = useState("Câmara Municipal");
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [importingNorm, setImportingNorm] = useState(false);
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const [importForm, setImportForm] = useState({
+    normCode: "LOM" as NormCode,
+    normNumber: "1",
+    normYear: String(new Date().getFullYear()),
+    title: "",
+    subtitle: "",
+    publicationDate: new Date().toISOString().slice(0, 10),
+    rawText: "",
+  });
+
   const loadDocuments = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -148,10 +166,82 @@ function NormasVivasContent() {
     const docs = res.documents ?? [];
     setDocuments(docs);
     setCanManageNorms(Boolean(res.canManageNorms));
+    if (res.chamberName) setChamberLabel(res.chamberName);
     const chosenId =
       (paramDocId && docs.some((d) => d.id === paramDocId) ? paramDocId : docs[0]?.id) || "";
     setActiveDocId(chosenId);
+    if (!chosenId) {
+      setActiveDoc(null);
+      setNodes([]);
+      setRecentChanges([]);
+      setLoading(false);
+    }
   }, [organization?.id, paramDocId]);
+
+  const handleImportNorm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!organization?.id) return;
+    setImportingNorm(true);
+    setError(null);
+    try {
+      const fd = new FormData();
+      fd.set("organizationId", organization.id);
+      fd.set("normCode", importForm.normCode);
+      fd.set("normNumber", importForm.normNumber);
+      fd.set("normYear", importForm.normYear);
+      fd.set("title", importForm.title);
+      fd.set("subtitle", importForm.subtitle);
+      fd.set("publicationDate", importForm.publicationDate);
+      fd.set("rawText", importForm.rawText);
+      if (importFile) {
+        fd.set("file", importFile);
+      }
+
+      const res = await fetch("/api/normas/import-pdf", {
+        method: "POST",
+        body: fd,
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setError(json?.error || "Falha ao importar norma para a Câmara.");
+        return;
+      }
+
+      setImportModalOpen(false);
+      setImportFile(null);
+      setImportForm({
+        normCode: "RI",
+        normNumber: "1",
+        normYear: String(new Date().getFullYear()),
+        title: "",
+        subtitle: "",
+        publicationDate: new Date().toISOString().slice(0, 10),
+        rawText: "",
+      });
+      setSuccess(
+        `Norma indexada com sucesso (${json.nodesCount ?? 0} dispositivos / ${json.articlesCount ?? 0} artigos consolidados).`
+      );
+      await loadDocuments();
+      if (json.documentId) setActiveDocId(String(json.documentId));
+    } finally {
+      setImportingNorm(false);
+    }
+  };
+
+  const handleArchiveActiveDoc = async () => {
+    if (!activeDoc) return;
+    if (typeof window !== "undefined" && !window.confirm(`Arquivar "${activeDoc.title}" da listagem ativa?`)) {
+      return;
+    }
+    setError(null);
+    const res = await archiveNormDocumentAction(activeDoc.id);
+    if (!res.success) {
+      setError(res.error || "Não foi possível arquivar esta norma.");
+      return;
+    }
+    setSuccess("Norma arquivada da listagem ativa.");
+    await loadDocuments();
+  };
 
   useEffect(() => {
     void loadDocuments();
@@ -299,7 +389,7 @@ function NormasVivasContent() {
         { label: "Legislação Municipal & Regimento", current: true },
       ]}
       topbarActions={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button
             type="button"
             variant="outline"
@@ -308,6 +398,16 @@ function NormasVivasContent() {
           >
             <Search className="h-3.5 w-3.5 mr-1" /> Busca Rápida (Ctrl+K)
           </Button>
+          {canManageNorms && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setImportModalOpen(true)}
+            >
+              <Upload className="h-3.5 w-3.5 mr-1" /> Importar LOM / RI (PDF)
+            </Button>
+          )}
           {activeDocId && canManageNorms && (
             <Button
               type="button"
@@ -378,6 +478,15 @@ function NormasVivasContent() {
                     <span>
                       Última atualização: <strong className="text-ink">{activeDoc.last_consolidated_label}</strong>
                     </span>
+                  )}
+                  {canManageNorms && (
+                    <button
+                      type="button"
+                      onClick={() => void handleArchiveActiveDoc()}
+                      className="inline-flex items-center gap-1 rounded border border-line px-2 py-0.5 text-[11px] text-muted hover:text-red hover:border-red/40 cursor-pointer"
+                    >
+                      <Archive className="h-3 w-3" /> Arquivar Norma
+                    </button>
                   )}
                 </div>
               )}
@@ -456,6 +565,25 @@ function NormasVivasContent() {
 
         {loading ? (
           <SkeletonLoader variant="card" count={4} />
+        ) : documents.length === 0 ? (
+          <Card>
+            <CardContent className="p-8 text-center space-y-3">
+              <BookOpen className="h-10 w-10 text-green mx-auto opacity-75" />
+              <div className="font-heading text-base font-bold text-ink">
+                Nenhuma norma cadastrada para {chamberLabel}
+              </div>
+              <p className="text-xs text-muted max-w-xl mx-auto">
+                Importe a Lei Orgânica Municipal (LOM), o Regimento Interno (RI) ou Leis Locais via PDF oficial ou texto estruturado. Cada Câmara mantém sua própria legislação isolada e indexada para consulta ao vivo (Ctrl+K) e geração de minutas por IA.
+              </p>
+              {canManageNorms && (
+                <div className="pt-2">
+                  <Button type="button" variant="primary" size="sm" onClick={() => setImportModalOpen(true)}>
+                    <Upload className="h-3.5 w-3.5 mr-1" /> Importar Lei Orgânica / Regimento Interno
+                  </Button>
+                </div>
+              )}
+            </CardContent>
+          </Card>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start min-w-0">
             {/* Esquerda: Índice Estrutural */}
@@ -867,6 +995,112 @@ function NormasVivasContent() {
             </Button>
             <Button type="submit" variant="primary" disabled={savingAmend}>
               {savingAmend ? "Incluindo..." : "Incluir na Norma"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Importar LOM / RI / Norma por PDF ou Texto */}
+      <Modal
+        isOpen={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        title={`Importar Norma Oficial — ${chamberLabel}`}
+        description="Envie o PDF oficial da Lei Orgânica ou Regimento Interno (extração automática via IA) e/ou cole o texto estruturado (Título, Capítulo, Art. 1º...)."
+        size="lg"
+      >
+        <form onSubmit={handleImportNorm} className="space-y-3 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Select
+              label="Espécie Normativa *"
+              value={importForm.normCode}
+              onChange={(e) => setImportForm({ ...importForm, normCode: e.target.value as NormCode })}
+            >
+              <option value="LOM">Lei Orgânica Municipal (LOM)</option>
+              <option value="RI">Regimento Interno (RI)</option>
+              <option value="LEI">Lei Ordinária Municipal (LEI)</option>
+              <option value="LC">Lei Complementar (LC)</option>
+              <option value="RES">Resolução da Câmara (RES)</option>
+              <option value="DL">Decreto Legislativo (DL)</option>
+              <option value="OTHER">Outro Diploma Local</option>
+            </Select>
+            <Input
+              label="Número *"
+              placeholder="Ex.: 1"
+              value={importForm.normNumber}
+              onChange={(e) => setImportForm({ ...importForm, normNumber: e.target.value })}
+              required
+            />
+            <Input
+              label="Ano *"
+              type="number"
+              min={1900}
+              max={2100}
+              value={importForm.normYear}
+              onChange={(e) => setImportForm({ ...importForm, normYear: e.target.value })}
+              required
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="sm:col-span-2">
+              <Input
+                label="Título Oficial da Norma *"
+                placeholder="Ex.: Lei Orgânica do Município de Bonito de Minas"
+                value={importForm.title}
+                onChange={(e) => setImportForm({ ...importForm, title: e.target.value })}
+                required
+              />
+            </div>
+            <Input
+              label="Data de Publicação"
+              type="date"
+              value={importForm.publicationDate}
+              onChange={(e) => setImportForm({ ...importForm, publicationDate: e.target.value })}
+            />
+          </div>
+
+          <Input
+            label="Subtítulo / Ementa (opcional)"
+            placeholder={`Ex.: Texto consolidado pela ${chamberLabel}`}
+            value={importForm.subtitle}
+            onChange={(e) => setImportForm({ ...importForm, subtitle: e.target.value })}
+          />
+
+          <div className="rounded-lg border border-dashed border-line bg-paper p-3 space-y-1.5">
+            <label className="font-semibold block text-ink">
+              Arquivo PDF ou TXT Oficial (opcional se colar o texto abaixo)
+            </label>
+            <input
+              type="file"
+              accept=".pdf,.txt,application/pdf,text/plain"
+              onChange={(e) => setImportFile(e.target.files?.[0] ?? null)}
+              className="block w-full text-xs text-muted file:mr-3 file:py-1.5 file:px-3 file:rounded-md file:border file:border-line file:bg-surface file:text-xs file:font-semibold file:text-ink cursor-pointer"
+            />
+            {importFile && (
+              <div className="text-[11px] text-green font-semibold">
+                Arquivo selecionado: {importFile.name} ({Math.round(importFile.size / 1024)} KB)
+              </div>
+            )}
+          </div>
+
+          <div>
+            <label className="font-semibold block mb-1">
+              Texto Estruturado (opcional se enviou PDF — ou cole para indexação imediata)
+            </label>
+            <Textarea
+              rows={7}
+              placeholder={"TÍTULO I - DISPOSIÇÕES PRELIMINARES\nArt. 1º O Município de ... é ente autônomo.\nCAPÍTULO II - DA MESA DIRETORA\nArt. 14. A Mesa Diretora compõe-se de..."}
+              value={importForm.rawText}
+              onChange={(e) => setImportForm({ ...importForm, rawText: e.target.value })}
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setImportModalOpen(false)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary" disabled={importingNorm}>
+              {importingNorm ? "Processando e Indexando..." : "Importar & Consolidar Norma"}
             </Button>
           </div>
         </form>

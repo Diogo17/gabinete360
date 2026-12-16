@@ -273,7 +273,7 @@ export async function upsertLegislativeItem(
     });
   }
   revalidatePath("/legislativo");
-  revalidatePath("/legislativo/januaria");
+  revalidatePath("/legislativo/modelos");
   revalidatePath("/portal");
   revalidatePath("/portal/legislativo");
   return { success: true, data };

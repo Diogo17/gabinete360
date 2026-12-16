@@ -10,8 +10,8 @@ import {
   MESA_ROLE_LABELS,
   PLENARY_AGENDA_KIND_LABELS,
   PLENARY_SPEECH_PRESETS,
+  formatDynamicQuorumLabel,
 } from "@/lib/legislative/plenary-rules";
-import { QUORUM_LABELS } from "@/lib/legislative/document-matrix";
 import { BookOpen, CheckCircle2, Crown, Lock, Mic, PauseCircle, Vote } from "lucide-react";
 
 function TelaoPrincipalContent() {
@@ -169,11 +169,11 @@ function TelaoPrincipalContent() {
                           {activeItem.turn_number}º Turno
                         </span>
                         <span className="px-3 py-1 rounded-lg bg-slate-800 text-amber-300 text-xs font-semibold">
-                          Quórum: {QUORUM_LABELS[activeItem.quorum_rule]}
+                          Quórum: {formatDynamicQuorumLabel(activeItem.quorum_rule, data?.legislature?.total_seats || 15)}
                         </span>
                         {isSecretBallot && (
                           <span className="px-3 py-1 rounded-lg bg-red-900/40 border border-red-500/40 text-red-300 text-xs font-bold flex items-center gap-1">
-                            <Lock className="h-3.5 w-3.5" /> ESCRUTÍNIO SECRETO (RI ART. 231)
+                            <Lock className="h-3.5 w-3.5" /> ESCRUTÍNIO SECRETO
                           </span>
                         )}
                       </div>

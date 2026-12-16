@@ -6,7 +6,7 @@ import { getMasterAdminSession } from "../lib/auth/actions";
 import { createAdminClient } from "../lib/supabase/server";
 import { cpQuery } from "../lib/supabase/control-plane";
 
-const siteUrl = process.env.NEXT_PUBLIC_APP_URL || "https://gabinete360.com.br";
+const siteUrl = process.env.NEXT_PUBLIC_APP_URL || "https://gabinete360.br";
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),

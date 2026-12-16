@@ -1,7 +1,7 @@
 import type { MetadataRoute } from "next";
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
-  const baseUrl = process.env.NEXT_PUBLIC_APP_URL || "https://gabinete360.com.br";
+  const baseUrl = process.env.NEXT_PUBLIC_APP_URL || "https://gabinete360.br";
   const now = new Date();
 
   const staticRoutes: MetadataRoute.Sitemap = [

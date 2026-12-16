@@ -394,7 +394,41 @@ export type ChamberMesaRole =
   | 'vice_presidente_1'
   | 'vice_presidente_2'
   | 'secretario_1'
-  | 'secretario_2';
+  | 'secretario_2'
+  | 'secretario_3'
+  | 'tesoureiro'
+  | 'procurador_mesa';
+
+export interface ChamberMesaRoleConfig {
+  key: ChamberMesaRole;
+  label: string;
+  active: boolean;
+  sort_order: number;
+  required?: boolean;
+}
+
+export interface ChamberDeadlineRuleConfig {
+  id: string;
+  title: string;
+  days: number;
+  basis?: string;
+  category?: string;
+  description?: string;
+}
+
+export interface ChamberGovernanceConfig {
+  organization_id: UUID;
+  jurisdiction_key: string;
+  mesa_roles_config: ChamberMesaRoleConfig[];
+  mesa_term_years: 1 | 2;
+  allow_mesa_reelection: boolean;
+  lom_citation_label: string;
+  ri_citation_label: string;
+  permanent_commissions: string[];
+  districts_regions: string[];
+  deadline_rules: ChamberDeadlineRuleConfig[];
+  speech_presets?: Record<string, { label?: string; seconds?: number; basis?: string }>;
+}
 
 export type ChamberMesaTermStatus = 'scheduled' | 'active' | 'ended' | 'interrupted';
 
@@ -501,6 +535,7 @@ export interface ChamberGovernanceContext {
     total_seats: number;
     registered_councilors: number;
   } | null;
+  governance_config?: ChamberGovernanceConfig | null;
   active_president?: ChamberPresidentSnapshot | null;
   scheduled_next_president?: ChamberPresidentSnapshot | null;
   caller_is_active_president?: boolean;
@@ -855,6 +890,7 @@ export interface PlenaryPrePosseCheck {
 export interface PlenaryElectionConfig {
   target_biennium?: string;
   include_vice_2?: boolean;
+  enabled_roles?: ChamberMesaRole[];
   pre_posse_checks?: Record<string, PlenaryPrePosseCheck>;
 }
 

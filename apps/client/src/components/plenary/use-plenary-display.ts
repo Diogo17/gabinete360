@@ -33,6 +33,11 @@ export interface PlenaryDisplayPayload {
   secretSessionLock?: boolean;
   chamber?: { id: string; name: string; slug: string };
   legislature?: { id?: string; name: string; total_seats: number };
+  governanceConfig?: {
+    lom_citation_label?: string | null;
+    ri_citation_label?: string | null;
+    mesa_roles_config?: Array<{ key: string; label: string; active: boolean }> | null;
+  } | null;
   session?: Omit<PlenarySession, "attendance_pin" | "display_access_token">;
   livePresencePin?: string | null;
   councilors?: ChamberCouncilor[];

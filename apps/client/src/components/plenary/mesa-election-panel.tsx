@@ -12,9 +12,12 @@ import {
 import {
   MESA_ROLE_LABELS,
   getCouncilorAge,
+  getMesaRoleLabel,
+  resolveChamberMesaRoles,
 } from "../../lib/legislative/plenary-rules";
 import type {
   ChamberCouncilor,
+  ChamberGovernanceConfig,
   ChamberMesaRole,
   ChamberMesaTerm,
   PlenaryAgendaItem,
@@ -45,6 +48,7 @@ import {
 interface MesaElectionPanelProps {
   session: PlenarySession;
   chamberName: string;
+  governanceConfig?: ChamberGovernanceConfig | null;
   councilors: ChamberCouncilor[];
   agendaItems: PlenaryAgendaItem[];
   candidates: PlenaryMesaCandidate[];
@@ -63,6 +67,7 @@ function escapeHtml(text: string) {
 export function MesaElectionPanel({
   session,
   chamberName,
+  governanceConfig,
   councilors,
   agendaItems,
   candidates,
@@ -78,13 +83,28 @@ export function MesaElectionPanel({
   const targetBiennium = cfg.target_biennium || "2027-2028";
   const preChecks = cfg.pre_posse_checks || {};
 
-  const rolesList: ChamberMesaRole[] = useMemo(
-    () =>
-      includeVice2
-        ? ["presidente", "vice_presidente_1", "vice_presidente_2", "secretario_1", "secretario_2"]
-        : ["presidente", "vice_presidente_1", "secretario_1", "secretario_2"],
-    [includeVice2]
+  const resolvedRoles = useMemo(
+    () => resolveChamberMesaRoles(governanceConfig, cfg.include_vice_2),
+    [governanceConfig, cfg.include_vice_2]
   );
+
+  const rolesList: ChamberMesaRole[] = useMemo(() => {
+    if (Array.isArray(cfg.enabled_roles) && cfg.enabled_roles.length > 0) {
+      return cfg.enabled_roles;
+    }
+    return resolvedRoles.map((r) => r.key);
+  }, [cfg.enabled_roles, resolvedRoles]);
+
+  const roleLabel = (r: ChamberMesaRole) => getMesaRoleLabel(r, governanceConfig);
+  const findAgendaForRole = (r: ChamberMesaRole) => {
+    const customLabel = roleLabel(r);
+    const stdLabel = MESA_ROLE_LABELS[r];
+    return agendaItems.filter(
+      (a) =>
+        a.item_kind === "eleicao_cargo" &&
+        (a.code_label.includes(customLabel) || a.code_label.includes(stdLabel))
+    );
+  };
 
   const [selectedRole, setSelectedRole] = useState<ChamberMesaRole>("presidente");
   const [selectedCouncilorId, setSelectedCouncilorId] = useState<string>(councilors[0]?.id ?? "");
@@ -163,10 +183,8 @@ export function MesaElectionPanel({
   };
 
   const handleOpenVotingForRole = async (role: ChamberMesaRole) => {
-    const label = MESA_ROLE_LABELS[role];
-    const itemsForRole = agendaItems.filter(
-      (a) => a.item_kind === "eleicao_cargo" && a.code_label.includes(label)
-    );
+    const label = roleLabel(role);
+    const itemsForRole = findAgendaForRole(role);
     const activeItem = itemsForRole[itemsForRole.length - 1];
     if (!activeItem) {
       setError(`Nenhum item de pauta encontrado para ${label}.`);
@@ -184,10 +202,7 @@ export function MesaElectionPanel({
   };
 
   const handleCloseVotingForRole = async (role: ChamberMesaRole) => {
-    const label = MESA_ROLE_LABELS[role];
-    const itemsForRole = agendaItems.filter(
-      (a) => a.item_kind === "eleicao_cargo" && a.code_label.includes(label)
-    );
+    const itemsForRole = findAgendaForRole(role);
     const activeItem = itemsForRole[itemsForRole.length - 1];
     if (!activeItem) return;
     setBusy(true);
@@ -215,7 +230,7 @@ export function MesaElectionPanel({
         setError(res.error || "Erro ao abrir 2º Escrutínio.");
         return;
       }
-      setFeedback(`2º Escrutínio aberto para ${MESA_ROLE_LABELS[role]} (Top 2 · Maioria Simples).`);
+      setFeedback(`2º Escrutínio aberto para ${roleLabel(role)} (Top 2 · Maioria Simples).`);
       await onRefresh();
     } finally {
       setBusy(false);
@@ -232,7 +247,7 @@ export function MesaElectionPanel({
         setError(res.error || "Erro ao gravar mandato na Mesa Diretora.");
         return;
       }
-      setFeedback(`${MESA_ROLE_LABELS[role]} consolidado em chamber_mesa_terms (${targetBiennium})!`);
+      setFeedback(`${roleLabel(role)} consolidado em chamber_mesa_terms (${targetBiennium})!`);
       await onRefresh();
     } finally {
       setBusy(false);
@@ -248,9 +263,9 @@ export function MesaElectionPanel({
         const winner = candidates.find((c) => c.mesa_role === r && c.is_winner);
         const cou = winner ? councilorMap.get(winner.councilor_id) : null;
         return `<tr>
-          <td>${escapeHtml(MESA_ROLE_LABELS[r])}</td>
+          <td>${escapeHtml(roleLabel(r))}</td>
           <td>${escapeHtml(cou ? `${cou.parliamentary_name} (${cou.party || "S/P"})` : "Pendente de proclamação")}</td>
-          <td>${winner ? `${winner.votes_received} voto(s)${winner.tiebreak_by_age ? " · Desempate RI Art. 8º § 2º" : ""}` : "—"}</td>
+          <td>${winner ? `${winner.votes_received} voto(s)${winner.tiebreak_by_age ? " · Desempate por idade" : ""}` : "—"}</td>
         </tr>`;
       })
       .join("");
@@ -290,7 +305,7 @@ export function MesaElectionPanel({
 <body>
   <h1>${escapeHtml(chamberName)}</h1>
   <h2>Termo de Posse, Ata da Sessão Especial & Comunicação Oficial — Biênio ${escapeHtml(targetBiennium)}</h2>
-  <p class="meta"><strong>Sessão:</strong> ${escapeHtml(session.title)} · <strong>Base Legal:</strong> LOM Arts. 27–29 e 182 · Regimento Interno Arts. 3º–20 e 75–82</p>
+  <p class="meta"><strong>Sessão:</strong> ${escapeHtml(session.title)} · <strong>Base Legal:</strong> ${escapeHtml(governanceConfig?.lom_citation_label || "Lei Orgânica Municipal")} · ${escapeHtml(governanceConfig?.ri_citation_label || "Regimento Interno")}</p>
 
   <h3>1. Resultado Consolidado da Eleição da Mesa Diretora</h3>
   <table>
@@ -338,7 +353,11 @@ export function MesaElectionPanel({
                 Rito de Eleição da Mesa Diretora · Biênio {targetBiennium}
               </CardTitle>
               <p className="text-xs text-muted mt-1">
-                LOM Arts. 27–29 e RI Arts. 8º, 76–78: voto por escrutínio secreto cargo a cargo, vedada reeleição imediata ao mesmo cargo.
+                {governanceConfig?.lom_citation_label || "Lei Orgânica Municipal"} e{" "}
+                {governanceConfig?.ri_citation_label || "Regimento Interno"}: voto por escrutínio secreto cargo a cargo
+                {governanceConfig?.allow_mesa_reelection
+                  ? " (recondução permitida)."
+                  : ", vedada reeleição imediata ao mesmo cargo."}
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -350,7 +369,7 @@ export function MesaElectionPanel({
                   onChange={(e) => void handleToggleIncludeVice2(e.target.checked)}
                   className="accent-[#176B52]"
                 />
-                <span>5 Cargos c/ 2º Vice-Presidente (RI Art. 76)</span>
+                <span>Incluir 2º Vice-Presidente nesta eleição ({rolesList.length} cargos)</span>
               </label>
               <Button variant="secondary" size="sm" onClick={handlePrintDossier}>
                 <Printer className="h-4 w-4 mr-1.5" /> Imprimir Ata / Termo / Ofício
@@ -451,7 +470,7 @@ export function MesaElectionPanel({
               label="Cargo da Mesa *"
               value={selectedRole}
               onChange={(e) => setSelectedRole(e.target.value as ChamberMesaRole)}
-              options={rolesList.map((r) => ({ value: r, label: MESA_ROLE_LABELS[r] }))}
+              options={rolesList.map((r) => ({ value: r, label: roleLabel(r) }))}
             />
             <Select
               label="Vereador Candidato *"
@@ -475,11 +494,9 @@ export function MesaElectionPanel({
       {/* Grade de Escrutínio Cargo a Cargo */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {rolesList.map((role) => {
-          const label = MESA_ROLE_LABELS[role];
+          const label = roleLabel(role);
           const roleCandidates = candidates.filter((c) => c.mesa_role === role);
-          const roleAgenda = agendaItems
-            .filter((a) => a.item_kind === "eleicao_cargo" && a.code_label.includes(label))
-            .slice(-1)[0];
+          const roleAgenda = findAgendaForRole(role).slice(-1)[0];
           const existingTerm = mesaTerms.find(
             (t) => t.biennium === targetBiennium && t.mesa_role === role
           );

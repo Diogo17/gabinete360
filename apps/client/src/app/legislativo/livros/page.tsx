@@ -332,7 +332,7 @@ export default function ChamberOfficialBooksPage() {
             variant={activeTab === "livros" ? "primary" : "ghost"}
             onClick={() => setActiveTab("livros")}
           >
-            <BookMarked className="h-4 w-4 mr-1.5" /> 9 Livros Oficiais (RI Art. 260)
+            <BookMarked className="h-4 w-4 mr-1.5" /> 9 Livros Oficiais da Câmara
           </Button>
           <Button
             size="sm"
@@ -525,12 +525,12 @@ export default function ChamberOfficialBooksPage() {
               <CardHeader>
                 <CardTitle className="text-sm flex items-center gap-2">
                   <FileText className="h-4 w-4 text-green" />
-                  Emitir Autógrafo de Lei p/ Sanção (Livro 4 · RI Art. 237)
+                  Emitir Autógrafo de Lei p/ Sanção (Livro 4)
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-4 text-xs">
                 <p className="text-muted">
-                  Incorpora automaticamente emendas aprovadas ligadas ao projeto principal, registra no Livro 4 e calcula o prazo constitucional de <strong>15 dias úteis</strong> para sanção ou veto do Prefeito (<code>LOM Art. 52</code>).
+                  Incorpora automaticamente emendas aprovadas ligadas ao projeto principal, registra no Livro 4 e calcula o prazo constitucional de <strong>15 dias úteis</strong> para sanção ou veto do Prefeito.
                 </p>
                 <Select
                   label="Matéria Aprovada em Plenário"
@@ -684,7 +684,7 @@ export default function ChamberOfficialBooksPage() {
       <Modal
         isOpen={isNewEntryOpen}
         onClose={() => setIsNewEntryOpen(false)}
-        title="Escriturar Registro em Livro Oficial (RI Art. 260)"
+        title="Escriturar Registro em Livro Oficial"
         description="A lavratura gera numeração sequencial por livro/ano e arquiva automaticamente o PDF no Storage privado."
       >
         <form onSubmit={handleSaveManualEntry} className="space-y-3 text-xs">
@@ -720,7 +720,7 @@ export default function ChamberOfficialBooksPage() {
             />
             <Input
               label="Base Legal"
-              placeholder="Ex.: RI Art. 152 e Art. 260 § 1º, IX"
+              placeholder="Ex.: Regimento Interno / Lei Orgânica Municipal"
               value={manualForm.legalBasis}
               onChange={(e) => setManualForm({ ...manualForm, legalBasis: e.target.value })}
             />

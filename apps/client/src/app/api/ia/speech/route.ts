@@ -5,6 +5,10 @@ import { checkRateLimitAsync } from "@/lib/rate-limit";
 import { requireApiOrgModule } from "@/lib/tenant/api-guard";
 import { callGeminiText, extractJsonObject } from "@/lib/ai/gemini-client";
 import { findRelevantJanuariaArticles } from "@/lib/legislative/presets/januaria-norm-articles";
+import {
+  resolveChamberNormScope,
+  searchTenantLegalContextForAI,
+} from "@/lib/legislative/tenant-norms";
 
 export const maxDuration = 45;
 
@@ -68,7 +72,8 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const [profileRes, legItemRes] = await Promise.all([
+    const [scope, profileRes, legItemRes] = await Promise.all([
+      resolveChamberNormScope(supabase, orgId),
       supabase
         .from("parliamentary_profiles")
         .select("legislator_name, full_name, party, municipality, state, chamber_name")
@@ -88,15 +93,33 @@ export async function POST(req: NextRequest) {
     const legislatorName = profile?.full_name || profile?.legislator_name || "Vereador(a)";
     const chamberName =
       profile?.chamber_name ||
-      `Câmara Municipal de ${profile?.municipality || "Januária"}-${profile?.state || "MG"}`;
+      scope.chamberName ||
+      `Câmara Municipal de ${profile?.municipality || scope.municipality}-${profile?.state || scope.state}`;
+    const riLabel = scope.governanceConfig?.ri_citation_label || `Regimento Interno da ${chamberName}`;
+    const lomLabel = scope.governanceConfig?.lom_citation_label || `Lei Orgânica de ${scope.municipality}`;
 
-    const norms = findRelevantJanuariaArticles(input.topic, "mocao", 4);
+    const tenantLegalCtx = await searchTenantLegalContextForAI(supabase, {
+      scope,
+      topicsText: `${input.topic} ${input.keyFacts || ""}`,
+      limit: 4,
+    });
+
+    const fallbackNorms =
+      tenantLegalCtx.sources.length > 0
+        ? tenantLegalCtx.sources.map((s) => ({ articleRef: s.label, summary: s.summary }))
+        : scope.isJanuaria
+          ? findRelevantJanuariaArticles(input.topic, "mocao", 4).map((n) => ({
+              articleRef: n.articleRef,
+              summary: n.summary,
+            }))
+          : [{ articleRef: `${lomLabel} / ${riLabel}`, summary: "Atribuições constitucionais de fiscalização e proposição parlamentar." }];
+
     const targetWords = input.durationMinutes * 130;
 
     const systemPrompt = [
       `Você é o Redator de Tribuna do mandato de ${legislatorName} na ${chamberName}.`,
-      "No Regimento Interno de Januária (Art. 40 c/c Resolução nº 5/2022), o Vereador inscrito no Pequeno Expediente fala no Grande Expediente por 5 minutos prorrogáveis por mais 3 minutos (total máximo de 8 minutos).",
-      "Escreva falas naturais para leitura em voz alta no Plenário: frases objetivas, ritmo oratório firme, respeito institucional (LOM Art. 3º), sem calúnias ou promessas fora da lei.",
+      `Respeite estritamente o ${riLabel} e a ${lomLabel} para a duração da fala (${input.durationMinutes} minutos), decoro parlamentar e clareza oratória.`,
+      "Escreva falas naturais para leitura em voz alta no Plenário: frases objetivas, ritmo oratório firme, respeito institucional, sem citações a leis de outros municípios e sem promessas fora da lei.",
       "Responda EXCLUSIVAMENTE em JSON válido no schema solicitado.",
     ].join("\n");
 
@@ -108,8 +131,9 @@ export async function POST(req: NextRequest) {
       legItemRes.data
         ? `PROPOSIÇÃO VINCULADA: ${legItemRes.data.number} — ${legItemRes.data.title} (${legItemRes.data.summary})`
         : "",
+      tenantLegalCtx.promptContext,
       "NORMAS DE REFERÊNCIA:",
-      ...norms.map((n) => `- ${n.articleRef}: ${n.summary}`),
+      ...fallbackNorms.map((n) => `- ${n.articleRef}: ${n.summary}`),
       "",
       "Schema JSON esperado:",
       JSON.stringify(
@@ -124,7 +148,7 @@ export async function POST(req: NextRequest) {
             },
           ],
           closing: "Encerramento contundente e pedido regimental de encaminhamento",
-          keyNormCitations: ["LOM Art. ...", "RI Art. 40"],
+          keyNormCitations: [`${lomLabel}`, `${riLabel}`],
           estimatedWords: targetWords,
           durationMinutes: input.durationMinutes,
         },
@@ -164,7 +188,7 @@ export async function POST(req: NextRequest) {
             "Peço o apoio dos nobres pares e registro nos anais desta Casa Legislativa. Muito obrigado!",
           keyNormCitations: Array.isArray(json.keyNormCitations)
             ? json.keyNormCitations
-            : norms.map((n) => n.articleRef),
+            : fallbackNorms.map((n) => n.articleRef),
           estimatedWords: Number(json.estimatedWords || targetWords),
           durationMinutes: input.durationMinutes,
         };
@@ -180,22 +204,22 @@ export async function POST(req: NextRequest) {
         bodySections: [
           {
             heading: "Contexto e Demanda da Comunidade",
-            spokenText: `Trago hoje a esta Tribuna, no tempo regimental do Grande Expediente (RI Art. 40), uma demanda concreta apresentada ao nosso gabinete: ${input.topic}.${
+            spokenText: `Trago hoje a esta Tribuna, no tempo regimental (${riLabel}), uma demanda concreta apresentada ao nosso gabinete: ${input.topic}.${
               input.keyFacts ? ` Destaco ainda: ${input.keyFacts}.` : ""
             }`,
             estimatedSeconds: Math.round(totalSeconds * 0.4),
           },
           {
             heading: "Fundamentação Legal e Fiscalização",
-            spokenText: `A atuação desta Casa está respaldada pela Lei Orgânica Municipal (${
-              norms[0]?.articleRef || "LOM Art. 15"
+            spokenText: `A atuação desta Casa está respaldada pela legislação municipal (${
+              fallbackNorms[0]?.articleRef || lomLabel
             }). Não se trata de favor administrativo, mas de respeito ao interesse público e aos prazos constitucionais e regimentais.`,
             estimatedSeconds: Math.round(totalSeconds * 0.4),
           },
         ],
         closing:
           "Solicito que a Mesa Diretora dê encaminhamento formal às providências propostas e que a população acompanhe cada etapa pelo Portal do Mandato. Muito obrigado, Senhor Presidente.",
-        keyNormCitations: norms.map((n) => n.articleRef),
+        keyNormCitations: fallbackNorms.map((n) => n.articleRef),
         estimatedWords: targetWords,
         durationMinutes: input.durationMinutes,
       };

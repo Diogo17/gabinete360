@@ -30,32 +30,20 @@ import {
   type DbLegislativeType,
 } from "@/lib/actions/cabinet-management";
 import { openOfficialDocumentPrintView } from "@/lib/legislative/export";
+import { createClient } from "@/lib/supabase/client";
 import type { RedFlagFinding } from "@/lib/legislative/red-flag-checker";
 import type { CompetencyAlert } from "@/lib/legislative/competency";
 import type { ConfidencePanelSummary } from "@/lib/legislative/confidence-panel";
 import type { DocumentPackItem } from "@/lib/legislative/document-packs";
 
-const JANUARIA_DISTRICTS = [
-  "Sede / Januária",
-  "Brejo do Amparo",
-  "Bonito",
-  "Cônego Marinho",
-  "Levinópolis",
-  "Pedras de Maria da Cruz",
-  "Riacho da Cruz",
-  "São Joaquim",
-  "São Pedro das Tabocas",
-  "Tejuco",
-];
-
 const DOC_TYPE_OPTIONS = [
-  { value: "auto", label: "Automático pela LOM e Regimento Interno" },
+  { value: "auto", label: "Automático pela LOM e Regimento Interno da Casa" },
   { value: "indicacao", label: "Indicação (obra, serviço ou reparo urbano/rural)" },
   { value: "requerimento", label: "Requerimento ao Plenário / Presidência" },
-  { value: "pedido_informacao", label: "Pedido de Informações (Prazo LOM 15 dias)" },
+  { value: "pedido_informacao", label: "Pedido de Informações (Prazo LOM)" },
   { value: "mocao", label: "Moção (Aplauso, Pesar, Apoio ou Repúdio)" },
   { value: "projeto_de_lei", label: "Projeto de Lei Ordinária (PL)" },
-  { value: "projeto_de_lei_complementar", label: "Projeto de Lei Complementar (LOM Art. 48)" },
+  { value: "projeto_de_lei_complementar", label: "Projeto de Lei Complementar (PLC)" },
   { value: "proposta_emenda_lom", label: "Proposta de Emenda à LOM (2/3 / 2 turnos)" },
   { value: "projeto_de_resolucao", label: "Projeto de Resolução (RI)" },
   { value: "decreto_legislativo", label: "Decreto Legislativo (Homenagem / Privativo)" },
@@ -131,6 +119,26 @@ export function DocumentGeneratorPanel({
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
   const [result, setResult] = useState<GeneratedDocResponse | null>(null);
+  const [chamberDistricts, setChamberDistricts] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (!organizationId) return;
+    let active = true;
+    const supabase = createClient();
+    (async () => {
+      const { data } = await supabase.rpc("get_chamber_governance_context", {
+        p_org_id: organizationId,
+      });
+      if (!active) return;
+      const districts = (data as any)?.governance_config?.districts_regions;
+      if (Array.isArray(districts)) {
+        setChamberDistricts(districts.map(String).filter(Boolean).slice(0, 8));
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [organizationId]);
 
   const [editableNumber, setEditableNumber] = useState("");
   const [editableTitle, setEditableTitle] = useState("");
@@ -272,7 +280,7 @@ export function DocumentGeneratorPanel({
                 value={topic}
                 onChange={(e) => setTopic(e.target.value)}
                 rows={4}
-                placeholder="Ex.: Patrolamento da estrada vicinal e substituição de luminárias LED queimadas no distrito de Brejo do Amparo, ou pedido de informações sobre cronograma de medicamentos rurais..."
+                placeholder="Ex.: Patrolamento da estrada vicinal e substituição de luminárias LED na zona rural, ou pedido de informações sobre cronograma de medicamentos..."
                 required
               />
             </div>
@@ -287,7 +295,7 @@ export function DocumentGeneratorPanel({
                 options={DOC_TYPE_OPTIONS}
               />
               <p className="text-[11px] text-muted mt-1">
-                No modo automático, a IA verifica a LOM (Art. 49) e evita vício de iniciativa.
+                No modo automático, a IA verifica a iniciativa privativa e regras da Casa ativa.
               </p>
             </div>
 
@@ -298,24 +306,26 @@ export function DocumentGeneratorPanel({
               <Input
                 value={district}
                 onChange={(e) => setDistrict(e.target.value)}
-                placeholder="Ex.: Brejo do Amparo, Vila São Domingos..."
+                placeholder="Ex.: Sede Municipal, Distrito ou Comunidade Rural..."
               />
-              <div className="flex flex-wrap gap-1 mt-1.5">
-                {JANUARIA_DISTRICTS.slice(0, 6).map((dist) => (
-                  <button
-                    key={dist}
-                    type="button"
-                    onClick={() => setDistrict(dist)}
-                    className={`px-2 py-0.5 rounded-full text-[10px] border cursor-pointer transition ${
-                      district === dist
-                        ? "bg-green text-white border-green"
-                        : "bg-paper text-muted border-line hover:text-ink"
-                    }`}
-                  >
-                    {dist}
-                  </button>
-                ))}
-              </div>
+              {chamberDistricts.length > 0 && (
+                <div className="flex flex-wrap gap-1 mt-1.5">
+                  {chamberDistricts.slice(0, 6).map((dist) => (
+                    <button
+                      key={dist}
+                      type="button"
+                      onClick={() => setDistrict(dist)}
+                      className={`px-2 py-0.5 rounded-full text-[10px] border cursor-pointer transition ${
+                        district === dist
+                          ? "bg-green text-white border-green"
+                          : "bg-paper text-muted border-line hover:text-ink"
+                      }`}
+                    >
+                      {dist}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

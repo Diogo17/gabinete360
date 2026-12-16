@@ -19,13 +19,17 @@ import {
   maskCpfLgpd,
   normalizeCabinetSlug,
   type ChamberCouncilor,
+  type ChamberDeadlineRuleConfig,
+  type ChamberGovernanceConfig,
   type ChamberGovernanceContext,
   type ChamberLegislature,
   type ChamberMandateStatus,
   type ChamberMesaRole,
+  type ChamberMesaRoleConfig,
   type ChamberMesaTerm,
   type ChamberMesaTermStatus,
 } from "@gabinete360/types";
+import { getMesaRoleLabel, resolveChamberMesaRoles } from "../legislative/plenary-rules";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -1254,7 +1258,7 @@ export async function upsertChamberMesaTermAction(
   input: {
     legislatureId: string;
     councilorId: string;
-    biennium: "2025-2026" | "2027-2028";
+    biennium: string;
     mesaRole: ChamberMesaRole;
     startsOn: string;
     endsOn: string;
@@ -1270,6 +1274,11 @@ export async function upsertChamberMesaTermAction(
     return { success: false, error: "Identificadores inválidos para Mesa Diretora." };
   }
 
+  const cleanPeriod = input.biennium?.trim();
+  if (!cleanPeriod || !/^\d{4}(\s*[-/]\s*\d{4})?$/.test(cleanPeriod)) {
+    return { success: false, error: "Período de mandato da Mesa inválido (use AAAA ou AAAA-AAAA)." };
+  }
+
   const supabase = await createClient();
   const { data: ctxData } = await supabase.rpc("get_chamber_governance_context", {
     p_org_id: organizationId,
@@ -1279,33 +1288,44 @@ export async function upsertChamberMesaTermAction(
     return { success: false, error: "Apenas a Presidência/Secretaria autorizada pode editar a Mesa Diretora." };
   }
 
-  // Validação regimental: vedada recondução ao mesmo cargo no biênio subsequente (LOM Art. 28 / RI Art. 78)
-  if (input.biennium === "2027-2028") {
-    const { data: prevSameRole } = await supabase
-      .from("chamber_mesa_terms")
-      .select("councilor_id")
-      .eq("legislature_id", input.legislatureId)
-      .eq("biennium", "2025-2026")
-      .eq("mesa_role", input.mesaRole)
-      .maybeSingle();
+  const activeRoles = resolveChamberMesaRoles(ctx.governance_config);
+  if (!activeRoles.some((r) => r.key === input.mesaRole)) {
+    return {
+      success: false,
+      error: `O cargo "${getMesaRoleLabel(input.mesaRole, ctx.governance_config)}" está desativado na estrutura da Mesa Diretora desta Câmara.`,
+    };
+  }
 
-    if (prevSameRole?.councilor_id === input.councilorId) {
+  const allowReelection = Boolean(ctx.governance_config?.allow_mesa_reelection);
+  if (!allowReelection) {
+    const adminClient = getAdminSupabase() ?? supabase;
+    const { data: existingTerms } = await adminClient
+      .from("chamber_mesa_terms")
+      .select("biennium, councilor_id, ends_on, status")
+      .eq("legislature_id", input.legislatureId)
+      .eq("mesa_role", input.mesaRole)
+      .neq("biennium", cleanPeriod)
+      .in("status", ["active", "ended", "scheduled"])
+      .order("ends_on", { ascending: false });
+
+    const immediatePrev = (existingTerms ?? []).find((t: any) => t.ends_on < input.startsOn);
+    if (immediatePrev && immediatePrev.councilor_id === input.councilorId) {
       return {
         success: false,
-        error:
-          "Bloqueio regimental (LOM Art. 28 / RI Art. 78): vedada a reeleição para o mesmo cargo da Mesa Diretora no biênio subsequente.",
+        error: `Bloqueio regimental (${ctx.governance_config?.ri_citation_label || "Regimento Interno"}): recondução imediata ao mesmo cargo desabilitada na configuração desta Câmara.`,
       };
     }
   }
 
-  const { data, error } = await supabase
+  const adminClient = getAdminSupabase() ?? supabase;
+  const { data, error } = await adminClient
     .from("chamber_mesa_terms")
     .upsert(
       {
         chamber_organization_id: ctx.chamber.id,
         legislature_id: input.legislatureId,
         councilor_id: input.councilorId,
-        biennium: input.biennium,
+        biennium: cleanPeriod,
         mesa_role: input.mesaRole,
         starts_on: input.startsOn,
         ends_on: input.endsOn,
@@ -1320,5 +1340,124 @@ export async function upsertChamberMesaTermAction(
 
   if (error) return { success: false, error: error.message };
   revalidatePath("/legislativo/vereadores");
+  revalidatePath("/legislativo/plenario");
   return { success: true, data: data as ChamberMesaTerm };
+}
+
+export async function updateChamberGovernanceConfigAction(
+  organizationId: string,
+  input: {
+    legislatureId?: string;
+    legislatureName?: string;
+    legislatureStartsOn?: string;
+    legislatureEndsOn?: string;
+    totalSeats?: number;
+    mesaRolesConfig?: ChamberMesaRoleConfig[];
+    mesaTermYears?: 1 | 2;
+    allowMesaReelection?: boolean;
+    lomCitationLabel?: string;
+    riCitationLabel?: string;
+    permanentCommissions?: string[];
+    districtsRegions?: string[];
+    deadlineRules?: ChamberDeadlineRuleConfig[];
+  }
+) {
+  if (!UUID_REGEX.test(organizationId)) {
+    return { success: false, error: "Organização inválida." };
+  }
+
+  const supabase = await createClient();
+  const { data: ctxData } = await supabase.rpc("get_chamber_governance_context", {
+    p_org_id: organizationId,
+  });
+  const ctx = ctxData as ChamberGovernanceContext | null;
+  if (!ctx?.authorized || !ctx.chamber?.id || !ctx.caller_can_manage_chamber) {
+    return { success: false, error: "Apenas a Presidência ou Administração da Câmara pode alterar esta estrutura." };
+  }
+
+  const adminClient = getAdminSupabase();
+  if (!adminClient) {
+    return { success: false, error: "Configuração indisponível (service role ausente)." };
+  }
+
+  const chamberId = ctx.chamber.id;
+  if (
+    input.totalSeats !== undefined ||
+    input.legislatureName !== undefined ||
+    input.legislatureStartsOn !== undefined ||
+    input.legislatureEndsOn !== undefined
+  ) {
+    const targetLegId = input.legislatureId || ctx.legislature?.id;
+    const seats = Number(input.totalSeats ?? ctx.legislature?.total_seats ?? 15);
+    if (!Number.isInteger(seats) || seats < 5 || seats > 100) {
+      return { success: false, error: "Total de cadeiras deve estar entre 5 e 100." };
+    }
+
+    if (targetLegId && UUID_REGEX.test(targetLegId)) {
+      const { error: legErr } = await adminClient
+        .from("chamber_legislatures")
+        .update({
+          ...(input.legislatureName?.trim() ? { name: input.legislatureName.trim() } : {}),
+          ...(input.legislatureStartsOn ? { starts_on: input.legislatureStartsOn } : {}),
+          ...(input.legislatureEndsOn ? { ends_on: input.legislatureEndsOn } : {}),
+          total_seats: seats,
+        })
+        .eq("id", targetLegId)
+        .eq("chamber_organization_id", chamberId);
+      if (legErr) return { success: false, error: legErr.message };
+    }
+  }
+
+  const sanitizedRoles: ChamberMesaRoleConfig[] | undefined = input.mesaRolesConfig
+    ? input.mesaRolesConfig.map((r, idx) => ({
+        key: r.key,
+        label: (r.label || getMesaRoleLabel(r.key)).trim(),
+        active: r.key === "presidente" ? true : Boolean(r.active),
+        sort_order: Number(r.sort_order ?? idx + 1),
+        ...(r.key === "presidente" ? { required: true } : {}),
+      }))
+    : undefined;
+
+  if (sanitizedRoles && !sanitizedRoles.some((r) => r.key === "presidente" && r.active)) {
+    return { success: false, error: "O cargo de Presidente da Câmara é obrigatório na Mesa Diretora." };
+  }
+
+  const currentCfg = ctx.governance_config;
+  const payload = {
+    organization_id: chamberId,
+    jurisdiction_key: currentCfg?.jurisdiction_key || ctx.chamber.slug,
+    mesa_roles_config:
+      sanitizedRoles ?? currentCfg?.mesa_roles_config ?? resolveChamberMesaRoles(null),
+    mesa_term_years: input.mesaTermYears ?? currentCfg?.mesa_term_years ?? 2,
+    allow_mesa_reelection:
+      input.allowMesaReelection ?? currentCfg?.allow_mesa_reelection ?? false,
+    lom_citation_label:
+      input.lomCitationLabel?.trim() || currentCfg?.lom_citation_label || "Lei Orgânica Municipal",
+    ri_citation_label:
+      input.riCitationLabel?.trim() || currentCfg?.ri_citation_label || "Regimento Interno da Câmara",
+    permanent_commissions: input.permanentCommissions
+      ? input.permanentCommissions.map((s) => s.trim()).filter(Boolean)
+      : currentCfg?.permanent_commissions ?? [],
+    districts_regions: input.districtsRegions
+      ? input.districtsRegions.map((s) => s.trim()).filter(Boolean)
+      : currentCfg?.districts_regions ?? [],
+    deadline_rules: input.deadlineRules ?? currentCfg?.deadline_rules ?? [],
+  };
+
+  const { data: savedCfg, error: cfgErr } = await adminClient
+    .from("chamber_governance_configs")
+    .upsert(payload, { onConflict: "organization_id" })
+    .select("*")
+    .single();
+
+  if (cfgErr) return { success: false, error: cfgErr.message };
+
+  revalidatePath("/legislativo/vereadores");
+  revalidatePath("/legislativo/plenario");
+  revalidatePath("/legislativo/emendas");
+  revalidatePath("/legislativo/prazos");
+  revalidatePath("/legislativo/modelos");
+  revalidatePath("/ia");
+
+  return { success: true, data: savedCfg as ChamberGovernanceConfig };
 }

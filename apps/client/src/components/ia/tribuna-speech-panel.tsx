@@ -147,13 +147,13 @@ export function TribunaSpeechPanel({ organizationId }: { organizationId?: string
                 value={topic}
                 onChange={(e) => setTopic(e.target.value)}
                 rows={4}
-                placeholder="Ex.: Defesa do atendimento médico-odontológico mensal na zona rural de Januária (LOM Art. 147) e cobrança de cronograma de estradas..."
+                placeholder="Ex.: Melhoria do atendimento médico-odontológico na zona rural do município e cobrança de cronograma de estradas..."
                 required
               />
             </div>
 
             <div>
-              <label className="font-semibold block mb-1">Tempo Regimental (RI Art. 40)</label>
+              <label className="font-semibold block mb-1">Tempo Regimental de Tribuna</label>
               <div className="grid grid-cols-3 gap-2">
                 {([3, 5, 8] as const).map((mins) => (
                   <button
@@ -168,7 +168,7 @@ export function TribunaSpeechPanel({ organizationId }: { organizationId?: string
                   >
                     {mins} min
                     <span className="block text-[10px] font-normal opacity-80">
-                      {mins === 3 ? "Breve / Líder" : mins === 5 ? "Padrão (Art. 40)" : "5 + 3 min Prorr."}
+                      {mins === 3 ? "Breve / Líder" : mins === 5 ? "Padrão" : "Com Prorrogação"}
                     </span>
                   </button>
                 ))}
@@ -202,7 +202,7 @@ export function TribunaSpeechPanel({ organizationId }: { organizationId?: string
               <Input
                 value={keyFacts}
                 onChange={(e) => setKeyFacts(e.target.value)}
-                placeholder="Ex.: Protocolo #AT-1042, comunidade de São Joaquim, 18 dias sem coleta"
+                placeholder="Ex.: Protocolo #AT-1042, comunidade local, 18 dias sem coleta"
               />
             </div>
 

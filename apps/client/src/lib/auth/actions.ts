@@ -62,10 +62,11 @@ export async function signInWithOtp(
 
   const headersList = await headers();
   const host = headersList.get("x-forwarded-host") || headersList.get("host");
-  const proto = headersList.get("x-forwarded-proto") || "https";
+  const proto = headersList.get("x-forwarded-proto") || (host?.includes("localhost") ? "http" : "https");
   const origin =
+    (host ? `${proto}://${host}` : null) ||
     process.env.NEXT_PUBLIC_APP_URL ||
-    (host ? `${proto}://${host}` : "http://localhost:3000");
+    "http://localhost:3000";
 
   const safeNext = sanitizeRedirectPath(redirectedFrom);
   const callbackUrl =

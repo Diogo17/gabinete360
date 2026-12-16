@@ -7,7 +7,10 @@ import { requireModuleEnabled } from "@/lib/tenant/entitlements";
 import { requireApiOrgModule } from "@/lib/tenant/api-guard";
 import { callGeminiMultimodal, extractJsonObject } from "@/lib/ai/gemini-client";
 import { DOCUMENT_MATRIX, getDocumentMatrixSpec, isSimilarChecklistLabel } from "@/lib/legislative/document-matrix";
-import { JANUARIA_MG_LEGAL_PRESET } from "@/lib/legislative/presets/januaria-mg";
+import {
+  resolveChamberNormScope,
+  searchTenantLegalContextForAI,
+} from "@/lib/legislative/tenant-norms";
 import { runRedFlagChecker } from "@/lib/legislative/red-flag-checker";
 import { checkDocumentCompetency } from "@/lib/legislative/competency";
 import type {
@@ -118,7 +121,11 @@ function tokenizeSignificantWords(text: string): string[] {
   ).slice(0, 12);
 }
 
-function buildFallbackPayload(fileName: string, detectedType: LegislativeType): DocumentIngestionPayload {
+function buildFallbackPayload(
+  fileName: string,
+  detectedType: LegislativeType,
+  defaultCommissions: string[]
+): DocumentIngestionPayload {
   const cleanName = fileName.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim();
   const numMatch = cleanName.match(/(\d{1,4}\s*[-/]\s*20\d{2})/);
   const number = numMatch?.[1]
@@ -141,14 +148,17 @@ function buildFallbackPayload(fileName: string, detectedType: LegislativeType): 
     recipient: "Presidência da Câmara Municipal / Mesa Diretora",
     content: "",
     referenced_laws: [],
-    recommended_commissions: [...JANUARIA_MG_LEGAL_PRESET.permanentCommissions.slice(0, 2)],
+    recommended_commissions:
+      defaultCommissions.length > 0
+        ? defaultCommissions.slice(0, 2)
+        : ["Comissão de Legislação, Justiça e Redação"],
     competency_alerts: [],
     missing_attachments: spec.defaultChecklists.map((c) => ({
       label: c.label,
       legal_basis: c.legalBasis,
       is_required: c.isRequired,
     })),
-    suggested_dispatch: `À Secretaria Legislativa para autuação e distribuição à(s) comissão(ões) competente(s) (RI Arts. 129 e 165).`,
+    suggested_dispatch: `À Secretaria Legislativa para autuação e distribuição à(s) comissão(ões) competente(s).`,
     commission_deadline_days: spec.commissionDeadlineDays,
     quorum_rule: spec.quorum,
     turns_required: spec.turns,
@@ -354,31 +364,39 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const scope = await resolveChamberNormScope(supabase, orgIdInput);
+    const tenantLegalCtx = await searchTenantLegalContextForAI(supabase, {
+      scope,
+      topicsText: `${rawFile.name} ${hintType}`,
+      limit: 5,
+    });
+    const lomLabel = scope.governanceConfig?.lom_citation_label || `Lei Orgânica de ${scope.municipality}`;
+    const riLabel = scope.governanceConfig?.ri_citation_label || `Regimento Interno da ${scope.chamberName}`;
+    const defaultCommissions = scope.governanceConfig?.permanent_commissions ?? [];
+
     const matrixCatalog = DOCUMENT_MATRIX.map(
       (d) => `- "${d.type}" (${d.shortTag}): ${d.label} | Quórum: ${d.quorum} | Base: ${d.legalBasis}`
     ).join("\n");
 
     const systemPrompt = [
-      "Você é um Procurador Legislativo e Secretário Parlamentar especialista na Lei Orgânica Municipal nº 1/1990 (até Emenda 22/2024) e no Regimento Interno nº 1/1990 (até Resolução 2/2024) da Câmara Municipal de Januária-MG.",
+      `Você é um Procurador Legislativo e Secretário Parlamentar especialista na legislação da ${scope.chamberName} (${scope.municipality}/${scope.state}), observando ${lomLabel} e ${riLabel}.`,
       "Sua tarefa é analisar integralmente o documento PDF/imagem anexado (inclusive se for digitalizado/escaneado) e extrair todos os metadados estruturados em JSON estrito para preencher o sistema da Câmara.",
       "Classifique o documento utilizando EXATAMENTE uma das chaves válidas de `detected_type` abaixo:",
       matrixCatalog,
       "",
-      "Regras obrigatórias de conferência LOM & RI:",
-      "- Projetos de cargos/salários do Executivo, Secretarias, orçamento ou tributos são de iniciativa exclusiva do Prefeito (LOM Art. 49).",
-      "- Projetos de cargos/serviços internos da Câmara são de iniciativa exclusiva da Mesa Diretora (LOM Art. 50) via Projeto de Resolução.",
-      "- Declaração de Utilidade Pública exige Estatuto registrado, Ata da diretoria atual e Atestado de funcionamento de 12 meses (RI Art. 155 § 5º).",
-      "- Concessões/Convênios/Contratos exigem transcrição ou anexo integral do termo (RI Art. 155 § 2º). Doação de casas populares exige 3 provas (LOM Art. 103 § 4º).",
-      "- Alteração/revogação de lei exige referência/cópia do texto vigente alterado (RI Art. 155 § 3º).",
-      "- Cidadania Honorária exige biografia, Comissão Especial de 3 vereadores, 2 turnos e 2/3 (RI Art. 201).",
-      "- Denominação de vias/bens públicos proíbe homenagear pessoa viva (LOM Art. 178).",
+      "Regras obrigatórias de conferência legislativa:",
+      "- Projetos de cargos/salários do Executivo, Secretarias, orçamento ou tributos costumam ser de iniciativa exclusiva do Prefeito (CF Art. 61 § 1º / LOM).",
+      "- Projetos de organização administrativa e pessoal interno da Câmara competem à Mesa Diretora.",
+      "- Declaração de Utilidade Pública, concessões, convênios e alterações normativas exigem anexos e transcrições previstos no Regimento Interno local.",
+      "- Nunca cite leis ou números de artigos pertencentes a outro município diferente do informado no contexto ativo.",
       "",
       "Responda EXCLUSIVAMENTE um objeto JSON válido com estas chaves:",
       '{ "detected_type": string, "number": string, "year": number, "title": string, "ementa": string, "executive_summary": string, "impact_bullets": string[], "authorship": string, "recipient": string, "content": string, "referenced_laws": string[], "recommended_commissions": string[], "competency_alerts": string[], "missing_attachments": [{"label": string, "legal_basis": string, "is_required": boolean}], "suggested_dispatch": string }',
     ].join("\n");
 
     const userPrompt = [
-      `Organização ativa: ${orgRow?.name || "Câmara Municipal de Januária"} (${orgRow?.municipality || "Januária"}/${orgRow?.state || "MG"}).`,
+      `Organização ativa: ${scope.chamberName} (${scope.municipality}/${scope.state}).`,
+      tenantLegalCtx.promptContext,
       `Nome do arquivo enviado: "${rawFile.name}".`,
       hintType ? `Dica de classificação selecionada pelo usuário: "${hintType}".` : "",
       "Leia todas as páginas do documento, produza um resumo executivo claro em português, extraia a ementa, número, autoria e texto estruturado completo (preservando artigos, parágrafos, incisos ou tópicos), liste os anexos obrigatórios aplicáveis e proponha o despacho inicial.",
@@ -470,19 +488,21 @@ export async function POST(req: NextRequest) {
         recommended_commissions:
           Array.isArray(parsedAi.recommended_commissions) && parsedAi.recommended_commissions.length > 0
             ? parsedAi.recommended_commissions
-            : ["Comissão de Legislação, Justiça e Redação"],
+            : defaultCommissions.length > 0
+              ? defaultCommissions.slice(0, 1)
+              : ["Comissão de Legislação, Justiça e Redação"],
         competency_alerts: mergedAlerts,
         missing_attachments: mergedChecklists,
         suggested_dispatch:
           (parsedAi.suggested_dispatch || "").trim() ||
-          `Recebo e determino a autuação como ${spec.label} (${spec.shortTag}), com encaminhamento às Comissões competentes (RI Art. 165).`,
+          `Recebo e determino a autuação como ${spec.label} (${spec.shortTag}), com encaminhamento às Comissões competentes conforme ${riLabel}.`,
         commission_deadline_days: spec.commissionDeadlineDays,
         quorum_rule: spec.quorum,
         turns_required: spec.turns,
         analysis_mode: "gemini_multimodal",
       };
     } else {
-      payload = buildFallbackPayload(rawFile.name, detectedType);
+      payload = buildFallbackPayload(rawFile.name, detectedType, defaultCommissions);
       if (!geminiRes.ok) {
         payload.competency_alerts = [
           `Aviso da leitura automática: ${geminiRes.error}. Revise os campos manualmente com apoio do visualizador de PDF ao lado.`,

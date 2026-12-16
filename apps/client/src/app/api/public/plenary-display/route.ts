@@ -167,8 +167,9 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const [legRes, councilorsRes, attRes, agendaRes, speakersRes, normRes] = await Promise.all([
+    const [legRes, govCfgRes, councilorsRes, attRes, agendaRes, speakersRes, normRes] = await Promise.all([
       admin.from("chamber_legislatures").select("id, name, total_seats").eq("id", sessionRow.legislature_id).maybeSingle(),
+      admin.from("chamber_governance_configs").select("lom_citation_label, ri_citation_label, mesa_roles_config").eq("organization_id", chamberOrg.id).maybeSingle(),
       admin.from("chamber_councilors").select("id, seat_number, full_name, parliamentary_name, party, birth_date, avatar_url, mandate_status, is_voting_active").eq("chamber_organization_id", chamberOrg.id),
       admin.from("plenary_attendance").select("councilor_id, status, arrival_phase, checked_in_at").eq("session_id", sessionRow.id),
       admin.from("plenary_agenda_items").select("*").eq("session_id", sessionRow.id).order("order_index", { ascending: true }),
@@ -243,7 +244,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({
       success: true,
       chamber: { id: chamberOrg.id, name: chamberOrg.name, slug: chamberOrg.slug },
-      legislature: legRes.data ?? { name: "Legislatura 2025–2028", total_seats: 15 },
+      legislature: legRes.data ?? { name: "Legislatura Atual", total_seats: 15 },
+      governanceConfig: govCfgRes.data ?? null,
       session: safeSession,
       livePresencePin: canShowLivePin ? livePin : null,
       councilors: sortCouncilorsForSeats((councilorsRes.data ?? []) as ChamberCouncilor[]),

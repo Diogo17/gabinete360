@@ -22,14 +22,15 @@ import {
   PLENARY_AGENDA_KIND_LABELS,
   PLENARY_SESSION_TYPE_LABELS,
   PLENARY_SPEECH_PRESETS,
+  formatDynamicQuorumLabel,
   getQuorumThresholds,
 } from "../../../../../lib/legislative/plenary-rules";
-import { QUORUM_LABELS } from "../../../../../lib/legislative/document-matrix";
 import { PlenaryCountdown } from "../../../../../components/plenary/plenary-countdown";
 import { MesaElectionPanel } from "../../../../../components/plenary/mesa-election-panel";
 import { MesaNormProjector } from "../../../../../components/plenary/mesa-norm-projector";
 import type {
   ChamberCouncilor,
+  ChamberGovernanceConfig,
   ChamberLegislature,
   ChamberMesaTerm,
   NormNode,
@@ -117,6 +118,7 @@ export default function PlenaryMesaConsolePage() {
   const [session, setSession] = useState<PlenarySession | null>(null);
   const [chamber, setChamber] = useState<{ id: string; name: string; slug: string } | null>(null);
   const [legislature, setLegislature] = useState<ChamberLegislature | null>(null);
+  const [governanceConfig, setGovernanceConfig] = useState<ChamberGovernanceConfig | null>(null);
   const [councilors, setCouncilors] = useState<ChamberCouncilor[]>([]);
   const [attendance, setAttendance] = useState<PlenaryAttendance[]>([]);
   const [agendaItems, setAgendaItems] = useState<PlenaryAgendaItem[]>([]);
@@ -165,6 +167,7 @@ export default function PlenaryMesaConsolePage() {
     setSession(res.session);
     setChamber(res.chamber ?? null);
     setLegislature(res.legislature ?? null);
+    setGovernanceConfig(res.governanceConfig ?? null);
     setCouncilors(res.councilors ?? []);
     setAttendance(res.attendance ?? []);
     setAgendaItems(res.agendaItems ?? []);
@@ -338,6 +341,13 @@ export default function PlenaryMesaConsolePage() {
     setError(null);
     setFeedback(null);
     try {
+      const commList =
+        governanceConfig?.permanent_commissions && governanceConfig.permanent_commissions.length > 0
+          ? governanceConfig.permanent_commissions
+          : [
+              "Comissão de Legislação, Justiça e Redação",
+              "Comissão de Finanças, Orçamento e Contas",
+            ];
       const res = await addPlenaryAgendaItemAction(session.id, {
         legislativeItemId: selectedExistingId || null,
         parentAgendaItemId: agendaForm.parentAgendaItemId || null,
@@ -351,11 +361,11 @@ export default function PlenaryMesaConsolePage() {
         proposedText: agendaForm.proposedText,
         commissionOpinions: [
           {
-            commission: "Comissão de Legislação, Justiça e Redação (CLJR)",
+            commission: commList[0] || "Comissão de Legislação, Justiça e Redação",
             status: agendaForm.cljrOpinion as "favoravel" | "contrario" | "com_emendas" | "pendente",
           },
           {
-            commission: "Comissão de Assuntos Financeiros e Orçamentários",
+            commission: commList[1] || "Comissão de Finanças e Orçamento",
             status: agendaForm.financeOpinion as "favoravel" | "contrario" | "com_emendas" | "pendente",
           },
         ],
@@ -472,7 +482,7 @@ export default function PlenaryMesaConsolePage() {
     );
   }
 
-  const chamberSlug = chamber?.slug || "camara-januaria-mg";
+  const chamberSlug = chamber?.slug || organization?.slug || "";
 
   return (
     <ClientShell
@@ -582,7 +592,7 @@ export default function PlenaryMesaConsolePage() {
               }
               options={[
                 { value: "pauta", label: "Pauta / Matéria em Tela" },
-                { value: "votacao", label: "Placar de Votação (15 Cadeiras)" },
+                { value: "votacao", label: `Placar de Votação (${totalSeats} Cadeiras)` },
                 { value: "tribuna", label: "Tribuna & Cronômetro" },
                 { value: "norma", label: "Norma LOM / RI Ao Vivo" },
                 { value: "eleicao_mesa", label: "Painel Eleição da Mesa" },
@@ -591,7 +601,7 @@ export default function PlenaryMesaConsolePage() {
               ]}
             />
             <Select
-              label="Presidente em Exercício (RI Art. 85)"
+              label="Presidente em Exercício"
               value={session.presiding_councilor_id || ""}
               disabled={busy}
               onChange={(e) =>
@@ -795,11 +805,11 @@ export default function PlenaryMesaConsolePage() {
                   </CardTitle>
                   <Badge variant={presentCount >= thresholds.absoluteMajority ? "green" : presentCount >= thresholds.oneThird ? "amber" : "red"}>
                     {presentCount >= thresholds.twoThirds
-                      ? "Atinge 2/3 (10+)"
+                      ? `Atinge 2/3 (${thresholds.twoThirds}+)`
                       : presentCount >= thresholds.absoluteMajority
-                        ? "Deliberativo (8+)"
+                        ? `Deliberativo (${thresholds.absoluteMajority}+)`
                         : presentCount >= thresholds.oneThird
-                          ? "Abertura 1/3 (5+)"
+                          ? `Abertura 1/3 (${thresholds.oneThird}+)`
                           : "Sem Quórum"}
                   </Badge>
                 </div>
@@ -888,7 +898,7 @@ export default function PlenaryMesaConsolePage() {
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <Badge variant="neutral">#{item.order_index}</Badge>
                                 <Badge variant="blue">{PLENARY_AGENDA_KIND_LABELS[item.item_kind]}</Badge>
-                                <Badge variant="neutral">{QUORUM_LABELS[item.quorum_rule]}</Badge>
+                                <Badge variant="neutral">{formatDynamicQuorumLabel(item.quorum_rule, totalSeats)}</Badge>
                                 <Badge variant={isSecret ? "red" : "neutral"}>
                                   {isSecret ? "Secreta" : item.voting_mode === "simbolica" ? "Simbólica" : "Nominal"}
                                 </Badge>
@@ -1297,6 +1307,7 @@ export default function PlenaryMesaConsolePage() {
           <MesaElectionPanel
             session={session}
             chamberName={chamber?.name || "Câmara Municipal"}
+            governanceConfig={governanceConfig}
             councilors={councilors}
             agendaItems={agendaItems}
             candidates={mesaCandidates}
@@ -1442,9 +1453,9 @@ export default function PlenaryMesaConsolePage() {
               value={agendaForm.quorumRule}
               onChange={(e) => setAgendaForm({ ...agendaForm, quorumRule: e.target.value as QuorumRule })}
               options={[
-                { value: "maioria_simples", label: QUORUM_LABELS.maioria_simples },
-                { value: "maioria_absoluta", label: QUORUM_LABELS.maioria_absoluta },
-                { value: "dois_tercos", label: QUORUM_LABELS.dois_tercos },
+                { value: "maioria_simples", label: formatDynamicQuorumLabel("maioria_simples", totalSeats) },
+                { value: "maioria_absoluta", label: formatDynamicQuorumLabel("maioria_absoluta", totalSeats) },
+                { value: "dois_tercos", label: formatDynamicQuorumLabel("dois_tercos", totalSeats) },
               ]}
             />
           </div>

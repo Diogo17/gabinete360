@@ -10,6 +10,9 @@ import {
 } from "../../../lib/actions/plenary";
 import {
   PLENARY_SESSION_TYPE_LABELS,
+  buildLegislatureTermPeriods,
+  getQuorumThresholds,
+  resolveChamberMesaRoles,
   validateExtraordinaryConvocation,
 } from "../../../lib/legislative/plenary-rules";
 import type {
@@ -60,7 +63,7 @@ export default function PlenarioHubPage() {
   const [error, setError] = useState<string | null>(null);
   const [warningMsg, setWarningMsg] = useState<string | null>(null);
   const [context, setContext] = useState<ChamberGovernanceContext | null>(null);
-  const [chamberSlug, setChamberSlug] = useState("camara-januaria-mg");
+  const [chamberSlug, setChamberSlug] = useState("");
   const [sessions, setSessions] = useState<PlenarySession[]>([]);
   const [councilors, setCouncilors] = useState<ChamberCouncilor[]>([]);
 
@@ -95,6 +98,21 @@ export default function PlenarioHubPage() {
       }
       setContext(res.context ?? null);
       if (res.chamberSlug) setChamberSlug(res.chamberSlug);
+      if (res.context?.governance_config) {
+        const hasVice2 = resolveChamberMesaRoles(res.context.governance_config).some(
+          (r) => r.key === "vice_presidente_2"
+        );
+        const periods = buildLegislatureTermPeriods(
+          res.context.legislature?.starts_on,
+          res.context.legislature?.ends_on,
+          res.context.governance_config.mesa_term_years
+        );
+        setForm((prev) => ({
+          ...prev,
+          includeVice2: hasVice2,
+          targetBiennium: periods[periods.length - 1] || prev.targetBiennium,
+        }));
+      }
       setSessions(res.sessions ?? []);
       setCouncilors(res.councilors ?? []);
     } finally {
@@ -305,7 +323,11 @@ export default function PlenarioHubPage() {
                     Sessões Plenárias ({sessions.length})
                   </CardTitle>
                   <span className="text-xs text-muted">
-                    Quórum Januária (15 cadeiras): 1/3 = 5 · Maioria Absoluta = 8 · 2/3 = 10
+                    {(() => {
+                      const seats = context?.legislature?.total_seats || 15;
+                      const q = getQuorumThresholds(seats);
+                      return `Quórum (${seats} cadeiras): 1/3 = ${q.oneThird} · Maioria Absoluta = ${q.absoluteMajority} · 2/3 = ${q.twoThirds}`;
+                    })()}
                   </span>
                 </div>
               </CardHeader>
@@ -466,7 +488,7 @@ export default function PlenarioHubPage() {
                 options={[
                   { value: "presidente", label: "Presidente da Câmara" },
                   { value: "prefeito", label: "Prefeito Municipal" },
-                  { value: "terco_vereadores", label: "1/3 dos Vereadores (5)" },
+                  { value: "terco_vereadores", label: `1/3 dos Vereadores (${getQuorumThresholds(context?.legislature?.total_seats || 15).oneThird})` },
                 ]}
               />
               <Input
@@ -484,13 +506,20 @@ export default function PlenarioHubPage() {
             <div className="space-y-3 rounded-lg border border-[#C6A23D]/40 bg-[#C6A23D]/5 p-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <Select
-                  label="Biênio Alvo da Mesa *"
+                  label="Período Alvo da Mesa *"
                   value={form.targetBiennium}
                   onChange={(e) => setForm({ ...form, targetBiennium: e.target.value })}
-                  options={[
-                    { value: "2025-2026", label: "1º Biênio (2025–2026)" },
-                    { value: "2027-2028", label: "2º Biênio (2027–2028 — Posse 01/01/2027)" },
-                  ]}
+                  options={buildLegislatureTermPeriods(
+                    context?.legislature?.starts_on,
+                    context?.legislature?.ends_on,
+                    context?.governance_config?.mesa_term_years ?? 2
+                  ).map((p, idx) => ({
+                    value: p,
+                    label:
+                      context?.governance_config?.mesa_term_years === 1
+                        ? `${idx + 1}º Ano (${p})`
+                        : `${idx + 1}º Biênio (${p})`,
+                  }))}
                 />
                 <label className="flex items-center gap-2 pt-5 cursor-pointer">
                   <input
@@ -499,11 +528,11 @@ export default function PlenarioHubPage() {
                     onChange={(e) => setForm({ ...form, includeVice2: e.target.checked })}
                     className="accent-[#176B52]"
                   />
-                  <span>Incluir 2º Vice-Presidente (5 cargos — RI Art. 76)</span>
+                  <span>Incluir 2º Vice-Presidente nesta eleição</span>
                 </label>
               </div>
               <p className="text-[11px] text-muted">
-                Desmarque para adotar apenas 4 cargos conforme menção estrita da LOM Art. 29. Os cargos serão incluídos automaticamente na pauta de escrutínio secreto.
+                Desmarque para adotar Mesa Diretora sem 2º Vice-Presidente. Os cargos habilitados serão incluídos automaticamente na pauta de escrutínio secreto.
               </p>
             </div>
           )}

@@ -6,8 +6,10 @@ import { usePlenaryDisplay } from "@/components/plenary/use-plenary-display";
 import { PlenaryDisplayShell } from "@/components/plenary/plenary-display-shell";
 import { NormMarkupRenderer } from "@/components/norm-markup-renderer";
 import { PlenaryCountdown } from "@/components/plenary/plenary-countdown";
-import { PLENARY_AGENDA_KIND_LABELS } from "@/lib/legislative/plenary-rules";
-import { QUORUM_LABELS } from "@/lib/legislative/document-matrix";
+import {
+  PLENARY_AGENDA_KIND_LABELS,
+  formatDynamicQuorumLabel,
+} from "@/lib/legislative/plenary-rules";
 import { computeWordDiffTokens } from "@/lib/legislative/version-compare";
 import { BookOpen, Clock, FileDiff, FileText, GitMerge, KeyRound, ListChecks } from "lucide-react";
 
@@ -71,7 +73,7 @@ function TelaoSuporteContent() {
                         {PLENARY_AGENDA_KIND_LABELS[activeItem.item_kind]}
                       </span>
                       <span className="text-xs text-slate-300 font-semibold">
-                        Quórum: {QUORUM_LABELS[activeItem.quorum_rule]}
+                        Quórum: {formatDynamicQuorumLabel(activeItem.quorum_rule, data?.legislature?.total_seats || 15)}
                       </span>
                     </div>
                     {(activeItem.item_kind === "emenda" || activeItem.item_kind === "substitutivo") && (

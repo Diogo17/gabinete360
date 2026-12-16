@@ -271,11 +271,11 @@ export default function EmendasImpositivasPage() {
       <div className="space-y-6">
         <div className="bg-mint/40 border border-green/20 rounded-lg p-3.5 text-xs flex flex-col md:flex-row md:items-center md:justify-between gap-3">
           <div>
-            <strong className="text-green">Emendas Individuais Impositivas — LOM Art. 125-A (Emenda nº 22/2024)</strong>
+            <strong className="text-green">Emendas Individuais Impositivas (LOA Municipal)</strong>
             <p className="text-ink mt-0.5">
-              Limite global de <strong>2% da RCL</strong> dividido igualmente pelos{" "}
-              <strong>{chamberSeats} vereadores (LOM Art. 20 § 2º)</strong>, com mínimo obrigatório de{" "}
-              <strong>50% em Saúde</strong> e identificação orçamentária por dígito (
+              Limite global de <strong>2% da RCL</strong> dividido igualmente pelas{" "}
+              <strong>{chamberSeats} cadeiras da Câmara</strong>, com mínimo obrigatório de{" "}
+              <strong>50% em Saúde</strong> e classificação orçamentária por dígito (
               <strong>6 = Atividade</strong> · <strong>7 = Projeto</strong>).
             </p>
           </div>
@@ -458,7 +458,7 @@ export default function EmendasImpositivasPage() {
                         href={`/ia?tab=document_generator&documentType=oficio&topic=${encodeURIComponent(
                           `Acompanhamento de execução da Emenda Impositiva ${r.amendment_number} (${r.title}) no valor de ${fmtCurrency(
                             Number(r.allocated_amount)
-                          )} para ${r.beneficiary_entity}, nos termos do Art. 125-A da LOM de Januária`
+                          )} para ${r.beneficiary_entity}, nos termos da Lei Orgânica Municipal`
                         )}`}
                       >
                         <Button variant="outline" size="sm">
@@ -490,7 +490,7 @@ export default function EmendasImpositivasPage() {
       <Modal
         isOpen={modalOpen}
         onClose={() => setModalOpen(false)}
-        title={editingId ? `Editar Emenda ${amendmentNumber}` : "Nova Emenda Impositiva (LOM Art. 125-A)"}
+        title={editingId ? `Editar Emenda ${amendmentNumber}` : "Nova Emenda Impositiva"}
       >
         <form onSubmit={handleSave} className="space-y-3 text-xs">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -503,7 +503,7 @@ export default function EmendasImpositivasPage() {
               />
             </div>
             <div>
-              <label className="font-semibold block mb-1">Dígito LOM § 6º *</label>
+              <label className="font-semibold block mb-1">Dígito Orçamentário *</label>
               <select
                 value={codeDigit}
                 onChange={(e) => setCodeDigit(Number(e.target.value) as 6 | 7)}
@@ -520,7 +520,7 @@ export default function EmendasImpositivasPage() {
             <Input
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="Ex.: Aquisição de equipamentos odontológicos para UBS de Brejo do Amparo"
+              placeholder="Ex.: Aquisição de equipamentos odontológicos para UBS do Município"
               required
             />
           </div>

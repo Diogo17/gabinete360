@@ -29,41 +29,34 @@ interface RegimentalRuleCard {
   description: string;
 }
 
-const JANUARIA_DEADLINE_RULES: RegimentalRuleCard[] = [
+const DEFAULT_DEADLINE_RULES: RegimentalRuleCard[] = [
   {
-    ruleRef: "LOM Art. 67, XIV · RI Art. 247 § único",
+    ruleRef: "Lei Orgânica · Regimento Interno",
     title: "Pedidos de Informação ao Prefeito e Secretários",
-    deadlineLabel: "15 dias (prorrogável por +15d)",
+    deadlineLabel: "15 dias (padrão LOM)",
     description:
-      "O Executivo tem até 15 dias para prestar esclarecimentos e enviar certidões ou documentos solicitados formalmente pela Câmara.",
+      "O Executivo deve prestar esclarecimentos e enviar documentos solicitados formalmente pela Câmara dentro do prazo fixado na Lei Orgânica Municipal.",
   },
   {
-    ruleRef: "RI Art. 130 § 5º · Art. 136 · Art. 182",
-    title: "Pareceres nas Comissões Permanentes",
-    deadlineLabel: "10d PL/PR · 5d Req/Emenda (2x em LC)",
+    ruleRef: "Comissões Permanentes",
+    title: "Pareceres Técnicos e Regimento",
+    deadlineLabel: "10d PL · 5d Requerimentos",
     description:
-      "Legislação, Justiça e Redação e demais comissões contam com 10 dias para Projetos de Lei e 5 dias para Requerimentos/Emendas (dobrado em Lei Complementar).",
+      "As Comissões Permanentes emitem parecer regimental observando a iniciativa privativa e prazos diferenciados para Lei Complementar.",
   },
   {
-    ruleRef: "LOM Art. 52 §§ 1º e 4º · Art. 51",
-    title: "Sanção, Veto do Executivo e Regime de Urgência",
-    deadlineLabel: "15d úteis (Veto) · 30d (Votação) · 45d (Urgência)",
+    ruleRef: "Processo Legislativo (CF Art. 66)",
+    title: "Sanção, Veto do Executivo e Autógrafos",
+    deadlineLabel: "15 dias úteis (Sanção/Veto)",
     description:
-      "O Prefeito veta ou sanciona em 15 dias úteis (comunicação em 48h). Veto vai a escrutínio em 30 dias (maioria absoluta). Urgência delibera em 45 dias fora do recesso.",
+      "Após aprovação em Plenário e emissão do Autógrafo no Livro 4, o Executivo dispõe de 15 dias úteis para sanção ou veto fundamentado.",
   },
   {
-    ruleRef: "LOM Art. 125-A § 3º (Emenda nº 22/2024)",
-    title: "Impedimento Técnico de Emendas Impositivas",
-    deadlineLabel: "30d + 30d + 30d + 45d",
+    ruleRef: "Orçamento & LOA Municipal",
+    title: "Emendas Individuais Impositivas",
+    deadlineLabel: "Calendário LOA",
     description:
-      "30 dias após LOA para justificativa do Executivo; 30 dias para o Vereador indicar remanejamento; 30 dias para PL; 45 dias para deliberação em Plenário.",
-  },
-  {
-    ruleRef: "LOM Art. 21 · RI Art. 22 §§ 1º e 3º",
-    title: "Períodos Legislativos e Sessões Ordinárias",
-    deadlineLabel: "2 sessões/mês · 20:30h às 23:30h",
-    description:
-      "Sessões ordinárias duas vezes ao mês (20:30–23:30h) nos períodos de 15/02 a 30/06 e 01/08 a 15/12.",
+      "Acompanhamento de execução, impedimentos técnicos e prazos de remanejamento conforme a Lei Orgânica vigente na Casa.",
   },
 ];
 
@@ -82,6 +75,8 @@ interface TrackedDeadlineItem {
 export default function PrazosRegimentaisPage() {
   const { organization } = useOrganization();
   const [items, setItems] = useState<TrackedDeadlineItem[]>([]);
+  const [deadlineRules, setDeadlineRules] = useState<RegimentalRuleCard[]>(DEFAULT_DEADLINE_RULES);
+  const [chamberGuideLabel, setChamberGuideLabel] = useState<string>("Câmara Municipal (LOM & Regimento Interno)");
   const [page, setPage] = useState(1);
   const [totalCount, setTotalCount] = useState(0);
   const PAGE_SIZE = 25;
@@ -96,7 +91,7 @@ export default function PrazosRegimentaisPage() {
 
     (async () => {
       setLoading(true);
-      const [protocolsRes, amendmentsRes] = await Promise.all([
+      const [protocolsRes, amendmentsRes, govRes] = await Promise.all([
         supabase
           .from("document_protocols")
           .select("id, protocol_number, channel, status, deadline_at, deadline_type, notes, document_id", { count: "exact" })
@@ -113,9 +108,28 @@ export default function PrazosRegimentaisPage() {
           .eq("organization_id", organization.id)
           .order("updated_at", { ascending: false })
           .range(from, to),
+        supabase.rpc("get_chamber_governance_context", { p_org_id: organization.id }),
       ]);
 
       if (!active) return;
+      const gov = govRes.data as any;
+      if (gov?.chamber?.name) {
+        const lom = gov?.governance_config?.lom_citation_label || "LOM";
+        const ri = gov?.governance_config?.ri_citation_label || "RI";
+        setChamberGuideLabel(`${gov.chamber.name} (${lom} & ${ri})`);
+      }
+      if (Array.isArray(gov?.governance_config?.deadline_rules) && gov.governance_config.deadline_rules.length > 0) {
+        setDeadlineRules(
+          gov.governance_config.deadline_rules.map((r: any) => ({
+            ruleRef: String(r.basis || "Norma Local"),
+            title: String(r.label || "Prazo Regimental"),
+            deadlineLabel: `${r.days || 15} dias`,
+            description: String(r.description || `Prazo parametrizado na configuração desta Câmara (${r.days || 15} dias).`),
+          }))
+        );
+      } else {
+        setDeadlineRules(DEFAULT_DEADLINE_RULES);
+      }
       setTotalCount((protocolsRes.count ?? 0) + (amendmentsRes.count ?? 0));
 
       const todayMs = new Date().setHours(0, 0, 0, 0);
@@ -313,11 +327,11 @@ export default function PrazosRegimentaisPage() {
         <Card className="border-line">
           <CardHeader className="py-3 px-4 border-b border-line">
             <CardTitle className="text-sm font-semibold flex items-center gap-2">
-              <Scale className="h-4 w-4 text-green" /> Guia Oficial de Prazos — Januária-MG (LOM nº 1/1990 & RI nº 1/1990)
+              <Scale className="h-4 w-4 text-green" /> Guia Oficial de Prazos — {chamberGuideLabel}
             </CardTitle>
           </CardHeader>
           <CardContent className="p-4 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-            {JANUARIA_DEADLINE_RULES.map((rule) => (
+            {deadlineRules.map((rule) => (
               <div key={rule.title} className="p-3 rounded-lg border border-line bg-paper space-y-1">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-[11px] font-bold text-green">

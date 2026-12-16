@@ -291,7 +291,9 @@ export async function verifyTenantDomainAction(tenantId: string, domainId: strin
 
   const hostname = String(domainRowRes.data.hostname || "").toLowerCase().trim();
   const isManagedPlatformHost =
-    hostname.endsWith(".gabinete360.com.br") || hostname.endsWith(".localhost");
+    hostname.endsWith(".gabinete360.br") ||
+    hostname.endsWith(".gabinete360.com.br") ||
+    hostname.endsWith(".localhost");
 
   let dnsVerified = isManagedPlatformHost;
   let verificationMethod = isManagedPlatformHost ? "managed_subdomain" : "pending_dns";
@@ -332,7 +334,7 @@ export async function verifyTenantDomainAction(tenantId: string, domainId: strin
     );
     return {
       success: false as const,
-      error: `DNS ainda não aponta para o Gabinete 360°. Configure CNAME para cname.gabinete360.com.br ou registro TXT em _gabinete360.${hostname}.`,
+      error: `DNS ainda não aponta para o Gabinete 360°. Configure CNAME para cname.gabinete360.br ou registro TXT em _gabinete360.${hostname}.`,
     };
   }
 

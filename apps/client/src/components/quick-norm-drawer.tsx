@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { NormMarkupRenderer } from "./norm-markup-renderer";
 import { Badge, Button, Modal } from "@gabinete360/ui";
+import { useOrganization } from "@/lib/tenant/context";
 import { BookOpen, Check, Copy, ExternalLink, Search, Sparkles } from "lucide-react";
 
 interface QuickNormResult {
@@ -23,16 +24,11 @@ interface QuickNormResult {
   last_change_summary?: string | null;
 }
 
-const QUICK_PRESETS = [
-  { label: "Quórum (RI Art. 225)", q: "Art. 225", norm: "RI" },
-  { label: "Votação Eletrônica (RI Art. 228)", q: "Art. 228", norm: "RI" },
-  { label: "Questão de Ordem (RI Art. 152)", q: "Art. 152", norm: "RI" },
-  { label: "Grande Expediente (RI Art. 40)", q: "Art. 40", norm: "RI" },
-  { label: "Mesa Diretora (RI Art. 76 / LOM 29)", q: "Mesa Diretora", norm: "ALL" },
-  { label: "Veto (LOM Art. 52)", q: "Art. 52", norm: "LOM" },
-  { label: "Emendas Impositivas (LOM 125-A)", q: "125-A", norm: "LOM" },
-  { label: "Pedido de Informação (LOM 67)", q: "Art. 67", norm: "LOM" },
-];
+interface DynamicNormPreset {
+  label: string;
+  query: string;
+  normCode?: string;
+}
 
 export function QuickNormDrawer({
   externalOpenSignal,
@@ -40,6 +36,7 @@ export function QuickNormDrawer({
   externalOpenSignal?: number;
 }) {
   const router = useRouter();
+  const { organization } = useOrganization();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [normCode, setNormCode] = useState<"ALL" | "LOM" | "RI">("ALL");
@@ -47,6 +44,9 @@ export function QuickNormDrawer({
   const [viewMode, setViewMode] = useState<"consolidated" | "clean">("consolidated");
   const [loading, setLoading] = useState(false);
   const [items, setItems] = useState<QuickNormResult[]>([]);
+  const [presets, setPresets] = useState<DynamicNormPreset[]>([]);
+  const [chamberLabel, setChamberLabel] = useState("Câmara Municipal");
+  const [docsCount, setDocsCount] = useState(0);
   const [selected, setSelected] = useState<QuickNormResult | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -91,18 +91,24 @@ export function QuickNormDrawer({
           normCode: code,
           onlyChanged: String(changedOnly),
         });
+        if (organization?.id) {
+          params.set("orgId", organization.id);
+        }
         const res = await fetch(`/api/normas/search?${params.toString()}`);
         const json = await res.json().catch(() => null);
-        if (res.ok && json?.items) {
-          const rows = json.items as QuickNormResult[];
+        if (res.ok && json) {
+          const rows = (json.items ?? []) as QuickNormResult[];
           setItems(rows);
+          setPresets((json.presets ?? []) as DynamicNormPreset[]);
+          if (json.chamberName) setChamberLabel(String(json.chamberName));
+          if (Array.isArray(json.documents)) setDocsCount(json.documents.length);
           setSelected((prev) => (prev && rows.some((r) => r.id === prev.id) ? prev : rows[0] ?? null));
         }
       } finally {
         setLoading(false);
       }
     },
-    []
+    [organization?.id]
   );
 
   useEffect(() => {
@@ -160,22 +166,24 @@ export function QuickNormDrawer({
           </div>
         </div>
 
-        {/* Atalhos frequentes no plenário */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          {QUICK_PRESETS.map((p) => (
-            <button
-              key={p.label}
-              type="button"
-              onClick={() => {
-                setNormCode(p.norm as "ALL" | "LOM" | "RI");
-                setQuery(p.q);
-              }}
-              className="px-2 py-1 rounded-full border border-line bg-paper/60 hover:bg-mint/40 text-[11px] font-medium text-ink cursor-pointer"
-            >
-              {p.label}
-            </button>
-          ))}
-        </div>
+        {/* Atalhos dinâmicos da Câmara ativa */}
+        {presets.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {presets.map((p) => (
+              <button
+                key={p.label}
+                type="button"
+                onClick={() => {
+                  setNormCode((p.normCode as "ALL" | "LOM" | "RI") || "ALL");
+                  setQuery(p.query);
+                }}
+                className="px-2 py-1 rounded-full border border-line bg-paper/60 hover:bg-mint/40 text-[11px] font-medium text-ink cursor-pointer"
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        ) : null}
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-line">
           <label className="flex items-center gap-1.5 text-[11px] font-semibold text-ink cursor-pointer">
@@ -310,9 +318,16 @@ export function QuickNormDrawer({
             ) : (
               <div className="p-6 text-center text-muted space-y-2">
                 <BookOpen className="h-6 w-6 mx-auto opacity-50" />
-                <div>Selecione um artigo ao lado para visualizar o texto consolidado.</div>
+                <div>
+                  {docsCount === 0
+                    ? `Nenhuma Lei Orgânica ou Regimento Interno importado ainda para ${chamberLabel}.`
+                    : "Selecione um artigo ao lado para visualizar o texto consolidado."}
+                </div>
                 <div className="text-[11px] inline-flex items-center gap-1 text-green">
-                  <Sparkles className="h-3 w-3" /> Inclui LOM nº 1/1990 e Regimento Interno nº 1/1990 integrais
+                  <Sparkles className="h-3 w-3" />{" "}
+                  {docsCount === 0
+                    ? "Acesse Normas Vivas → Importar PDF / Texto Base para indexar a legislação local"
+                    : `${chamberLabel} — ${docsCount} norma(s) oficial(is) consolidada(s)`}
                 </div>
               </div>
             )}

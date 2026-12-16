@@ -30,8 +30,8 @@ export const DOCUMENT_FAMILY_LABELS: Record<DocumentFamily, string> = {
 
 export const QUORUM_LABELS: Record<QuorumRule, string> = {
   maioria_simples: "Maioria Simples",
-  maioria_absoluta: "Maioria Absoluta (8 votos)",
-  dois_tercos: "2/3 dos Membros (10 votos)",
+  maioria_absoluta: "Maioria Absoluta",
+  dois_tercos: "2/3 dos Membros",
 };
 
 export const DOCUMENT_MATRIX: DocumentMatrixSpec[] = [
