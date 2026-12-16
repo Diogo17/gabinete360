@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { assertPasswordSecurity } from "@gabinete360/types";
 import { cpQuery, requireVerifiedMasterContext } from "../supabase/control-plane";
 import { MASTER_PERMISSIONS, logPlatformAuditEvent } from "../rbac";
 
@@ -349,8 +350,11 @@ export async function addOrInviteClientMemberAction(input: {
   if (cleanName.length < 2 || !EMAIL_REGEX.test(cleanEmail)) {
     return { success: false as const, error: "Informe nome completo e e-mail válido." };
   }
-  if (input.password && input.password.trim().length > 0 && input.password.trim().length < 8) {
-    return { success: false as const, error: "A senha inicial deve ter no mínimo 8 caracteres." };
+  if (input.password && input.password.trim().length > 0) {
+    const pwSec = await assertPasswordSecurity(input.password.trim());
+    if (!pwSec.ok) {
+      return { success: false as const, error: pwSec.error || "A senha inicial foi rejeitada pela política de segurança." };
+    }
   }
 
   const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.ORGANIZATIONS_MANAGE);
@@ -531,8 +535,11 @@ export async function updateClientMemberAction(
   if (!UUID_REGEX.test(organizationId) || !UUID_REGEX.test(membershipId)) {
     return { success: false as const, error: "Identificador inválido." };
   }
-  if (input.newPassword && input.newPassword.trim().length > 0 && input.newPassword.trim().length < 8) {
-    return { success: false as const, error: "A nova senha deve ter no mínimo 8 caracteres." };
+  if (input.newPassword && input.newPassword.trim().length > 0) {
+    const pwSec = await assertPasswordSecurity(input.newPassword.trim());
+    if (!pwSec.ok) {
+      return { success: false as const, error: pwSec.error || "A nova senha foi rejeitada pela política de segurança." };
+    }
   }
 
   const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.ORGANIZATIONS_MANAGE);

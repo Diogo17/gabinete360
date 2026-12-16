@@ -1,6 +1,7 @@
 "use server";
 
 import { cookies, headers } from "next/headers";
+import { assertPasswordSecurity } from "@gabinete360/types";
 import { createClient } from "../supabase/server";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -209,4 +210,27 @@ export async function getCurrentMembership(organizationId?: string) {
   }
 
   return data;
+}
+
+/**
+ * Atualiza a senha do usuário autenticado aplicando validação de força e HaveIBeenPwned.
+ */
+export async function updateAuthenticatedPasswordAction(
+  newPassword: string
+): Promise<AuthActionResult> {
+  const sec = await assertPasswordSecurity(newPassword);
+  if (!sec.ok) {
+    return {
+      success: false,
+      error: sec.error || "Senha rejeitada pela política de segurança.",
+    };
+  }
+
+  const supabase = await createClient();
+  const { error } = await supabase.auth.updateUser({ password: newPassword });
+  if (error) {
+    return { success: false, error: error.message || "Falha ao atualizar senha." };
+  }
+
+  return { success: true };
 }

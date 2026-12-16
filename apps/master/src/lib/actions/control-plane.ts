@@ -3,6 +3,7 @@
 import { randomUUID } from "crypto";
 import { revalidatePath } from "next/cache";
 import {
+  assertPasswordSecurity,
   encryptCpfWithSecret,
   hashCpfWithSecret,
   isValidBrazilianCpf,
@@ -417,6 +418,13 @@ export async function createTenantAction(input: CreateTenantInput) {
   const parsed = validateCreateTenantInput(input);
   if (!parsed.ok) {
     return { success: false as const, error: parsed.error };
+  }
+
+  if (input.owner_password && input.owner_password.trim().length > 0) {
+    const pwSec = await assertPasswordSecurity(input.owner_password.trim());
+    if (!pwSec.ok) {
+      return { success: false as const, error: pwSec.error || "Senha inicial rejeitada por política de segurança." };
+    }
   }
 
   const { adminClient, admin } = auth.ctx;

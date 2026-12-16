@@ -10,6 +10,7 @@ import {
   EMAIL_REGEX,
 } from "../validation/schemas";
 import {
+  assertPasswordSecurity,
   DEFAULT_DEMAND_CATEGORIES,
   decryptCpfWithSecret,
   encryptCpfWithSecret,
@@ -470,6 +471,13 @@ export async function registerChamberCouncilorAction(
     }
   }
 
+  if (input.password && input.password.trim().length > 0) {
+    const pwSec = await assertPasswordSecurity(input.password.trim());
+    if (!pwSec.ok) {
+      return { success: false, error: pwSec.error || "Senha inicial rejeitada por política de segurança." };
+    }
+  }
+
   // Rastreamento para rollback completo caso qualquer etapa falhe
   let createdAuthUserId: string | null = null;
   let createdCabinetOrgId: string | null = null;
@@ -885,6 +893,13 @@ export async function updateChamberCouncilorAction(
     return { success: false, error: "Service role indisponível." };
   }
 
+  if (input.newPassword && input.newPassword.trim().length > 0) {
+    const pwSec = await assertPasswordSecurity(input.newPassword.trim());
+    if (!pwSec.ok) {
+      return { success: false, error: pwSec.error || "Nova senha rejeitada por política de segurança." };
+    }
+  }
+
   const { data: current } = await adminClient
     .from("chamber_councilors")
     .select("*")
@@ -1136,6 +1151,13 @@ export async function assignCouncilorAdvisorAction(
   let targetUserId = await findAuthUserIdByEmail(adminClient, cleanEmail);
   const hasPass = Boolean(input.password && input.password.trim().length >= 8);
   const roleTitle = input.roleTitle?.trim() || "Assessor(a) de Bancada";
+
+  if (hasPass) {
+    const pwSec = await assertPasswordSecurity(input.password!.trim());
+    if (!pwSec.ok) {
+      return { success: false, error: pwSec.error || "Senha do assessor rejeitada por política de segurança." };
+    }
+  }
 
   if (!targetUserId) {
     if (hasPass) {

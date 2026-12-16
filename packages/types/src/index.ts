@@ -7,3 +7,4 @@ export * from './control-plane';
 export * from './operational-plane';
 export * from './cpf-utils';
 export * from './cpf-vault';
+export * from './password-security';

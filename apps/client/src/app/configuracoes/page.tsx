@@ -7,6 +7,7 @@ import { ClientShell } from "../../components/client-shell";
 import { useOrganization } from "../../lib/tenant/context";
 import { saveParliamentaryPortalProfile } from "../../lib/actions/profile";
 import { upsertDemandCategoryAction } from "../../lib/actions/cabinet-management";
+import { updateAuthenticatedPasswordAction } from "../../lib/auth/actions";
 import { createClient } from "../../lib/supabase/client";
 import { uploadCabinetAsset } from "../../lib/supabase/storage";
 import {
@@ -916,23 +917,18 @@ export default function ConfiguracoesPerfilPage() {
           onSubmit={async (e) => {
             e.preventDefault();
             setPasswordFeedback(null);
-            if (newPassword.length < 8) {
-              setPasswordFeedback({ type: "error", text: "A nova senha deve ter pelo menos 8 caracteres." });
-              return;
-            }
             if (newPassword !== confirmPassword) {
               setPasswordFeedback({ type: "error", text: "A confirmação não confere com a nova senha." });
               return;
             }
             setPasswordBusy(true);
             try {
-              const supabase = createClient();
-              const { error } = await supabase.auth.updateUser({ password: newPassword });
-              if (error) {
-                setPasswordFeedback({ type: "error", text: error.message });
+              const res = await updateAuthenticatedPasswordAction(newPassword);
+              if (!res.success) {
+                setPasswordFeedback({ type: "error", text: res.error || "Não foi possível atualizar a senha." });
                 return;
               }
-              setPasswordFeedback({ type: "success", text: "Senha atualizada com segurança." });
+              setPasswordFeedback({ type: "success", text: "Senha atualizada e verificada contra vazamentos (HaveIBeenPwned)." });
               setNewPassword("");
               setConfirmPassword("");
             } finally {
