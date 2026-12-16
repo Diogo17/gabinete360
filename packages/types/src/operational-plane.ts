@@ -843,6 +843,31 @@ export type PlenaryDisplayMode =
   | 'secreta'
   | 'eleicao_mesa';
 
+export type PlenaryPanelLayout = 'classico' | 'led_almg';
+
+export type PlenaryPresenceColorTheme =
+  | 'almg_cyan'
+  | 'present_red'
+  | 'present_yellow'
+  | 'present_green';
+
+export type PlenaryBroadcastSourceType =
+  | 'none'
+  | 'youtube'
+  | 'stream_url'
+  | 'local_camera';
+
+export type PlenaryPanelBottomMode = 'pauta' | 'oradores' | 'misto';
+
+export interface PlenaryPanelConfig {
+  presence_color_theme?: PlenaryPresenceColorTheme;
+  broadcast_source_type?: PlenaryBroadcastSourceType;
+  broadcast_url?: string | null;
+  ticker_custom_text?: string | null;
+  bottom_panel_mode?: PlenaryPanelBottomMode;
+  show_party_column?: boolean;
+}
+
 export type PlenaryAttendanceStatus = 'presente' | 'ausente' | 'licenciado' | 'impedido';
 
 export type PlenaryAgendaItemKind =
@@ -937,6 +962,8 @@ export interface PlenarySession {
   require_live_pin_to_vote?: boolean;
   attendance_pin_rotated_at?: ISODateString | null;
   allowed_network_ip?: string | null;
+  panel_layout?: PlenaryPanelLayout;
+  panel_config?: PlenaryPanelConfig | null;
   election_config: PlenaryElectionConfig;
   notes?: string | null;
   created_by?: UUID | null;

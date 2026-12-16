@@ -4,6 +4,7 @@ import React, { Suspense, useMemo } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { usePlenaryDisplay } from "@/components/plenary/use-plenary-display";
 import { PlenaryDisplayShell } from "@/components/plenary/plenary-display-shell";
+import { PlenaryLedAlmgBoard } from "@/components/plenary/plenary-led-almg-board";
 import { PlenaryCountdown } from "@/components/plenary/plenary-countdown";
 import { NormMarkupRenderer } from "@/components/norm-markup-renderer";
 import {
@@ -20,10 +21,17 @@ function TelaoPrincipalContent() {
   const slug = params?.slug || "";
   const sessionId = searchParams.get("sessionId") || undefined;
   const token = searchParams.get("token") || undefined;
+  const layoutOverride = searchParams.get("layout");
 
   const { loading, data, nowClock, submitPin } = usePlenaryDisplay({ slug, sessionId, token });
 
   const session = data?.session;
+  const useLedLayout = Boolean(
+    session &&
+      !data?.requiresToken &&
+      !data?.secretSessionLock &&
+      (layoutOverride === "led" || (layoutOverride !== "classic" && session.panel_layout === "led_almg"))
+  );
   const councilors = useMemo(() => data?.councilors ?? [], [data?.councilors]);
   const attendance = useMemo(() => data?.attendance ?? [], [data?.attendance]);
   const activeItem = data?.activeItem;
@@ -64,8 +72,11 @@ function TelaoPrincipalContent() {
       data={data}
       nowClock={nowClock}
       onSubmitPin={submitPin}
+      fullBleed={useLedLayout}
     >
-      {session && (
+      {session && useLedLayout && data ? (
+        <PlenaryLedAlmgBoard data={data} nowClock={nowClock} />
+      ) : session ? (
         <div className="space-y-6">
           {/* MODO NORMA AO VIVO (Questão de Ordem / RI Art. 152) */}
           {session.display_mode === "norma" && projectedNormNode && (
@@ -422,7 +433,7 @@ function TelaoPrincipalContent() {
             </>
           )}
         </div>
-      )}
+      ) : null}
     </PlenaryDisplayShell>
   );
 }

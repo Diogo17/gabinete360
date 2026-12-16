@@ -30,6 +30,7 @@ interface PlenaryDisplayShellProps {
   data: PlenaryDisplayPayload | null;
   nowClock: string;
   onSubmitPin: (pin: string) => Promise<void>;
+  fullBleed?: boolean;
   children: React.ReactNode;
 }
 
@@ -39,6 +40,7 @@ export function PlenaryDisplayShell({
   data,
   nowClock,
   onSubmitPin,
+  fullBleed = false,
   children,
 }: PlenaryDisplayShellProps) {
   const [pinInput, setPinInput] = useState("");
@@ -155,6 +157,10 @@ export function PlenaryDisplayShell({
         </div>
       </div>
     );
+  }
+
+  if (fullBleed) {
+    return <div className="min-h-screen bg-[#111318] text-white">{children}</div>;
   }
 
   const sess = data.session;

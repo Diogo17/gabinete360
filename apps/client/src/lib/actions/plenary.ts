@@ -22,6 +22,8 @@ import type {
   PlenaryDisplayMode,
   PlenaryElectionConfig,
   PlenaryMesaCandidate,
+  PlenaryPanelConfig,
+  PlenaryPanelLayout,
   PlenaryPrePosseCheck,
   PlenarySecretReceipt,
   PlenarySession,
@@ -47,6 +49,10 @@ import {
   sortCouncilorsForSeats,
   validateExtraordinaryConvocation,
 } from "../legislative/plenary-rules";
+import {
+  normalizePanelConfig,
+  sanitizeBroadcastUrl,
+} from "../legislative/plenary-led-utils";
 import {
   plenaryAgendaItemSchema,
   plenaryAttendanceInputSchema,
@@ -604,6 +610,8 @@ export async function updatePlenarySessionStateAction(
     requireLivePinToVote?: boolean;
     allowedNetworkIp?: string | null;
     rotateAttendancePin?: boolean;
+    panelLayout?: PlenaryPanelLayout;
+    panelConfig?: Partial<PlenaryPanelConfig>;
   }
 ) {
   try {
@@ -661,6 +669,27 @@ export async function updatePlenarySessionStateAction(
     if (patch.rotateAttendancePin) {
       updateData.attendance_pin = String(crypto.randomInt(100000, 999999));
       updateData.attendance_pin_rotated_at = new Date().toISOString();
+    }
+    if (patch.panelLayout !== undefined) {
+      updateData.panel_layout = patch.panelLayout === "led_almg" ? "led_almg" : "classico";
+    }
+    if (patch.panelConfig !== undefined) {
+      if (
+        patch.panelConfig.broadcast_url !== undefined &&
+        patch.panelConfig.broadcast_url !== null &&
+        String(patch.panelConfig.broadcast_url).trim().length > 0 &&
+        !sanitizeBroadcastUrl(patch.panelConfig.broadcast_url)
+      ) {
+        return {
+          success: false,
+          error: "URL de transmissão inválida: informe um endereço HTTPS válido (ex.: link YouTube Live).",
+        };
+      }
+      const mergedCfg = {
+        ...(session.panel_config ?? {}),
+        ...patch.panelConfig,
+      };
+      updateData.panel_config = normalizePanelConfig(mergedCfg);
     }
 
     if (patch.timerReset) {

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient as createAdminSupabase } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
 import { sortCouncilorsForSeats } from "@/lib/legislative/plenary-rules";
+import { normalizePanelConfig } from "@/lib/legislative/plenary-led-utils";
 import type {
   ChamberCouncilor,
   PlenaryAgendaItem,
@@ -246,7 +247,11 @@ export async function GET(req: NextRequest) {
       chamber: { id: chamberOrg.id, name: chamberOrg.name, slug: chamberOrg.slug },
       legislature: legRes.data ?? { name: "Legislatura Atual", total_seats: 15 },
       governanceConfig: govCfgRes.data ?? null,
-      session: safeSession,
+      session: {
+        ...safeSession,
+        panel_layout: safeSession.panel_layout === "led_almg" ? "led_almg" : "classico",
+        panel_config: normalizePanelConfig(safeSession.panel_config),
+      },
       livePresencePin: canShowLivePin ? livePin : null,
       councilors: sortCouncilorsForSeats((councilorsRes.data ?? []) as ChamberCouncilor[]),
       attendance: (attRes.data ?? []) as PlenaryAttendance[],

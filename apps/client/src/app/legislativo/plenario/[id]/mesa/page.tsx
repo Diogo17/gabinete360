@@ -25,6 +25,10 @@ import {
   formatDynamicQuorumLabel,
   getQuorumThresholds,
 } from "../../../../../lib/legislative/plenary-rules";
+import {
+  LED_PRESENCE_THEMES,
+  normalizePanelConfig,
+} from "../../../../../lib/legislative/plenary-led-utils";
 import { PlenaryCountdown } from "../../../../../components/plenary/plenary-countdown";
 import { MesaElectionPanel } from "../../../../../components/plenary/mesa-election-panel";
 import { MesaNormProjector } from "../../../../../components/plenary/mesa-norm-projector";
@@ -38,8 +42,12 @@ import type {
   PlenaryAgendaItemKind,
   PlenaryAttendance,
   PlenaryAttendanceStatus,
+  PlenaryBroadcastSourceType,
   PlenaryDisplayMode,
   PlenaryMesaCandidate,
+  PlenaryPanelBottomMode,
+  PlenaryPanelLayout,
+  PlenaryPresenceColorTheme,
   PlenarySecretReceipt,
   PlenarySession,
   PlenarySessionPhase,
@@ -83,6 +91,7 @@ import {
   RotateCcw,
   Trash2,
   Tv2,
+  Video,
   Users,
   Vote,
 } from "lucide-react";
@@ -156,6 +165,13 @@ export default function PlenaryMesaConsolePage() {
     topic: "",
   });
 
+  const [ledForm, setLedForm] = useState({
+    broadcastSourceType: "none" as PlenaryBroadcastSourceType,
+    broadcastUrl: "",
+    tickerCustomText: "",
+    bottomPanelMode: "pauta" as PlenaryPanelBottomMode,
+  });
+
   const loadBundle = useCallback(async () => {
     if (!sessionId) return;
     const res = await getPlenarySessionBundleAction(sessionId);
@@ -165,6 +181,13 @@ export default function PlenaryMesaConsolePage() {
       return;
     }
     setSession(res.session);
+    const normPanel = normalizePanelConfig(res.session.panel_config);
+    setLedForm({
+      broadcastSourceType: normPanel.broadcast_source_type,
+      broadcastUrl: normPanel.broadcast_url || "",
+      tickerCustomText: normPanel.ticker_custom_text || "",
+      bottomPanelMode: normPanel.bottom_panel_mode,
+    });
     setChamber(res.chamber ?? null);
     setLegislature(res.legislature ?? null);
     setGovernanceConfig(res.governanceConfig ?? null);
@@ -755,6 +778,173 @@ export default function PlenaryMesaConsolePage() {
                     Liberar 4G/Redes
                   </Button>
                 )}
+              </div>
+            </div>
+
+            {/* Configuração Painel de LED Estilo ALMG & Transmissão Ao Vivo */}
+            <div className="md:col-span-2 lg:col-span-5 border-t border-line pt-3 mt-1 space-y-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-bold text-ink">
+                  <Tv2 className="h-4 w-4 text-green" />
+                  <span>Painel de LED do Plenário &amp; Transmissão Ao Vivo</span>
+                  <Badge variant={session.panel_layout === "led_almg" ? "green" : "neutral"}>
+                    {session.panel_layout === "led_almg" ? "Modo Painel LED Ativo" : "Modo Clássico"}
+                  </Badge>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={session.panel_layout !== "led_almg" ? "primary" : "outline"}
+                    disabled={busy}
+                    onClick={() =>
+                      void runSessionPatch(
+                        { panelLayout: "classico" as PlenaryPanelLayout },
+                        "Telão Principal alternado para o Layout Clássico (Cards & Placar)."
+                      )
+                    }
+                  >
+                    Telão Clássico
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={session.panel_layout === "led_almg" ? "primary" : "outline"}
+                    disabled={busy}
+                    onClick={() =>
+                      void runSessionPatch(
+                        { panelLayout: "led_almg" as PlenaryPanelLayout },
+                        "Telão Principal alternado para Painel de LED (Lista Bilateral + Transmissão + Pauta)."
+                      )
+                    }
+                  >
+                    Painel de LED (Estilo ALMG)
+                  </Button>
+                  {chamber?.slug && (
+                    <a
+                      href={`/painel/${chamber.slug}/principal?sessionId=${session.id}&token=${session.display_access_token}&layout=led`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      <Button type="button" size="sm" variant="ghost">
+                        Prévia LED <ExternalLink className="h-3 w-3 ml-1" />
+                      </Button>
+                    </a>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 rounded-lg border border-line bg-paper p-3">
+                <div className="lg:col-span-5 space-y-1.5">
+                  <div className="font-semibold text-ink">
+                    Cor da Presença na Lista ({councilors.length} vereadores)
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {(Object.values(LED_PRESENCE_THEMES) as Array<
+                      (typeof LED_PRESENCE_THEMES)[PlenaryPresenceColorTheme]
+                    >).map((theme) => {
+                      const activeTheme =
+                        normalizePanelConfig(session.panel_config).presence_color_theme === theme.key;
+                      return (
+                        <button
+                          key={theme.key}
+                          type="button"
+                          disabled={busy}
+                          onClick={() =>
+                            void runSessionPatch(
+                              { panelConfig: { presence_color_theme: theme.key } },
+                              `Cor de presença do Painel LED alterada para: ${theme.label}.`
+                            )
+                          }
+                          className={`flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-left text-[11px] font-semibold cursor-pointer transition ${
+                            activeTheme
+                              ? "border-green bg-mint/40 text-ink"
+                              : "border-line bg-card text-muted hover:text-ink"
+                          }`}
+                        >
+                          <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${theme.presentDotClass}`} />
+                          <span className="truncate">{theme.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+                  <Select
+                    label="Transmissão Ao Vivo (Quadro Topo)"
+                    value={ledForm.broadcastSourceType}
+                    onChange={(e) =>
+                      setLedForm({
+                        ...ledForm,
+                        broadcastSourceType: e.target.value as PlenaryBroadcastSourceType,
+                      })
+                    }
+                    options={[
+                      { value: "none", label: "Brasão / Orador da Tribuna (Sem vídeo)" },
+                      { value: "youtube", label: "YouTube Live / Vimeo (Link)" },
+                      { value: "stream_url", label: "Stream Direto HTTPS (.mp4 / Webcam)" },
+                      { value: "local_camera", label: "Câmera HDMI / Webcam Local do Telão" },
+                    ]}
+                  />
+                  <Select
+                    label="Bloco Inferior (Abaixo do Título)"
+                    value={ledForm.bottomPanelMode}
+                    onChange={(e) =>
+                      setLedForm({
+                        ...ledForm,
+                        bottomPanelMode: e.target.value as PlenaryPanelBottomMode,
+                      })
+                    }
+                    options={[
+                      { value: "pauta", label: "Pauta da Sessão (Ordem do Dia)" },
+                      { value: "oradores", label: "Inscritos & Cronômetro Tribuna" },
+                      { value: "misto", label: "Misto (Pautas + Próximos Oradores)" },
+                    ]}
+                  />
+                  {(ledForm.broadcastSourceType === "youtube" ||
+                    ledForm.broadcastSourceType === "stream_url") && (
+                    <Input
+                      label="Link HTTPS da Transmissão"
+                      placeholder="Ex.: https://www.youtube.com/live/..."
+                      value={ledForm.broadcastUrl}
+                      onChange={(e) => setLedForm({ ...ledForm, broadcastUrl: e.target.value })}
+                    />
+                  )}
+                  <Input
+                    label="Texto da Tarja (opcional)"
+                    placeholder="Ex.: TRANSMISSÃO OFICIAL TV CÂMARA"
+                    value={ledForm.tickerCustomText}
+                    onChange={(e) => setLedForm({ ...ledForm, tickerCustomText: e.target.value })}
+                  />
+                  <div className="sm:col-span-2 flex justify-end">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={busy}
+                      onClick={() =>
+                        void runSessionPatch(
+                          {
+                            panelConfig: {
+                              broadcast_source_type: ledForm.broadcastSourceType,
+                              broadcast_url:
+                                ledForm.broadcastSourceType === "youtube" ||
+                                ledForm.broadcastSourceType === "stream_url"
+                                  ? ledForm.broadcastUrl.trim() || null
+                                  : null,
+                              ticker_custom_text: ledForm.tickerCustomText.trim() || null,
+                              bottom_panel_mode: ledForm.bottomPanelMode,
+                            },
+                          },
+                          "Configurações da transmissão e bloco inferior salvas nos Telões!"
+                        )
+                      }
+                    >
+                      <Video className="h-3.5 w-3.5 mr-1" /> Salvar Transmissão &amp; Pauta no Telão
+                    </Button>
+                  </div>
+                </div>
               </div>
             </div>
           </CardContent>

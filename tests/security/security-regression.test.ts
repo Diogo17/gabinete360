@@ -557,4 +557,17 @@ for (const cfgPath of [".github/workflows/ci.yml", ".env.example"]) {
   );
 }
 
-console.log("✔ Security regression checks passed (SEC-001..SEC-035)");
+// SEC-036: Plenary LED panel broadcast URL HTTPS sanitization, secret-session lock & scoped camera Permissions-Policy
+const ledUtils = read("apps/client/src/lib/legislative/plenary-led-utils.ts");
+const displayShell = read("apps/client/src/components/plenary/plenary-display-shell.tsx");
+const clientNextCfg = read("apps/client/next.config.ts");
+assert.equal(
+  ledUtils.includes('parsed.protocol !== "https:"') &&
+    displayShell.indexOf("if (data.secretSessionLock)") < displayShell.indexOf("if (fullBleed)") &&
+    clientNextCfg.includes('/painel/:path*') &&
+    clientNextCfg.includes("camera=()"),
+  true,
+  "SEC-036 regression: LED panel HTTPS validation, secret lock precedence, or scoped camera policy missing"
+);
+
+console.log("✔ Security regression checks passed (SEC-001..SEC-036)");
