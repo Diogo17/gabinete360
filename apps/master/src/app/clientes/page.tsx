@@ -64,6 +64,8 @@ interface TenantDomainRow {
 
 interface TenantRow extends PlatformTenant {
   domains?: TenantDomainRow[];
+  parent_chamber_org_id?: string | null;
+  parent_chamber_name?: string | null;
 }
 
 export default function ClientsManagementPage() {
@@ -101,6 +103,9 @@ export default function ClientsManagementPage() {
     name: "",
     slug: "",
     customer_type: "individual_cabinet" as CustomerType,
+    parent_chamber_org_id: "",
+    seat_number: "",
+    birth_date: "",
     legal_name: "",
     cnpj: "",
     city: "",
@@ -131,6 +136,12 @@ export default function ClientsManagementPage() {
       }
       const rows = res.data as TenantRow[];
       setClients(rows);
+      const defaultChamberOrgId =
+        rows.find((r) => r.customer_type === "municipal_chamber" && r.external_runtime_org_id)
+          ?.external_runtime_org_id || "";
+      setFormData((prev) =>
+        prev.parent_chamber_org_id ? prev : { ...prev, parent_chamber_org_id: defaultChamberOrgId }
+      );
       setViewContactsClient((prev) => (prev ? rows.find((r) => r.id === prev.id) || null : null));
       setDomainsClient((prev) => (prev ? rows.find((r) => r.id === prev.id) || null : null));
     } catch {
@@ -159,22 +170,30 @@ export default function ClientsManagementPage() {
     return matchesSearch && matchesStatus && matchesType;
   });
 
+  const chamberOptions = clients.filter(
+    (c) => c.customer_type === "municipal_chamber" && Boolean(c.external_runtime_org_id)
+  );
+
   const resetForm = () => {
+    const defaultChamber = chamberOptions[0];
     setFormData({
       name: "",
       slug: "",
       customer_type: "individual_cabinet",
+      parent_chamber_org_id: defaultChamber?.external_runtime_org_id || "",
+      seat_number: "",
+      birth_date: "",
       legal_name: "",
       cnpj: "",
-      city: "",
-      state: "MG",
+      city: defaultChamber?.city || "",
+      state: defaultChamber?.state || "MG",
       plan_key: "pro",
       contact_name: "",
       contact_email: "",
       contact_phone: "",
       parliamentarian_name: "",
       party: "",
-      chamber_name: "",
+      chamber_name: defaultChamber?.name || "",
       portal_enabled: true,
       owner_name: "",
       owner_email: "",
@@ -238,6 +257,9 @@ export default function ClientsManagementPage() {
       name: tenant.name,
       slug: tenant.slug,
       customer_type: tenant.customer_type,
+      parent_chamber_org_id: tenant.parent_chamber_org_id || "",
+      seat_number: "",
+      birth_date: "",
       legal_name: tenant.legal_name || "",
       cnpj: tenant.cnpj || "",
       city: tenant.city || "",
@@ -262,15 +284,24 @@ export default function ClientsManagementPage() {
     e.preventDefault();
     setModalError(null);
     if (!formData.name || !formData.slug) return;
+    if (formData.customer_type === "individual_cabinet" && !formData.parent_chamber_org_id) {
+      setModalError("Selecione a Câmara Municipal à qual este vereador/gabinete pertence.");
+      return;
+    }
     setSaving(true);
     try {
       const legalLabel = formData.cnpj.trim()
         ? `${formData.legal_name || formData.name} · CNPJ: ${formData.cnpj.trim()}`
         : formData.legal_name || formData.name;
+      const parsedSeat = formData.seat_number.trim() ? Number(formData.seat_number.trim()) : null;
       const res = await createTenantAction({
         name: formData.name,
         slug: formData.slug,
         customer_type: formData.customer_type,
+        parent_chamber_org_id:
+          formData.customer_type === "individual_cabinet" ? formData.parent_chamber_org_id : null,
+        seat_number: parsedSeat && Number.isFinite(parsedSeat) ? parsedSeat : null,
+        birth_date: formData.birth_date || null,
         legal_name: legalLabel,
         city: formData.city,
         state: formData.state,
@@ -530,11 +561,16 @@ export default function ClientsManagementPage() {
               <Tbody>
                 {filteredClients.map((client) => (
                   <Tr key={client.id} className="hover:bg-paper/40 transition-colors">
-                    <Td className="px-2.5 max-w-[180px]">
+                    <Td className="px-2.5 max-w-[220px]">
                       <div className="font-semibold text-ink text-xs truncate" title={client.name}>{client.name}</div>
                       <div className="text-[10px] text-muted font-mono truncate">
                         {client.slug}
                       </div>
+                      {client.parent_chamber_name && (
+                        <div className="text-[10px] text-green font-semibold truncate mt-0.5">
+                          ↳ {client.parent_chamber_name}
+                        </div>
+                      )}
                     </Td>
                     <Td className="px-2.5">
                       <Badge variant={client.customer_type === "municipal_chamber" ? "blue" : "neutral"}>
@@ -694,7 +730,22 @@ export default function ClientsManagementPage() {
             <Select
               label="Tipo de Contratação *"
               value={formData.customer_type}
-              onChange={(e) => setFormData({ ...formData, customer_type: e.target.value as CustomerType })}
+              onChange={(e) => {
+                const nextType = e.target.value as CustomerType;
+                const firstChamber = chamberOptions[0];
+                setFormData({
+                  ...formData,
+                  customer_type: nextType,
+                  parent_chamber_org_id:
+                    nextType === "individual_cabinet"
+                      ? formData.parent_chamber_org_id || firstChamber?.external_runtime_org_id || ""
+                      : "",
+                  chamber_name:
+                    nextType === "individual_cabinet"
+                      ? formData.chamber_name || firstChamber?.name || ""
+                      : formData.chamber_name,
+                });
+              }}
             >
               <option value="individual_cabinet">Gabinete Individual (Vereador / Deputado)</option>
               <option value="municipal_chamber">Câmara Municipal Completa (Multi-Gabinetes)</option>
@@ -711,6 +762,56 @@ export default function ClientsManagementPage() {
               <option value="chamber">Enterprise 360° (R$ 3.900/mês)</option>
             </Select>
           </div>
+
+          {formData.customer_type === "individual_cabinet" && (
+            <div className="rounded-lg border border-green/30 bg-mint/20 p-3 space-y-3">
+              <div className="text-xs font-bold text-ink">
+                Vínculo Obrigatório à Câmara Municipal (Legislatura 2025–2028)
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div className="md:col-span-2">
+                  <Select
+                    label="Câmara Municipal Controladora *"
+                    value={formData.parent_chamber_org_id}
+                    onChange={(e) => {
+                      const chamberId = e.target.value;
+                      const found = chamberOptions.find((c) => c.external_runtime_org_id === chamberId);
+                      setFormData({
+                        ...formData,
+                        parent_chamber_org_id: chamberId,
+                        chamber_name: found?.name || formData.chamber_name,
+                        city: found?.city || formData.city,
+                        state: found?.state || formData.state,
+                      });
+                    }}
+                    required
+                  >
+                    <option value="">Selecione a Câmara Municipal...</option>
+                    {chamberOptions.map((ch) => (
+                      <option key={ch.id} value={ch.external_runtime_org_id || ""}>
+                        {ch.name} ({ch.city || "Município"}/{ch.state || "UF"})
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <Input
+                  label="Nº da Cadeira (1..15)"
+                  type="number"
+                  min={1}
+                  max={50}
+                  placeholder="Opcional"
+                  value={formData.seat_number}
+                  onChange={(e) => setFormData({ ...formData, seat_number: e.target.value })}
+                />
+              </div>
+              <Input
+                label="Data de Nascimento do Vereador (critério de desempate regimental RI Art. 8º § 2º)"
+                type="date"
+                value={formData.birth_date}
+                onChange={(e) => setFormData({ ...formData, birth_date: e.target.value })}
+              />
+            </div>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <Input

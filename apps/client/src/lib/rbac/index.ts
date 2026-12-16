@@ -11,7 +11,14 @@ export type CabinetRole =
   | "assistant"
   | "attendant"
   | "intern"
-  | "citizen";
+  | "citizen"
+  | "president"
+  | "mesa_secretary"
+  | "session_operator"
+  | "councilor"
+  | "councilor_advisor"
+  | "legislative_clerk"
+  | "legal_counsel";
 
 const OWNER_PERMISSIONS = [
   "demands.create",
@@ -28,6 +35,9 @@ const OWNER_PERMISSIONS = [
   "citizens.delete",
   "legislative.manage",
   "inspections.manage",
+  "chamber.command",
+  "chamber.councilors.manage",
+  "chamber.plenary.vote",
 ];
 
 const ADMIN_PERMISSIONS = [
@@ -43,6 +53,8 @@ const ADMIN_PERMISSIONS = [
   "citizens.edit",
   "legislative.manage",
   "inspections.manage",
+  "chamber.councilors.manage",
+  "chamber.plenary.control",
 ];
 
 const ADVISOR_PERMISSIONS = [
@@ -53,6 +65,15 @@ const ADVISOR_PERMISSIONS = [
   "citizens.edit",
   "legislative.create",
   "inspections.create",
+];
+
+const CHAMBER_SECRETARY_PERMISSIONS = [
+  "agenda.create",
+  "agenda.edit",
+  "legislative.manage",
+  "chamber.councilors.manage",
+  "chamber.plenary.control",
+  "chamber.documents.dispatch",
 ];
 
 export const ROLE_PERMISSIONS: Record<CabinetRole, string[]> = {
@@ -77,6 +98,36 @@ export const ROLE_PERMISSIONS: Record<CabinetRole, string[]> = {
   ],
   citizen: [
     "participation.create",
+  ],
+  president: [
+    ...OWNER_PERMISSIONS,
+    "chamber.plenary.control",
+    "chamber.documents.dispatch",
+    "chamber.norms.consolidate",
+  ],
+  mesa_secretary: [
+    ...CHAMBER_SECRETARY_PERMISSIONS,
+    "chamber.plenary.vote",
+  ],
+  session_operator: CHAMBER_SECRETARY_PERMISSIONS,
+  councilor: [
+    ...ADVISOR_PERMISSIONS,
+    "legislative.manage",
+    "inspections.manage",
+    "chamber.plenary.vote",
+  ],
+  councilor_advisor: [
+    ...ADVISOR_PERMISSIONS,
+    "chamber.plenary.view_support",
+  ],
+  legislative_clerk: [
+    ...CHAMBER_SECRETARY_PERMISSIONS,
+    "chamber.norms.consolidate",
+  ],
+  legal_counsel: [
+    "legislative.create",
+    "legislative.review",
+    "chamber.norms.consolidate",
   ],
 };
 

@@ -4,12 +4,14 @@ import { randomInt } from "crypto";
 import { createClient as createAdminSupabase } from "@supabase/supabase-js";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
+import type { DocumentFamily, LegislativeType, QuorumRule } from "@gabinete360/types";
 import { createClient } from "../supabase/server";
 import { safeHttpUrl } from "../security/sanitize";
 import { citizenSchema, validateForm } from "../validation/schemas";
+import { getDocumentMatrixSpec } from "../legislative/document-matrix";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const ADMIN_ROLES = new Set(["parliamentarian", "chief_of_staff", "owner", "admin"]);
+const ADMIN_ROLES = new Set(["parliamentarian", "chief_of_staff", "owner", "admin", "president", "legislative_clerk"]);
 
 function getAdminSupabase() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
@@ -103,23 +105,24 @@ export async function updateCabinetProfile(
   return { success: true };
 }
 
-export type DbLegislativeType =
-  | "bill_project"
-  | "motion"
-  | "indication"
-  | "requirement"
-  | "amendment"
-  | "decree"
-  | "resolution";
+export type DbLegislativeType = LegislativeType;
 
 /**
- * CRUD real de Proposituras Legislativas (esquema oficial `public.legislative_items`).
+ * CRUD real de Proposituras Legislativas e Matriz Documental Completa (`public.legislative_items`).
  */
 export async function upsertLegislativeItem(
   organizationId: string,
   item: {
     id?: string;
     type: DbLegislativeType;
+    document_family?: DocumentFamily;
+    quorum_rule?: QuorumRule | null;
+    turns_required?: 1 | 2;
+    author_councilor_id?: string | null;
+    source_pdf_bucket?: string | null;
+    source_pdf_path?: string | null;
+    source_pdf_hash?: string | null;
+    ai_summary?: string | null;
     number: string;
     year?: number;
     title: string;
@@ -144,7 +147,7 @@ export async function upsertLegislativeItem(
   if ((item.is_public || item.is_featured) && !ADMIN_ROLES.has(auth.role)) {
     return {
       success: false,
-      error: "Apenas o parlamentar ou chefia de gabinete pode publicar matérias no Portal Público.",
+      error: "Apenas o parlamentar, presidente ou chefia pode publicar matérias no Portal Público.",
     };
   }
 
@@ -164,10 +167,31 @@ export async function upsertLegislativeItem(
     return { success: false, error: "URL oficial inválida. Informe um endereço http:// ou https:// válido." };
   }
 
+  const spec = getDocumentMatrixSpec(item.type);
+  const { data: orgInfo } = await supabase
+    .from("organizations")
+    .select("id, kind, parent_chamber_org_id")
+    .eq("id", organizationId)
+    .maybeSingle();
+
+  const resolvedChamberId =
+    orgInfo?.kind === "chamber"
+      ? orgInfo.id
+      : orgInfo?.parent_chamber_org_id || null;
+
   const payload = {
     organization_id: organizationId,
     workspace_id: workspaceId,
     type: item.type,
+    document_family: item.document_family ?? spec.family,
+    quorum_rule: item.quorum_rule ?? spec.quorum,
+    turns_required: item.turns_required ?? spec.turns,
+    chamber_organization_id: resolvedChamberId,
+    ...(item.author_councilor_id !== undefined ? { author_councilor_id: item.author_councilor_id } : {}),
+    ...(item.source_pdf_bucket !== undefined ? { source_pdf_bucket: item.source_pdf_bucket } : {}),
+    ...(item.source_pdf_path !== undefined ? { source_pdf_path: item.source_pdf_path } : {}),
+    ...(item.source_pdf_hash !== undefined ? { source_pdf_hash: item.source_pdf_hash } : {}),
+    ...(item.ai_summary !== undefined ? { ai_summary: item.ai_summary } : {}),
     number: item.number.trim(),
     year: extractedYear,
     title: item.title.trim(),
@@ -198,6 +222,21 @@ export async function upsertLegislativeItem(
         .single();
 
   if (error) return { success: false, error: error.message };
+
+  if (data?.id && spec.defaultChecklists.length > 0) {
+    await supabase.from("document_checklists").upsert(
+      spec.defaultChecklists.map((chk) => ({
+        organization_id: organizationId,
+        legislative_item_id: data.id,
+        item_key: chk.itemKey,
+        label: chk.label,
+        legal_basis: chk.legalBasis,
+        is_required: chk.isRequired,
+      })),
+      { onConflict: "legislative_item_id,item_key", ignoreDuplicates: true }
+    );
+  }
+
   if (data?.id && item.content && item.content.trim().length > 0) {
     const { data: latestVer } = await supabase
       .from("document_versions")
@@ -219,6 +258,57 @@ export async function upsertLegislativeItem(
   revalidatePath("/portal");
   revalidatePath("/portal/legislativo");
   return { success: true, data };
+}
+
+export async function listDocumentChecklistsAction(
+  organizationId: string,
+  legislativeItemId: string
+) {
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId);
+  if (!auth.ok) {
+    return { success: false, error: auth.error, data: [] };
+  }
+  const { data, error } = await supabase
+    .from("document_checklists")
+    .select("*")
+    .eq("organization_id", organizationId)
+    .eq("legislative_item_id", legislativeItemId)
+    .order("is_required", { ascending: false })
+    .order("created_at", { ascending: true });
+
+  if (error) return { success: false, error: error.message, data: [] };
+  return { success: true, data: data ?? [] };
+}
+
+export async function toggleDocumentChecklistItemAction(
+  organizationId: string,
+  checklistId: string,
+  isSatisfied: boolean,
+  options?: { notes?: string; attachmentBucket?: string; attachmentPath?: string }
+) {
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId);
+  if (!auth.ok) {
+    return { success: false, error: auth.error };
+  }
+
+  const { error } = await supabase
+    .from("document_checklists")
+    .update({
+      is_satisfied: isSatisfied,
+      verified_by: isSatisfied ? auth.user.id : null,
+      verified_at: isSatisfied ? new Date().toISOString() : null,
+      ...(options?.notes !== undefined ? { notes: options.notes } : {}),
+      ...(options?.attachmentBucket !== undefined ? { attachment_bucket: options.attachmentBucket } : {}),
+      ...(options?.attachmentPath !== undefined ? { attachment_path: options.attachmentPath } : {}),
+    })
+    .eq("id", checklistId)
+    .eq("organization_id", organizationId);
+
+  if (error) return { success: false, error: error.message };
+  revalidatePath("/legislativo");
+  return { success: true };
 }
 
 export async function toggleLegislativePortalVisibility(
@@ -1052,16 +1142,7 @@ export async function convertParticipationToLegislativeAction(
   }
 
   const year = new Date().getFullYear();
-  const prefixMap: Record<DbLegislativeType, string> = {
-    bill_project: "PL",
-    indication: "IND",
-    requirement: "REQ",
-    motion: "MOC",
-    resolution: "RES",
-    decree: "PDL",
-    amendment: "EM",
-  };
-  const prefix = prefixMap[targetType] || "POP";
+  const prefix = getDocumentMatrixSpec(targetType).shortTag || "POP";
   const code = `${prefix}-${String(randomInt(100, 9999)).padStart(4, "0")}/${year}`;
 
   const { data: legItem, error: legErr } = await supabase

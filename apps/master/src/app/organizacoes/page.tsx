@@ -58,6 +58,13 @@ import {
 interface OrganizationTreeItem {
   id: string;
   platformTenantId?: string | null;
+  parentChamberOrgId?: string | null;
+  parentChamberName?: string | null;
+  legislatureName?: string | null;
+  linkedCouncilorsCount?: number;
+  totalSeats?: number | null;
+  activePresidentName?: string | null;
+  scheduledNextPresidentLabel?: string | null;
   name: string;
   kind: "chamber" | "individual";
   slug: string;
@@ -131,6 +138,7 @@ export default function OrganizationsManagementPage() {
     name: "",
     slug: "",
     kind: "individual" as "individual" | "chamber",
+    parentChamberOrgId: "",
     municipality: "",
     state: "MG",
     parliamentarianName: "",
@@ -148,7 +156,7 @@ export default function OrganizationsManagementPage() {
   const [editingWsId, setEditingWsId] = useState<string | null>(null);
   const [wsName, setWsName] = useState("");
   const [wsKind, setWsKind] = useState<"cabinet" | "presidency" | "leadership" | "committee">("cabinet");
-  const [wsStatus, setWsStatus] = useState<"active" | "suspended">("active");
+  const [wsStatus, setWsStatus] = useState<"active" | "inactive">("active");
 
   // Department Form
   const [deptName, setDeptName] = useState("");
@@ -320,6 +328,7 @@ export default function OrganizationsManagementPage() {
       const res = await upsertConnectionConfig({
         organizationId: editingOrg?.id,
         platformTenantId: orgForm.platformTenantId || null,
+        parentChamberOrgId: orgForm.kind === "individual" ? orgForm.parentChamberOrgId || null : null,
         name: orgForm.name,
         slug: orgForm.slug,
         kind: orgForm.kind,
@@ -462,6 +471,7 @@ export default function OrganizationsManagementPage() {
 
   const totalWorkspaces = orgs.reduce((sum, o) => sum + o.workspaces.length, 0);
   const totalMembers = orgs.reduce((sum, o) => sum + (o.membersTotal || 0), 0);
+  const chamberOrgs = orgs.filter((o) => o.kind === "chamber");
 
   return (
     <MasterShell
@@ -480,8 +490,9 @@ export default function OrganizationsManagementPage() {
               name: "",
               slug: "",
               kind: "individual",
-              municipality: "",
-              state: "MG",
+              parentChamberOrgId: chamberOrgs[0]?.id || "",
+              municipality: chamberOrgs[0]?.city && chamberOrgs[0].city !== "—" ? chamberOrgs[0].city : "",
+              state: chamberOrgs[0]?.state || "MG",
               parliamentarianName: "",
               platformTenantId: tenantsRef[0]?.id || "",
               description: "",
@@ -642,6 +653,32 @@ export default function OrganizationsManagementPage() {
                         <span>Localidade: {org.city}/{org.state}</span>
                         <span>•</span>
                         <span>Membros: <strong className="text-ink">{org.membersTotal || 0}</strong></span>
+                        {org.parentChamberName && (
+                          <>
+                            <span>•</span>
+                            <span className="text-green font-semibold">
+                              ↳ Câmara: {org.parentChamberName}
+                            </span>
+                          </>
+                        )}
+                        {org.kind === "chamber" && org.legislatureName && (
+                          <>
+                            <span>•</span>
+                            <span className="text-blue font-semibold">
+                              {org.legislatureName} ({org.linkedCouncilorsCount || 0}/{org.totalSeats || 15} vereadores)
+                            </span>
+                          </>
+                        )}
+                        {org.kind === "chamber" && (org.activePresidentName || org.scheduledNextPresidentLabel) && (
+                          <>
+                            <span>•</span>
+                            <span className="text-ink font-semibold">
+                              {org.activePresidentName
+                                ? `Presidente Atual: ${org.activePresidentName}`
+                                : `Próx. Presidência: ${org.scheduledNextPresidentLabel}`}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -690,6 +727,7 @@ export default function OrganizationsManagementPage() {
                           name: org.name,
                           slug: org.slug,
                           kind: org.kind,
+                          parentChamberOrgId: org.parentChamberOrgId || "",
                           municipality: org.city === "—" ? "" : org.city,
                           state: org.state,
                           parliamentarianName: org.parliamentarianName || "",
@@ -791,7 +829,7 @@ export default function OrganizationsManagementPage() {
                                       setEditingWsId(ws.id);
                                       setWsName(ws.name);
                                       setWsKind(ws.kind);
-                                      setWsStatus(ws.status === "active" ? "active" : "suspended");
+                                      setWsStatus(ws.status === "active" ? "active" : "inactive");
                                       setWsModalOrg(org);
                                     }}
                                   >
@@ -965,11 +1003,26 @@ export default function OrganizationsManagementPage() {
               ))}
             </Select>
           </div>
-          <Input
-            label="Descrição Institucional"
-            value={orgForm.description}
-            onChange={(e) => setOrgForm({ ...orgForm, description: e.target.value })}
-          />
+            <Input
+              label="Descrição Institucional"
+              value={orgForm.description}
+              onChange={(e) => setOrgForm({ ...orgForm, description: e.target.value })}
+            />
+          {orgForm.kind === "individual" && (
+            <Select
+              label="Câmara Municipal Controladora *"
+              value={orgForm.parentChamberOrgId}
+              onChange={(e) => setOrgForm({ ...orgForm, parentChamberOrgId: e.target.value })}
+              required={!editingOrg}
+            >
+              <option value="">Selecione a Câmara Municipal...</option>
+              {chamberOrgs.map((ch) => (
+                <option key={ch.id} value={ch.id}>
+                  {ch.name} ({ch.city}/{ch.state})
+                </option>
+              ))}
+            </Select>
+          )}
           <div className="flex justify-end gap-2 pt-3 border-t border-line">
             <Button type="button" variant="outline" size="sm" onClick={() => setOrgModalOpen(false)}>
               Cancelar
@@ -1016,7 +1069,7 @@ export default function OrganizationsManagementPage() {
               onChange={(e) => setWsStatus(e.target.value as any)}
               options={[
                 { value: "active", label: "Ativo" },
-                { value: "suspended", label: "Suspenso" },
+                { value: "inactive", label: "Inativo" },
               ]}
             />
           </div>
@@ -1142,7 +1195,13 @@ export default function OrganizationsManagementPage() {
                   value={memberEditForm.role}
                   onChange={(e) => setMemberEditForm({ ...memberEditForm, role: e.target.value })}
                   options={[
-                    { value: "parliamentarian", label: "Parlamentar (Titular)" },
+                    { value: "parliamentarian", label: "Parlamentar / Vereador" },
+                    { value: "president", label: "Presidente da Câmara" },
+                    { value: "mesa_secretary", label: "Secretário da Mesa" },
+                    { value: "session_operator", label: "Operador de Plenário" },
+                    { value: "legislative_clerk", label: "Secretário Legislativo" },
+                    { value: "legal_counsel", label: "Procurador / Assessor Jurídico" },
+                    { value: "councilor_advisor", label: "Assessor de Bancada" },
                     { value: "owner", label: "Proprietário (Owner)" },
                     { value: "chief_of_staff", label: "Chefe de Gabinete" },
                     { value: "admin", label: "Administrador Local" },
@@ -1200,7 +1259,12 @@ export default function OrganizationsManagementPage() {
                   value={newMember.role}
                   onChange={(e) => setNewMember({ ...newMember, role: e.target.value })}
                   options={[
-                    { value: "parliamentarian", label: "Parlamentar / Titular" },
+                    { value: "parliamentarian", label: "Parlamentar / Vereador" },
+                    { value: "president", label: "Presidente da Câmara" },
+                    { value: "mesa_secretary", label: "Secretário da Mesa" },
+                    { value: "session_operator", label: "Operador de Plenário" },
+                    { value: "legislative_clerk", label: "Secretário Legislativo" },
+                    { value: "legal_counsel", label: "Procurador Jurídico" },
                     { value: "chief_of_staff", label: "Chefe de Gabinete" },
                     { value: "advisor", label: "Assessor" },
                     { value: "staff", label: "Equipe" },

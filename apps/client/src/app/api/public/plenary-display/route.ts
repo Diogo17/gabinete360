@@ -1,0 +1,242 @@
+import { NextRequest, NextResponse } from "next/server";
+import { createClient as createAdminSupabase } from "@supabase/supabase-js";
+import { createClient } from "@/lib/supabase/server";
+import { sortCouncilorsForSeats } from "@/lib/legislative/plenary-rules";
+import type {
+  ChamberCouncilor,
+  PlenaryAgendaItem,
+  PlenaryAttendance,
+  PlenaryMesaCandidate,
+  PlenarySecretReceipt,
+  PlenarySession,
+  PlenarySpeaker,
+  PlenaryVote,
+} from "@gabinete360/types";
+
+function getAdminSupabase() {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !serviceKey) return null;
+  return createAdminSupabase(url, serviceKey);
+}
+
+export async function GET(req: NextRequest) {
+  try {
+    const slug = (req.nextUrl.searchParams.get("slug") || "").trim().toLowerCase();
+    const sessionIdParam = (req.nextUrl.searchParams.get("sessionId") || "").trim();
+    const tokenParam = (req.nextUrl.searchParams.get("token") || "").trim();
+
+    if (!slug) {
+      return NextResponse.json({ error: "Identificador da Câmara (slug) obrigatório." }, { status: 400 });
+    }
+
+    const admin = getAdminSupabase();
+    if (!admin) {
+      return NextResponse.json({ error: "Configuração do servidor indisponível." }, { status: 500 });
+    }
+
+    const { data: chamberOrg } = await admin
+      .from("organizations")
+      .select("id, name, slug, kind")
+      .eq("slug", slug)
+      .maybeSingle();
+
+    if (!chamberOrg) {
+      return NextResponse.json({ error: "Câmara Municipal não encontrada." }, { status: 404 });
+    }
+
+    let sessionRow: PlenarySession | null = null;
+    if (sessionIdParam) {
+      const { data } = await admin
+        .from("plenary_sessions")
+        .select("*")
+        .eq("id", sessionIdParam)
+        .eq("chamber_organization_id", chamberOrg.id)
+        .maybeSingle();
+      sessionRow = (data ?? null) as PlenarySession | null;
+    } else {
+      const { data: liveSessions } = await admin
+        .from("plenary_sessions")
+        .select("*")
+        .eq("chamber_organization_id", chamberOrg.id)
+        .in("status", ["in_voting", "open", "suspended"])
+        .order("opened_at", { ascending: false, nullsFirst: false })
+        .limit(1);
+
+      if (liveSessions && liveSessions[0]) {
+        sessionRow = liveSessions[0] as PlenarySession;
+      } else {
+        const { data: latestSessions } = await admin
+          .from("plenary_sessions")
+          .select("*")
+          .eq("chamber_organization_id", chamberOrg.id)
+          .order("scheduled_for", { ascending: false })
+          .limit(1);
+        sessionRow = (latestSessions?.[0] ?? null) as PlenarySession | null;
+      }
+    }
+
+    if (!sessionRow) {
+      return NextResponse.json({
+        success: true,
+        noSessionYet: true,
+        chamber: { id: chamberOrg.id, name: chamberOrg.name, slug: chamberOrg.slug },
+      });
+    }
+
+    // Autenticação do Telão: OU membro autenticado OU token de pareamento / PIN da sessão
+    let authorized = false;
+    let isController = false;
+    try {
+      const supabase = await createClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (user) {
+        const [{ data: canAccess }, { data: canControl }] = await Promise.all([
+          supabase.rpc("can_access_chamber_plenary", {
+            p_chamber_org_id: chamberOrg.id,
+            p_user_id: user.id,
+          }),
+          supabase.rpc("can_control_chamber_plenary", {
+            p_chamber_org_id: chamberOrg.id,
+            p_user_id: user.id,
+          }),
+        ]);
+        authorized = Boolean(canAccess);
+        isController = Boolean(canControl);
+      }
+    } catch {
+      authorized = false;
+    }
+
+    if (
+      !authorized &&
+      tokenParam &&
+      (tokenParam === sessionRow.display_access_token || tokenParam === sessionRow.attendance_pin)
+    ) {
+      authorized = true;
+    }
+
+    if (!authorized) {
+      return NextResponse.json(
+        {
+          success: false,
+          requiresToken: true,
+          chamber: { id: chamberOrg.id, name: chamberOrg.name, slug: chamberOrg.slug },
+          sessionSummary: {
+            id: sessionRow.id,
+            title: sessionRow.title,
+            session_type: sessionRow.session_type,
+            status: sessionRow.status,
+          },
+          error: "Informe o código/PIN de pareamento da sessão para conectar este Telão.",
+        },
+        { status: 401 }
+      );
+    }
+
+    // Blindagem total quando Sessão Secreta está ativa em tela pública (RI Arts. 26-27)
+    if (sessionRow.is_secret_session && !isController) {
+      return NextResponse.json({
+        success: true,
+        secretSessionLock: true,
+        chamber: { id: chamberOrg.id, name: chamberOrg.name, slug: chamberOrg.slug },
+        session: {
+          id: sessionRow.id,
+          title: sessionRow.title,
+          session_type: sessionRow.session_type,
+          status: sessionRow.status,
+          current_phase: sessionRow.current_phase,
+          display_mode: "secreta",
+          is_secret_session: true,
+          scheduled_for: sessionRow.scheduled_for,
+        },
+      });
+    }
+
+    const [legRes, councilorsRes, attRes, agendaRes, speakersRes, normRes] = await Promise.all([
+      admin.from("chamber_legislatures").select("id, name, total_seats").eq("id", sessionRow.legislature_id).maybeSingle(),
+      admin.from("chamber_councilors").select("id, seat_number, full_name, parliamentary_name, party, birth_date, mandate_status, is_voting_active").eq("chamber_organization_id", chamberOrg.id),
+      admin.from("plenary_attendance").select("councilor_id, status, arrival_phase, checked_in_at").eq("session_id", sessionRow.id),
+      admin.from("plenary_agenda_items").select("*").eq("session_id", sessionRow.id).order("order_index", { ascending: true }),
+      admin.from("plenary_speakers").select("*").eq("session_id", sessionRow.id).order("order_index", { ascending: true }),
+      sessionRow.projected_norm_node_id
+        ? admin.from("norm_nodes").select("id, norm_document_id, code_label, heading, path_breadcrumb, status, consolidated_markup, clean_text, last_change_norm, last_change_date").eq("id", sessionRow.projected_norm_node_id).maybeSingle()
+        : Promise.resolve({ data: null }),
+    ]);
+
+    const agendaItems = (agendaRes.data ?? []) as PlenaryAgendaItem[];
+    const activeItem = agendaItems.find((a) => a.id === sessionRow.active_agenda_item_id) ?? agendaItems[0] ?? null;
+
+    let openVotes: PlenaryVote[] = [];
+    let secretReceipts: PlenarySecretReceipt[] = [];
+    let mesaCandidates: PlenaryMesaCandidate[] = [];
+
+    if (activeItem) {
+      if (activeItem.voting_mode === "secreta") {
+        const [{ data: recs }, { data: cands }] = await Promise.all([
+          admin.from("plenary_secret_receipts").select("id, agenda_item_id, councilor_id, receipt_hash, cast_at").eq("agenda_item_id", activeItem.id),
+          activeItem.item_kind === "eleicao_cargo"
+            ? admin.from("plenary_mesa_candidates").select("*").eq("agenda_item_id", activeItem.id)
+            : Promise.resolve({ data: [] }),
+        ]);
+        secretReceipts = (recs ?? []) as PlenarySecretReceipt[];
+        // Em escrutínio secreto aberto, nunca expõe contagem parcial de votos por candidato!
+        mesaCandidates = ((cands ?? []) as PlenaryMesaCandidate[]).map((c) => ({
+          ...c,
+          votes_received: activeItem.voting_status === "voting_open" ? 0 : c.votes_received,
+          is_winner: activeItem.voting_status === "voting_open" ? false : c.is_winner,
+        }));
+      } else {
+        const { data: votes } = await admin
+          .from("plenary_votes")
+          .select("id, agenda_item_id, councilor_id, choice, is_tiebreak_vote, receipt_hash, cast_at")
+          .eq("agenda_item_id", activeItem.id);
+        openVotes = (votes ?? []) as PlenaryVote[];
+      }
+    }
+
+    // Mascarar votos parciais de item secreto se ainda estiver aberto
+    const sanitizedAgenda = agendaItems.map((item) => {
+      if (item.voting_mode === "secreta" && item.voting_status === "voting_open") {
+        return {
+          ...item,
+          votes_yes: 0,
+          votes_no: 0,
+          votes_abstain: 0,
+          votes_blocked: 0,
+        };
+      }
+      return item;
+    });
+
+    // Não expõe PIN nem display_access_token no endpoint público de exibição!
+    const {
+      attendance_pin: _pin,
+      display_access_token: _tok,
+      ...safeSession
+    } = sessionRow;
+
+    return NextResponse.json({
+      success: true,
+      chamber: { id: chamberOrg.id, name: chamberOrg.name, slug: chamberOrg.slug },
+      legislature: legRes.data ?? { name: "Legislatura 2025–2028", total_seats: 15 },
+      session: safeSession,
+      councilors: sortCouncilorsForSeats((councilorsRes.data ?? []) as ChamberCouncilor[]),
+      attendance: (attRes.data ?? []) as PlenaryAttendance[],
+      agendaItems: sanitizedAgenda,
+      activeItem: sanitizedAgenda.find((a) => a.id === activeItem?.id) ?? null,
+      openVotes,
+      secretReceipts,
+      mesaCandidates,
+      speakers: (speakersRes.data ?? []) as PlenarySpeaker[],
+      projectedNormNode: normRes.data ?? null,
+    });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Erro ao carregar painel do Plenário." },
+      { status: 500 }
+    );
+  }
+}

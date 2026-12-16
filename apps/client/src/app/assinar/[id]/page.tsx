@@ -91,6 +91,7 @@ interface SignatureDetailResponse {
     signature_validation_status: string;
     generated_at: string;
   } | null;
+  artifactSignedUrl?: string | null;
   auditEvents: Array<{
     id: string;
     event_type: string;
@@ -422,9 +423,23 @@ export default function AssinarDocumentoPage() {
                     <span className="font-mono break-all">{data.request.document_hash}</span>
                   </div>
                   {data.artifact && (
-                    <div>
-                      <strong className="text-[#172B27]">Hash do Artefato Assinado:</strong>{' '}
-                      <span className="font-mono break-all">{data.artifact.signed_file_hash}</span>
+                    <div className="space-y-1.5">
+                      <div>
+                        <strong className="text-[#172B27]">Hash do Artefato Assinado:</strong>{' '}
+                        <span className="font-mono break-all">{data.artifact.signed_file_hash}</span>
+                      </div>
+                      {data.artifactSignedUrl && (
+                        <div>
+                          <a
+                            href={data.artifactSignedUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded bg-[#176B52] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#135843]"
+                          >
+                            <Download className="h-3.5 w-3.5" /> Baixar PDF Assinado (Storage Privado)
+                          </a>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

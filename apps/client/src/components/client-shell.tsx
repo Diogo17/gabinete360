@@ -9,6 +9,7 @@ import { signOut } from "../lib/auth/actions";
 import { createClient } from "../lib/supabase/client";
 import { AppShell, ForbiddenState } from "@gabinete360/ui";
 import type { BreadcrumbCrumb, NavGroup, AppNotification } from "@gabinete360/ui";
+import { QuickNormDrawer } from "./quick-norm-drawer";
 import {
   LayoutDashboard,
   Inbox,
@@ -23,14 +24,28 @@ import {
   UserCheck,
   Globe,
   Settings,
+  FileUp,
+  BookOpen,
+  BookMarked,
+  Tv2,
+  Vote,
 } from "lucide-react";
 
 const MEMBERSHIP_ROLE_LABELS: Record<string, string> = {
   parliamentarian: "Parlamentar",
   chief_of_staff: "Chefe de Gabinete",
   advisor: "Assessor(a) Parlamentar",
+  staff: "Equipe Operacional",
+  intern: "Estagiário(a)",
   owner: "Titular do Gabinete",
   admin: "Administrador(a)",
+  president: "Presidente da Câmara",
+  mesa_secretary: "Secretário(a) da Mesa",
+  session_operator: "Operador de Plenário",
+  councilor: "Vereador(a)",
+  councilor_advisor: "Assessor(a) de Bancada",
+  legislative_clerk: "Secretário(a) Legislativo",
+  legal_counsel: "Procurador(a) Jurídico",
   viewer: "Observador(a)",
 };
 
@@ -62,6 +77,7 @@ export function ClientShell({
   const [globalQuery, setGlobalQuery] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
   const [searching, setSearching] = useState(false);
+  const [normLookupTick, setNormLookupTick] = useState(0);
   const [searchResults, setSearchResults] = useState<{
     demands: Array<{ id: string; title: string; protocol: string; status: string }>;
     citizens: Array<{ id: string; name: string; neighborhood: string | null }>;
@@ -332,8 +348,61 @@ export function ClientShell({
           href: "/legislativo",
           moduleKey: "legislative",
           icon: <FileSpreadsheet className="h-4 w-4" />,
-          active: isRouteActive("/legislativo"),
+          active:
+            isRouteActive("/legislativo") &&
+            !isRouteActive("/legislativo/vereadores") &&
+            !isRouteActive("/legislativo/importar-pdf") &&
+            !isRouteActive("/legislativo/plenario") &&
+            !isRouteActive("/legislativo/livros"),
           onClick: () => router.push("/legislativo"),
+        },
+        {
+          label: "Plenário & Telões",
+          href: "/legislativo/plenario",
+          moduleKey: "legislative",
+          icon: <Tv2 className="h-4 w-4" />,
+          active: isRouteActive("/legislativo/plenario"),
+          onClick: () => router.push("/legislativo/plenario"),
+        },
+        {
+          label: "Livros & Autógrafos",
+          href: "/legislativo/livros",
+          moduleKey: "legislative",
+          icon: <BookMarked className="h-4 w-4" />,
+          active: isRouteActive("/legislativo/livros"),
+          onClick: () => router.push("/legislativo/livros"),
+        },
+        {
+          label: "Terminal de Votação",
+          href: "/plenario/votar",
+          moduleKey: "legislative",
+          icon: <Vote className="h-4 w-4" />,
+          active: isRouteActive("/plenario/votar"),
+          onClick: () => router.push("/plenario/votar"),
+        },
+        {
+          label: "Importar PDF (IA)",
+          href: "/legislativo/importar-pdf",
+          moduleKey: "legislative",
+          icon: <FileUp className="h-4 w-4" />,
+          active: isRouteActive("/legislativo/importar-pdf"),
+          onClick: () => router.push("/legislativo/importar-pdf"),
+        },
+        {
+          label: "Vereadores & Mesa",
+          href: "/legislativo/vereadores",
+          moduleKey: "legislative",
+          icon: <UserCheck className="h-4 w-4" />,
+          active: isRouteActive("/legislativo/vereadores"),
+          onClick: () => router.push("/legislativo/vereadores"),
+        },
+        {
+          label: "LOM & Regimento",
+          href: "/normas",
+          moduleKey: "legislative",
+          icon: <BookOpen className="h-4 w-4" />,
+          active: isRouteActive("/normas"),
+          onClick: () => router.push("/normas"),
         },
         {
           label: "Fiscalização",
@@ -459,10 +528,12 @@ export function ClientShell({
       orgName={organization?.name || (isLoading ? "Carregando gabinete..." : "Gabinete")}
       orgSubtitle={
         organization?.kind === "chamber"
-          ? "Câmara Municipal"
-          : organization?.municipality
-            ? `${organization.municipality} · ${organization.state}`
-            : "Mandato Parlamentar"
+          ? "Câmara Municipal Controladora"
+          : organization?.parent_chamber_org_id
+            ? `${organization.municipality || "Câmara"} · Vinculado à Câmara`
+            : organization?.municipality
+              ? `${organization.municipality} · ${organization.state}`
+              : "Mandato Parlamentar"
       }
       orgInitials={organization?.name?.substring(0, 2).toUpperCase() || "G3"}
       userName={resolvedUserName}
@@ -594,6 +665,18 @@ export function ClientShell({
       }
       topbarActions={
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setNormLookupTick((t) => t + 1)}
+            className="hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-full border border-green/30 bg-mint/30 hover:bg-mint/60 text-[11px] font-semibold text-tag-greenText cursor-pointer whitespace-nowrap"
+            title="Abrir consulta rápida ao vivo da LOM e Regimento Interno (Ctrl+K)"
+          >
+            <BookOpen className="h-3.5 w-3.5 shrink-0" />
+            <span>LOM / RI</span>
+            <kbd className="text-[10px] px-1 py-0.5 rounded bg-card border border-line text-muted font-mono">
+              Ctrl+K
+            </kbd>
+          </button>
           <OrganizationSwitcher />
           {topbarActions}
         </div>
@@ -617,6 +700,7 @@ export function ClientShell({
       ) : (
         children
       )}
+      <QuickNormDrawer externalOpenSignal={normLookupTick} />
     </AppShell>
   );
 }

@@ -37,6 +37,7 @@ export async function middleware(request: NextRequest) {
 
   const isPublicPortal =
     lowerPath.startsWith("/portal") ||
+    lowerPath.startsWith("/painel") ||
     lowerPath.startsWith("/p/") ||
     lowerPath === "/p";
 
@@ -78,6 +79,7 @@ export async function middleware(request: NextRequest) {
     lowerPath.startsWith("/equipe") ||
     lowerPath.startsWith("/tarefas") ||
     lowerPath.startsWith("/legislativo") ||
+    lowerPath.startsWith("/plenario") ||
     lowerPath.startsWith("/fiscalizacao") ||
     lowerPath.startsWith("/participacao") ||
     lowerPath.startsWith("/denuncias") ||

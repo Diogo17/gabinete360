@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'crypto';
+import { createClient as createAdminSupabase } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
+import { buildOfficialPdfBuffer } from '@/lib/signature/pdf-artifact';
 import { checkRateLimitAsync, getClientIp } from '@/lib/rate-limit';
 import { withSpan } from '@/lib/telemetry';
 import {
@@ -425,7 +427,8 @@ export async function POST(req: NextRequest) {
           });
         }
 
-        // Conclusão do fluxo: gera manifesto assinado, hash do artefato e código opaco de validação
+        // Conclusão do fluxo: gera PDF carimbado em signed-artifacts + código opaco de validação
+        const { rawCode, codeHash } = generateOpaqueVerificationCode();
         const signedManifestHash = computeDocumentHash(
           JSON.stringify({
             signatureRequestId: requestId,
@@ -436,13 +439,57 @@ export async function POST(req: NextRequest) {
           })
         );
 
+        let artifactFileId = `manifest://${requestId}`;
+        let artifactHash = signedManifestHash;
+        let artifactFormat = 'json-manifest';
+
+        const adminUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+        const adminKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+        if (adminUrl && adminKey) {
+          try {
+            const adminClient = createAdminSupabase(adminUrl, adminKey);
+            const { data: itemMeta } = await supabase
+              .from('legislative_items')
+              .select('title, number, year, content')
+              .eq('id', requestRow.document_id)
+              .maybeSingle();
+
+            const pdfPayload = buildOfficialPdfBuffer({
+              institutionName: 'Gabinete 360° · Câmara Municipal Digital',
+              documentTitle: itemMeta?.title || `Documento ${requestRow.document_id}`,
+              subtitle: itemMeta ? `Número ${itemMeta.number}/${itemMeta.year} · Nível ${requiredLevel}` : undefined,
+              bodyText: docVersion?.content || itemMeta?.content || `Documento autenticado sob hash ${requestRow.document_hash}.`,
+              verificationCode: rawCode,
+              documentHash: requestRow.document_hash,
+              timestampIso: nowIso,
+            });
+
+            const year = new Date().getFullYear();
+            const storagePath = `${requestRow.organization_id}/signatures/${year}/${requestId}.pdf`;
+            const { error: uploadErr } = await adminClient.storage
+              .from('signed-artifacts')
+              .upload(storagePath, pdfPayload.buffer, {
+                contentType: 'application/pdf',
+                upsert: true,
+              });
+
+            if (!uploadErr) {
+              artifactFileId = `signed-artifacts/${storagePath}`;
+              artifactHash = pdfPayload.sha256;
+              artifactFormat = 'pdf-stamped';
+            }
+          } catch {
+            // Mantém fallback json-manifest se Storage falhar em ambiente sem bucket
+          }
+        }
+
         const { data: artifactRow, error: artifactErr } = await supabase
           .from('signature_artifacts')
           .insert({
             signature_request_id: requestId,
-            signed_file_id: `manifest://${requestId}`,
-            signed_file_hash: signedManifestHash,
-            format: 'json-manifest',
+            signed_file_id: artifactFileId,
+            signed_file_hash: artifactHash,
+            format: artifactFormat,
             signature_validation_status: 'valid',
             generated_at: nowIso,
           })
@@ -456,7 +503,6 @@ export async function POST(req: NextRequest) {
           );
         }
 
-        const { rawCode, codeHash } = generateOpaqueVerificationCode();
         const { error: codeErr } = await supabase.from('signature_verification_codes').insert({
           signature_artifact_id: artifactRow.id,
           public_code_hash: codeHash,

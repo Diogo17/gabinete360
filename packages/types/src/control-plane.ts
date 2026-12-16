@@ -51,6 +51,7 @@ export interface PlatformTenant {
   city?: string | null;
   state?: string | null;
   external_runtime_org_id?: UUID | null;
+  parent_chamber_tenant_id?: UUID | null;
   runtime_project_ref?: string | null;
   plan_key?: string;
   created_at: ISODateString;

@@ -10,10 +10,24 @@ import {
   upsertLegislativeItem,
   toggleLegislativePortalVisibility,
   deleteLegislativeItem,
+  listDocumentChecklistsAction,
+  toggleDocumentChecklistItemAction,
   type DbLegislativeType,
 } from "../../lib/actions/cabinet-management";
+import {
+  DOCUMENT_FAMILY_LABELS,
+  DOCUMENT_MATRIX,
+  QUORUM_LABELS,
+  getDocumentMatrixSpec,
+} from "../../lib/legislative/document-matrix";
+import {
+  getSignedDocumentUrl,
+  uploadChamberDocument,
+  type PrivateDocumentBucket,
+} from "../../lib/supabase/storage";
 import { openOfficialDocumentPrintView } from "../../lib/legislative/export";
 import { safeHttpUrl } from "../../lib/security/sanitize";
+import type { DocumentChecklistItem, DocumentFamily } from "@gabinete360/types";
 import {
   Card,
   CardContent,
@@ -43,11 +57,16 @@ import {
   Edit2,
   Trash2,
   Printer,
+  CheckSquare,
+  Paperclip,
 } from "lucide-react";
 
 interface LegislativeRow {
   id: string;
   type: DbLegislativeType;
+  document_family?: DocumentFamily;
+  quorum_rule?: string | null;
+  turns_required?: number;
   number: string;
   year: number;
   title: string;
@@ -66,15 +85,25 @@ export default function LegislativoPage() {
   const router = useRouter();
   const { organization, parliamentaryProfile, profile, role } = useOrganization();
   const isLeader =
-    role === "parliamentarian" || role === "chief_of_staff" || role === "owner" || role === "admin";
+    role === "parliamentarian" ||
+    role === "chief_of_staff" ||
+    role === "owner" ||
+    role === "admin" ||
+    role === "president" ||
+    role === "legislative_clerk";
   const [items, setItems] = useState<LegislativeRow[]>([]);
   const [loading, setLoading] = useState(true);
+  const [filterFamily, setFilterFamily] = useState<"all" | DocumentFamily>("all");
   const [filterKind, setFilterKind] = useState("all");
   const [search, setSearch] = useState("");
   const [isNewModalOpen, setIsNewModalOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [checklistTarget, setChecklistTarget] = useState<LegislativeRow | null>(null);
+  const [checklists, setChecklists] = useState<DocumentChecklistItem[]>([]);
+  const [loadingChecklists, setLoadingChecklists] = useState(false);
+  const [uploadingChecklistId, setUploadingChecklistId] = useState<string | null>(null);
   const [signTarget, setSignTarget] = useState<LegislativeRow | null>(null);
   const [signLevel, setSignLevel] = useState<"simple" | "advanced_native">("advanced_native");
   const [signContent, setSignContent] = useState("");
@@ -98,13 +127,65 @@ export default function LegislativoPage() {
 
   // Form
   const [numberCode, setNumberCode] = useState("");
-  const [type, setType] = useState<DbLegislativeType>("bill_project");
+  const [type, setType] = useState<DbLegislativeType>("bill_ordinary");
   const [title, setTitle] = useState("");
   const [summary, setSummary] = useState("");
   const [status, setStatus] = useState("protocol_submitted");
   const [officialSourceUrl, setOfficialSourceUrl] = useState("");
   const [isPublic, setIsPublic] = useState(true);
   const [isFeatured, setIsFeatured] = useState(false);
+
+  const openChecklistModal = async (item: LegislativeRow) => {
+    if (!organization?.id) return;
+    setChecklistTarget(item);
+    setLoadingChecklists(true);
+    try {
+      const res = await listDocumentChecklistsAction(organization.id, item.id);
+      if (res.success) {
+        setChecklists((res.data ?? []) as DocumentChecklistItem[]);
+      } else {
+        setChecklists([]);
+      }
+    } finally {
+      setLoadingChecklists(false);
+    }
+  };
+
+  const handleToggleChecklist = async (chk: DocumentChecklistItem) => {
+    if (!organization?.id) return;
+    const nextVal = !chk.is_satisfied;
+    setChecklists((prev) =>
+      prev.map((row) => (row.id === chk.id ? { ...row, is_satisfied: nextVal } : row))
+    );
+    const res = await toggleDocumentChecklistItemAction(organization.id, chk.id, nextVal);
+    if (!res.success && checklistTarget) {
+      await openChecklistModal(checklistTarget);
+    }
+  };
+
+  const handleUploadChecklistAttachment = async (chk: DocumentChecklistItem, file: File) => {
+    if (!organization?.id || !file) return;
+    setUploadingChecklistId(chk.id);
+    try {
+      const up = await uploadChamberDocument(file, organization.id, {
+        bucket: "chamber-documents",
+        folder: "anexos-regimentais",
+      });
+      if (!up.success || !up.path) {
+        setActionError(up.error || "Falha ao enviar anexo ao Storage privado.");
+        return;
+      }
+      await toggleDocumentChecklistItemAction(organization.id, chk.id, true, {
+        attachmentBucket: up.bucket,
+        attachmentPath: up.path,
+      });
+      if (checklistTarget) {
+        await openChecklistModal(checklistTarget);
+      }
+    } finally {
+      setUploadingChecklistId(null);
+    }
+  };
 
   const loadItems = useCallback(async () => {
     if (!organization?.id) {
@@ -136,13 +217,21 @@ export default function LegislativoPage() {
 
   const filteredItems = items.filter((it) => {
     const q = search.toLowerCase();
+    const spec = getDocumentMatrixSpec(it.type);
+    const itemFamily = it.document_family || spec.family;
     const matchSearch =
       !q ||
       it.number.toLowerCase().includes(q) ||
       it.title.toLowerCase().includes(q) ||
+      spec.label.toLowerCase().includes(q) ||
       (it.summary || "").toLowerCase().includes(q);
-    const matchKind = filterKind === "all" || it.type === filterKind;
-    return matchSearch && matchKind;
+    const matchFamily = filterFamily === "all" || itemFamily === filterFamily;
+    const matchKind =
+      filterKind === "all" ||
+      it.type === filterKind ||
+      (filterKind === "bill_group" &&
+        ["bill_project", "bill_ordinary", "bill_complementary", "pelom", "amendment_law"].includes(it.type));
+    return matchSearch && matchFamily && matchKind;
   });
 
   const handleCreateItem = async (e: React.FormEvent) => {
@@ -296,19 +385,11 @@ export default function LegislativoPage() {
   };
 
   const handlePrintItem = (item: LegislativeRow) => {
-    const kindLabels: Record<string, string> = {
-      bill_project: "Projeto de Lei",
-      decree: "Decreto Legislativo",
-      resolution: "Projeto de Resolução",
-      requirement: "Requerimento",
-      indication: "Indicação",
-      motion: "Moção",
-      amendment: "Emenda",
-    };
+    const spec = getDocumentMatrixSpec(item.type);
     openOfficialDocumentPrintView({
       title: item.title,
       number: item.number,
-      kindLabel: kindLabels[item.type] || "Propositura Legislativa",
+      kindLabel: spec.label,
       content: item.content?.trim() || item.summary || item.title,
       legislatorName: item.authorship || defaultAuthor,
       institutionName: parliamentaryProfile?.chamber_name || organization?.name || "Câmara Municipal",
@@ -317,24 +398,27 @@ export default function LegislativoPage() {
   };
 
   const getKindBadge = (itemType: DbLegislativeType) => {
-    switch (itemType) {
-      case "bill_project":
-        return <Badge variant="green">Projeto de Lei</Badge>;
-      case "decree":
-        return <Badge variant="green">Decreto Legislativo</Badge>;
-      case "resolution":
-        return <Badge variant="blue">Resolução</Badge>;
-      case "requirement":
-        return <Badge variant="blue">Requerimento</Badge>;
-      case "indication":
-        return <Badge variant="amber">Indicação</Badge>;
-      case "motion":
-        return <Badge variant="neutral">Moção</Badge>;
-      case "amendment":
-        return <Badge variant="red">Emenda</Badge>;
-      default:
-        return <Badge variant="neutral">{itemType}</Badge>;
-    }
+    const spec = getDocumentMatrixSpec(itemType);
+    const variant =
+      spec.family === "propositura"
+        ? spec.quorum === "dois_tercos"
+          ? "red"
+          : spec.quorum === "maioria_absoluta"
+            ? "blue"
+            : "green"
+        : spec.family === "despacho_comissao"
+          ? "amber"
+          : spec.family === "ato_administrativo"
+            ? "neutral"
+            : "blue";
+    return (
+      <div className="space-y-0.5">
+        <Badge variant={variant}>{spec.shortTag} · {spec.label}</Badge>
+        <div className="text-[10px] text-muted">
+          {spec.turns} turno(s) · {QUORUM_LABELS[spec.quorum]}
+        </div>
+      </div>
+    );
   };
 
   const getStatusBadge = (st: string) => {
@@ -373,9 +457,16 @@ export default function LegislativoPage() {
         { label: "Atuação Legislativa", current: true },
       ]}
       topbarActions={
-        <Button variant="primary" size="sm" onClick={() => setIsNewModalOpen(true)}>
-          <Plus className="h-4 w-4 mr-1" /> Nova Propositura
-        </Button>
+        <div className="flex items-center gap-2">
+          <Link href="/legislativo/importar-pdf">
+            <Button variant="outline" size="sm">
+              Importar PDF (IA)
+            </Button>
+          </Link>
+          <Button variant="primary" size="sm" onClick={() => setIsNewModalOpen(true)}>
+            <Plus className="h-4 w-4 mr-1" /> Nova Propositura
+          </Button>
+        </div>
       }
     >
       <div className="space-y-6">
@@ -388,6 +479,36 @@ export default function LegislativoPage() {
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+            <Link
+              href="/legislativo/importar-pdf"
+              className="px-2.5 py-1 rounded border border-green/40 bg-mint/40 hover:bg-mint/70 font-semibold text-tag-greenText whitespace-nowrap"
+            >
+              Importar PDF (IA)
+            </Link>
+            <Link
+              href="/legislativo/vereadores"
+              className="px-2.5 py-1 rounded border border-green/40 bg-card hover:bg-mint/40 font-semibold text-green whitespace-nowrap"
+            >
+              Vereadores & Mesa
+            </Link>
+            <Link
+              href="/legislativo/plenario"
+              className="px-2.5 py-1 rounded border border-green/40 bg-card hover:bg-mint/40 font-semibold text-green whitespace-nowrap"
+            >
+              Plenário & Telões
+            </Link>
+            <Link
+              href="/legislativo/livros"
+              className="px-2.5 py-1 rounded border border-green/40 bg-card hover:bg-mint/40 font-semibold text-green whitespace-nowrap"
+            >
+              Livros & Autógrafos
+            </Link>
+            <Link
+              href="/normas"
+              className="px-2.5 py-1 rounded border border-blue/30 bg-card hover:bg-blue/10 font-semibold text-blue whitespace-nowrap"
+            >
+              LOM & Regimento
+            </Link>
             <Link
               href="/legislativo/destinatarios"
               className="px-2.5 py-1 rounded border border-line bg-card hover:bg-paper font-semibold text-ink whitespace-nowrap"
@@ -446,28 +567,38 @@ export default function LegislativoPage() {
             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-line text-xs">
               <FilterChip
                 label={`Todas (${items.length})`}
-                active={filterKind === "all"}
-                onClick={() => setFilterKind("all")}
+                active={filterFamily === "all" && filterKind === "all"}
+                onClick={() => {
+                  setFilterFamily("all");
+                  setFilterKind("all");
+                }}
               />
+              {(Object.keys(DOCUMENT_FAMILY_LABELS) as DocumentFamily[]).map((fam) => (
+                <FilterChip
+                  key={fam}
+                  label={DOCUMENT_FAMILY_LABELS[fam]}
+                  active={filterFamily === fam}
+                  onClick={() => {
+                    setFilterFamily(fam);
+                    setFilterKind("all");
+                  }}
+                />
+              ))}
               <FilterChip
-                label="Projetos / PDL"
-                active={filterKind === "bill_project"}
-                onClick={() => setFilterKind("bill_project")}
+                label="PL / PLC / PELOM"
+                active={filterKind === "bill_group"}
+                onClick={() => {
+                  setFilterFamily("all");
+                  setFilterKind(filterKind === "bill_group" ? "all" : "bill_group");
+                }}
               />
               <FilterChip
                 label="Requerimentos"
                 active={filterKind === "requirement"}
-                onClick={() => setFilterKind("requirement")}
-              />
-              <FilterChip
-                label="Indicações"
-                active={filterKind === "indication"}
-                onClick={() => setFilterKind("indication")}
-              />
-              <FilterChip
-                label="Moções"
-                active={filterKind === "motion"}
-                onClick={() => setFilterKind("motion")}
+                onClick={() => {
+                  setFilterFamily("all");
+                  setFilterKind(filterKind === "requirement" ? "all" : "requirement");
+                }}
               />
             </div>
           </CardContent>
@@ -555,6 +686,15 @@ export default function LegislativoPage() {
                             </button>
                             <button
                               type="button"
+                              onClick={() => openChecklistModal(item)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold border border-line bg-paper text-ink hover:bg-card transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                              title="Checklist regimental e anexos privados"
+                            >
+                              <CheckSquare className="h-3 w-3 text-blue shrink-0" />
+                              Anexos
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => {
                                 setSignTarget(item);
                                 setSignLevel("advanced_native");
@@ -629,22 +769,34 @@ export default function LegislativoPage() {
               />
             </div>
             <div>
-              <label className="font-semibold block mb-1">Tipo de Matéria *</label>
+              <label className="font-semibold block mb-1">Tipo de Documento / Matéria (Matriz LOM & RI) *</label>
               <Select
                 value={type}
                 onChange={(e) => setType(e.target.value as DbLegislativeType)}
-                options={[
-                  { value: "bill_project", label: "Projeto de Lei (PL)" },
-                  { value: "decree", label: "Decreto Legislativo (PDL)" },
-                  { value: "resolution", label: "Projeto de Resolução" },
-                  { value: "requirement", label: "Requerimento" },
-                  { value: "indication", label: "Indicação" },
-                  { value: "motion", label: "Moção" },
-                  { value: "amendment", label: "Emenda" },
-                ]}
+                options={DOCUMENT_MATRIX.map((spec) => ({
+                  value: spec.type,
+                  label: `[${spec.shortTag}] ${spec.label}`,
+                }))}
               />
             </div>
           </div>
+
+          {(() => {
+            const spec = getDocumentMatrixSpec(type);
+            return (
+              <div className="rounded-lg border border-green/25 bg-mint/20 p-2.5 space-y-1 text-[11px]">
+                <div className="font-semibold text-ink">
+                  {spec.familyLabel} · {spec.turns} turno(s) · Quórum: {spec.quorumLabel} · Comissão: {spec.commissionDeadlineDays}d
+                </div>
+                <div className="text-muted">Base: {spec.legalBasis}</div>
+                {spec.defaultChecklists.length > 0 && (
+                  <div className="text-tag-greenText font-medium">
+                    Checklist automático ao salvar: {spec.defaultChecklists.map((c) => c.label).join(" | ")}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -831,15 +983,10 @@ export default function LegislativoPage() {
               <Select
                 value={editType}
                 onChange={(e) => setEditType(e.target.value as DbLegislativeType)}
-                options={[
-                  { value: "bill_project", label: "Projeto de Lei (PL)" },
-                  { value: "decree", label: "Decreto Legislativo (PDL)" },
-                  { value: "resolution", label: "Projeto de Resolução" },
-                  { value: "requirement", label: "Requerimento" },
-                  { value: "indication", label: "Indicação" },
-                  { value: "motion", label: "Moção" },
-                  { value: "amendment", label: "Emenda" },
-                ]}
+                options={DOCUMENT_MATRIX.map((spec) => ({
+                  value: spec.type,
+                  label: `[${spec.shortTag}] ${spec.label}`,
+                }))}
               />
             </div>
           </div>
@@ -907,6 +1054,105 @@ export default function LegislativoPage() {
             </Button>
           </div>
         </form>
+      </Modal>
+
+      {/* Modal Checklist Regimental e Anexos Privados */}
+      <Modal
+        isOpen={Boolean(checklistTarget)}
+        onClose={() => setChecklistTarget(null)}
+        title={`Checklist & Anexos — ${checklistTarget?.number ?? ""}`}
+        description={
+          checklistTarget
+            ? `${getDocumentMatrixSpec(checklistTarget.type).label} · ${getDocumentMatrixSpec(checklistTarget.type).legalBasis}`
+            : undefined
+        }
+      >
+        <div className="space-y-3 text-xs">
+          {loadingChecklists ? (
+            <SkeletonLoader variant="table-row" count={3} />
+          ) : checklists.length === 0 ? (
+            <div className="p-4 rounded-lg border border-line bg-paper text-muted text-center">
+              Este documento ainda não possui requisitos cadastrados no checklist. Salve ou edite o documento pela Matriz LOM/RI para gerar os requisitos automaticamente.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {checklists.map((chk) => (
+                <div
+                  key={chk.id}
+                  className="p-3 rounded-lg border border-line bg-paper/40 flex flex-col gap-2"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <label className="flex items-start gap-2 cursor-pointer flex-1">
+                      <input
+                        type="checkbox"
+                        checked={chk.is_satisfied}
+                        onChange={() => handleToggleChecklist(chk)}
+                        className="mt-0.5 accent-[#176B52]"
+                      />
+                      <div>
+                        <div className="font-semibold text-ink">
+                          {chk.label}{" "}
+                          {chk.is_required && (
+                            <span className="text-[10px] text-red font-bold">(Obrigatório)</span>
+                          )}
+                        </div>
+                        {chk.legal_basis && (
+                          <div className="text-[11px] text-muted">{chk.legal_basis}</div>
+                        )}
+                      </div>
+                    </label>
+                    <Badge variant={chk.is_satisfied ? "green" : "amber"}>
+                      {chk.is_satisfied ? "Conferido" : "Pendente"}
+                    </Badge>
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pl-6 pt-1 border-t border-line/60">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-green font-semibold cursor-pointer hover:underline">
+                      <Paperclip className="h-3.5 w-3.5" />
+                      <span>
+                        {uploadingChecklistId === chk.id
+                          ? "Enviando ao bucket privado..."
+                          : chk.attachment_path
+                            ? "Substituir arquivo anexo"
+                            : "Anexar PDF/Documento (Storage Privado)"}
+                      </span>
+                      <input
+                        type="file"
+                        accept=".pdf,image/*,.docx,.txt"
+                        className="hidden"
+                        disabled={uploadingChecklistId === chk.id}
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) void handleUploadChecklistAttachment(chk, f);
+                        }}
+                      />
+                    </label>
+
+                    {chk.attachment_path && chk.attachment_bucket && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const signed = await getSignedDocumentUrl(
+                            chk.attachment_bucket as PrivateDocumentBucket,
+                            chk.attachment_path!
+                          );
+                          if (signed.success && signed.signedUrl) {
+                            window.open(signed.signedUrl, "_blank", "noopener,noreferrer");
+                          } else {
+                            setActionError(signed.error || "Não foi possível abrir o anexo.");
+                          }
+                        }}
+                        className="text-[11px] text-blue font-semibold hover:underline cursor-pointer"
+                      >
+                        Abrir Anexo (Link Assinado)
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </Modal>
     </ClientShell>
   );

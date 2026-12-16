@@ -22,28 +22,15 @@ import type {
   PublicLegislativeItem,
 } from "@/lib/portal/public-portal";
 import { safeHttpUrl } from "@/lib/security/sanitize";
+import { getDocumentMatrixSpec } from "@/lib/legislative/document-matrix";
 
 export function formatLegislativeCode(item: Pick<PublicLegislativeItem, "type" | "number">): string {
   const num = item.number.trim();
-  if (/^(PL|PDL|PR|REQ|IND|MO[ÇC][ÃA]O|EI|EMENDA)\b/i.test(num)) {
+  if (/^(PL|PLO|PLC|PELOM|PDL|PR|REQ|IND|MO[ÇC][ÃA]O|EI|EMENDA|UP|HONRA|CONC)\b/i.test(num)) {
     return num;
   }
-  switch (item.type) {
-    case "indication":
-      return `IND ${num}`;
-    case "requirement":
-      return `REQ ${num}`;
-    case "motion":
-      return `MOÇÃO ${num}`;
-    case "decree":
-      return `PDL ${num}`;
-    case "resolution":
-      return `PR ${num}`;
-    case "amendment":
-      return `EMENDA ${num}`;
-    default:
-      return `PL ${num}`;
-  }
+  const tag = getDocumentMatrixSpec(item.type).shortTag;
+  return `${tag} ${num}`;
 }
 
 export function getLegislativeStatusBadge(status: string): {

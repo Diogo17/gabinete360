@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { createClient as createAdminSupabase } from '@supabase/supabase-js';
 import { z } from 'zod';
 import { createClient } from '@/lib/supabase/server';
 import { computeDocumentHash } from '@/lib/signature/orchestrator';
@@ -159,6 +160,21 @@ export async function GET(
 
     const requiredLevel = (policyRow?.required_level || 'advanced_native') as SignatureLevel;
 
+    const firstArtifact = artifacts?.[0] ?? null;
+    let artifactSignedUrl: string | null = null;
+    if (firstArtifact?.signed_file_id && String(firstArtifact.signed_file_id).startsWith('signed-artifacts/')) {
+      const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+      if (url && key) {
+        const storagePath = String(firstArtifact.signed_file_id).slice('signed-artifacts/'.length);
+        const adminClient = createAdminSupabase(url, key);
+        const { data: signed } = await adminClient.storage
+          .from('signed-artifacts')
+          .createSignedUrl(storagePath, 900);
+        artifactSignedUrl = signed?.signedUrl ?? null;
+      }
+    }
+
     return NextResponse.json({
       request: {
         ...requestRow,
@@ -184,7 +200,8 @@ export async function GET(
       participants: participantList,
       currentUserParticipant: userParticipant,
       canSign: Boolean(isOpenStatus && integrityValid && hasPendingTurn),
-      artifact: artifacts?.[0] ?? null,
+      artifact: firstArtifact,
+      artifactSignedUrl,
       auditEvents: auditEvents ?? [],
     });
   } catch {

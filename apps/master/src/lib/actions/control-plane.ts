@@ -205,7 +205,9 @@ export async function listTenantsWithDetailsAction() {
     cpQuery<any[]>(adminClient, "tenant_domains", (t) => t.select("*").order("created_at", { ascending: false })),
     cpQuery<any[]>(adminClient, "tenant_subscriptions", (t) => t.select("*")),
     cpQuery<any[]>(adminClient, "platform_plans", (t) => t.select("*")),
-    adminClient.from("organizations").select("id, platform_tenant_id, municipality, state"),
+    adminClient
+      .from("organizations")
+      .select("id, name, platform_tenant_id, parent_chamber_org_id, municipality, state"),
   ]);
 
   if (tenantsRes.error) {
@@ -228,16 +230,23 @@ export async function listTenantsWithDetailsAction() {
 
   const planById = new Map((plansRes.data ?? []).map((p: any) => [p.id, p]));
   const subByTenant = new Map((subsRes.data ?? []).map((s: any) => [s.tenant_id, s]));
-  const orgByTenant = new Map(((orgsRes.data ?? []) as any[]).map((o) => [o.platform_tenant_id, o]));
+  const orgRows = (orgsRes.data ?? []) as any[];
+  const orgByTenant = new Map(orgRows.map((o) => [o.platform_tenant_id, o]));
+  const orgById = new Map(orgRows.map((o) => [o.id, o]));
 
   const items = (tenantsRes.data ?? []).map((t: any) => {
     const sub = subByTenant.get(t.id);
     const plan = sub ? planById.get(sub.plan_id) : null;
     const org = orgByTenant.get(t.id);
+    const parentChamberOrg = org?.parent_chamber_org_id
+      ? orgById.get(org.parent_chamber_org_id)
+      : null;
     return {
       ...t,
       city: org?.municipality || "",
       state: org?.state || "",
+      parent_chamber_org_id: org?.parent_chamber_org_id || null,
+      parent_chamber_name: parentChamberOrg?.name || null,
       plan_key: plan?.plan_key || (t.customer_type === "municipal_chamber" ? "chamber" : "pro"),
       contacts: contactsByTenant.get(t.id) ?? [],
       domains: domainsByTenant.get(t.id) ?? [],
@@ -251,6 +260,9 @@ type CreateTenantInput = {
   name: string;
   slug: string;
   customer_type: "individual_cabinet" | "municipal_chamber";
+  parent_chamber_org_id?: string | null;
+  seat_number?: number | null;
+  birth_date?: string | null;
   legal_name?: string;
   city?: string;
   state?: string;
@@ -374,19 +386,56 @@ export async function createTenantAction(input: CreateTenantInput) {
   const orgKind = parsed.data.customer_type === "municipal_chamber" ? "chamber" : "individual";
   const newTenantId = randomUUID();
 
+  let parentChamberOrg: {
+    id: string;
+    name: string;
+    platform_tenant_id: string | null;
+    municipality: string | null;
+    state: string | null;
+  } | null = null;
+
+  if (orgKind === "individual") {
+    const chamberOrgId = input.parent_chamber_org_id?.trim() || "";
+    if (!UUID_REGEX.test(chamberOrgId)) {
+      return {
+        success: false as const,
+        error: "Todo vereador/gabinete individual deve ser obrigatoriamente vinculado a uma Câmara Municipal.",
+      };
+    }
+    const { data: chamberRow } = await adminClient
+      .from("organizations")
+      .select("id, name, kind, platform_tenant_id, municipality, state")
+      .eq("id", chamberOrgId)
+      .maybeSingle();
+
+    if (!chamberRow || chamberRow.kind !== "chamber") {
+      return {
+        success: false as const,
+        error: "A Câmara Municipal informada para vínculo não foi localizada ou não é do tipo Câmara.",
+      };
+    }
+    parentChamberOrg = chamberRow;
+  }
+
   // 1. Cria organização + defaults operacionais (workspace, categorias e portal público)
   const cleanLegislatorName =
     input.parliamentarian_name?.trim() || parsed.data.contact_name || parsed.data.name;
+  const resolvedCity = parsed.data.city || parentChamberOrg?.municipality || null;
+  const resolvedState = parsed.data.state
+    ? parsed.data.state.toUpperCase()
+    : parentChamberOrg?.state || null;
+
   const { data: orgRow, error: orgErr } = await adminClient
     .from("organizations")
     .insert({
       platform_tenant_id: newTenantId,
+      parent_chamber_org_id: parentChamberOrg?.id ?? null,
       name: parsed.data.name,
       slug: cleanSlug,
       kind: orgKind,
       status: "active",
-      municipality: parsed.data.city || null,
-      state: parsed.data.state ? parsed.data.state.toUpperCase() : null,
+      municipality: resolvedCity,
+      state: resolvedState,
       parliamentarian_name: cleanLegislatorName,
     })
     .select("id")
@@ -404,14 +453,38 @@ export async function createTenantAction(input: CreateTenantInput) {
     name: parsed.data.name,
     slug: cleanSlug,
     kind: orgKind,
-    municipality: parsed.data.city || null,
-    state: parsed.data.state || null,
+    municipality: resolvedCity,
+    state: resolvedState,
     parliamentarianName: cleanLegislatorName,
     party: input.party || null,
-    chamberName: input.chamber_name || null,
+    chamberName: input.chamber_name || parentChamberOrg?.name || null,
     portalEnabled: input.portal_enabled ?? true,
     portalSlug: cleanSlug,
   });
+
+  // Se for nova Câmara Municipal, garante Legislatura ativa 2025-2028
+  if (orgKind === "chamber") {
+    const { data: chamberWs } = await adminClient
+      .from("workspaces")
+      .select("id")
+      .eq("organization_id", orgRow.id)
+      .order("created_at", { ascending: true })
+      .limit(1)
+      .maybeSingle();
+
+    await adminClient.from("chamber_legislatures").upsert(
+      {
+        chamber_organization_id: orgRow.id,
+        workspace_id: chamberWs?.id ?? null,
+        name: "Legislatura 2025–2028",
+        starts_on: "2025-01-01",
+        ends_on: "2028-12-31",
+        total_seats: 15,
+        status: "active",
+      },
+      { onConflict: "chamber_organization_id,name" }
+    );
+  }
 
   // 2. Registra tenant no Control Plane
   const tenantRes = await cpQuery<any>(adminClient, "platform_tenants", (t) =>
@@ -425,6 +498,7 @@ export async function createTenantAction(input: CreateTenantInput) {
         lifecycle_state: "ready",
         legal_name: parsed.data.legal_name || parsed.data.name,
         external_runtime_org_id: orgRow.id,
+        parent_chamber_tenant_id: parentChamberOrg?.platform_tenant_id ?? null,
         runtime_project_ref: process.env.NEXT_PUBLIC_SUPABASE_URL?.match(/https:\/\/([^.]+)/)?.[1] || "supabase-runtime",
         created_by: admin.id,
       })
@@ -469,6 +543,8 @@ export async function createTenantAction(input: CreateTenantInput) {
 
   await syncDefaultEntitlementsForTenant(adminClient, newTenantId, planId, admin.id);
 
+  let resolvedOwnerUserId: string | null = null;
+  let resolvedOwnerStatus: "active" | "invited" = "active";
   const ownerEmail = input.owner_email?.trim().toLowerCase();
   if (ownerEmail && EMAIL_REGEX.test(ownerEmail)) {
     const ownerName = input.owner_name?.trim() || cleanLegislatorName;
@@ -501,6 +577,8 @@ export async function createTenantAction(input: CreateTenantInput) {
     }
 
     if (targetUserId) {
+      resolvedOwnerUserId = targetUserId;
+      resolvedOwnerStatus = memStatus;
       await adminClient.from("profiles").upsert({
         user_id: targetUserId,
         display_name: ownerName,
@@ -517,6 +595,63 @@ export async function createTenantAction(input: CreateTenantInput) {
         },
         { onConflict: "organization_id,user_id" }
       );
+      if (parentChamberOrg?.id) {
+        await adminClient.from("memberships").upsert(
+          {
+            organization_id: parentChamberOrg.id,
+            user_id: targetUserId,
+            role: "parliamentarian",
+            status: memStatus,
+            joined_at: memStatus === "active" ? new Date().toISOString() : null,
+          },
+          { onConflict: "organization_id,user_id" }
+        );
+      }
+    }
+  }
+
+  // Se for gabinete individual, vincula automaticamente na Legislatura ativa e em chamber_councilors da Câmara
+  if (parentChamberOrg?.id) {
+    let { data: leg } = await adminClient
+      .from("chamber_legislatures")
+      .select("id")
+      .eq("chamber_organization_id", parentChamberOrg.id)
+      .eq("status", "active")
+      .order("starts_on", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (!leg?.id) {
+      const { data: createdLeg } = await adminClient
+        .from("chamber_legislatures")
+        .insert({
+          chamber_organization_id: parentChamberOrg.id,
+          name: "Legislatura 2025–2028",
+          starts_on: "2025-01-01",
+          ends_on: "2028-12-31",
+          total_seats: 15,
+          status: "active",
+        })
+        .select("id")
+        .single();
+      leg = createdLeg;
+    }
+
+    if (leg?.id) {
+      await adminClient.from("chamber_councilors").insert({
+        chamber_organization_id: parentChamberOrg.id,
+        legislature_id: leg.id,
+        cabinet_organization_id: orgRow.id,
+        user_id: resolvedOwnerUserId,
+        seat_number: input.seat_number && input.seat_number > 0 ? input.seat_number : null,
+        full_name: (input.owner_name || cleanLegislatorName).trim(),
+        parliamentary_name: cleanLegislatorName,
+        party: input.party?.trim() || null,
+        birth_date: input.birth_date || null,
+        mandate_status: "titular",
+        is_voting_active: resolvedOwnerStatus === "active",
+        joined_on: "2025-01-01",
+      });
     }
   }
 
@@ -688,7 +823,7 @@ export async function listOrganizationsTopologyAction() {
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient } = auth.ctx;
-  const [orgsRes, workspacesRes, deptsRes, membershipsRes, tenantsRes, profilesRes, entRes] = await Promise.all([
+  const [orgsRes, workspacesRes, deptsRes, membershipsRes, tenantsRes, profilesRes, entRes, legRes, councilorsRes, mesaRes] = await Promise.all([
     adminClient.from("organizations").select("*").order("created_at", { ascending: false }),
     adminClient.from("workspaces").select("*").order("created_at", { ascending: true }),
     adminClient.from("departments").select("*").order("created_at", { ascending: true }),
@@ -702,10 +837,34 @@ export async function listOrganizationsTopologyAction() {
     cpQuery<any[]>(adminClient, "tenant_module_entitlements", (t) =>
       t.select("tenant_id, status").eq("status", "enabled")
     ),
+    adminClient.from("chamber_legislatures").select("*").eq("status", "active"),
+    adminClient.from("chamber_councilors").select("id, chamber_organization_id, cabinet_organization_id, parliamentary_name"),
+    adminClient
+      .from("chamber_mesa_terms")
+      .select("id, chamber_organization_id, councilor_id, biennium, mesa_role, starts_on, ends_on, status")
+      .eq("mesa_role", "presidente"),
   ]);
 
   if (orgsRes.error) {
     return { success: false as const, error: orgsRes.error.message };
+  }
+
+  const allOrgs = (orgsRes.data ?? []) as any[];
+  const orgById = new Map(allOrgs.map((o) => [o.id, o]));
+  const councilorsById = new Map(((councilorsRes.data ?? []) as any[]).map((c) => [c.id, c]));
+  const legByChamber = new Map(((legRes.data ?? []) as any[]).map((l) => [l.chamber_organization_id, l]));
+  const councilorCountByChamber = new Map<string, number>();
+  for (const c of (councilorsRes.data ?? []) as any[]) {
+    councilorCountByChamber.set(
+      c.chamber_organization_id,
+      (councilorCountByChamber.get(c.chamber_organization_id) ?? 0) + 1
+    );
+  }
+  const mesaByChamber = new Map<string, any[]>();
+  for (const mt of (mesaRes.data ?? []) as any[]) {
+    const arr = mesaByChamber.get(mt.chamber_organization_id) ?? [];
+    arr.push(mt);
+    mesaByChamber.set(mt.chamber_organization_id, arr);
   }
 
   const tenantByOrg = new Map(
@@ -737,7 +896,7 @@ export async function listOrganizationsTopologyAction() {
     deptByOrg.set(d.organization_id, arr);
   }
 
-  const items = ((orgsRes.data ?? []) as any[]).map((org) => {
+  const items = allOrgs.map((org) => {
     const linkedTenant = tenantByOrg.get(org.id);
     const resolvedTenantId = org.platform_tenant_id || linkedTenant?.id || null;
     const portalRow = portalByOrg.get(org.id);
@@ -747,10 +906,27 @@ export async function listOrganizationsTopologyAction() {
     const enabledEntsCount = resolvedTenantId
       ? entCountByTenant.get(resolvedTenantId) ?? DEFAULT_MODULES.length
       : DEFAULT_MODULES.length;
+    const parentChamber = org.parent_chamber_org_id ? orgById.get(org.parent_chamber_org_id) : null;
+    const leg = legByChamber.get(org.id);
+    const mesaTerms = mesaByChamber.get(org.id) ?? [];
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const activePresTerm = mesaTerms.find((m) => m.starts_on <= todayStr && m.ends_on >= todayStr);
+    const nextPresTerm = mesaTerms.find((m) => m.starts_on > todayStr);
+    const activePresCouncilor = activePresTerm ? councilorsById.get(activePresTerm.councilor_id) : null;
+    const nextPresCouncilor = nextPresTerm ? councilorsById.get(nextPresTerm.councilor_id) : null;
 
     return {
       id: org.id,
       platformTenantId: resolvedTenantId,
+      parentChamberOrgId: org.parent_chamber_org_id || null,
+      parentChamberName: parentChamber?.name || null,
+      legislatureName: leg?.name || null,
+      linkedCouncilorsCount: councilorCountByChamber.get(org.id) ?? 0,
+      totalSeats: leg?.total_seats ?? (org.kind === "chamber" ? 15 : null),
+      activePresidentName: activePresCouncilor?.parliamentary_name || null,
+      scheduledNextPresidentLabel: nextPresCouncilor
+        ? `${nextPresCouncilor.parliamentary_name} (${nextPresTerm.biennium} · início ${nextPresTerm.starts_on})`
+        : null,
       name: org.name,
       kind: org.kind === "chamber" ? "chamber" : "individual",
       slug: String(org.slug || ""),

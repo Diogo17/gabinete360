@@ -12,12 +12,19 @@ const CLIENT_ROLES = new Set([
   "staff",
   "advisor",
   "intern",
+  "owner",
+  "admin",
+  "president",
+  "mesa_secretary",
+  "session_operator",
+  "councilor",
+  "councilor_advisor",
+  "legislative_clerk",
+  "legal_counsel",
 ]);
 
 function normalizeClientRole(role?: string | null): string {
   const raw = (role || "").trim().toLowerCase();
-  if (raw === "owner") return "parliamentarian";
-  if (raw === "admin") return "chief_of_staff";
   return CLIENT_ROLES.has(raw) ? raw : "advisor";
 }
 
@@ -108,7 +115,7 @@ export async function upsertWorkspaceAction(input: {
   organizationId: string;
   name: string;
   kind: "cabinet" | "presidency" | "leadership" | "committee";
-  status: "active" | "suspended";
+  status: "active" | "inactive" | "suspended";
 }) {
   if (!UUID_REGEX.test(input.organizationId) || input.name.trim().length < 2) {
     return { success: false as const, error: "Organização ou nome do workspace inválido." };
@@ -121,7 +128,7 @@ export async function upsertWorkspaceAction(input: {
     organization_id: input.organizationId,
     name: input.name.trim(),
     kind: input.kind,
-    status: input.status,
+    status: input.status === "active" ? "active" : "inactive",
   };
 
   const query =

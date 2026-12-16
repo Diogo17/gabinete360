@@ -1,0 +1,882 @@
+"use client";
+
+import React, { useState, useEffect, useCallback, Suspense } from "react";
+import { useSearchParams } from "next/navigation";
+import { ClientShell } from "../../components/client-shell";
+import { NormMarkupRenderer } from "../../components/norm-markup-renderer";
+import {
+  createNormArticleNodeAction,
+  getNormTreeAction,
+  listNormDocumentsAction,
+  registerNormNodeAmendmentAction,
+} from "../../lib/actions/living-norms";
+import { computeWordDiffTokens } from "../../lib/legislative/version-compare";
+import type {
+  NormChangeKind,
+  NormDocument,
+  NormNode,
+} from "@gabinete360/types";
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Input,
+  Modal,
+  NoticeBanner,
+  Select,
+  SkeletonLoader,
+  Textarea,
+} from "@gabinete360/ui";
+import {
+  BookOpen,
+  CalendarClock,
+  Edit3,
+  History,
+  ListTree,
+  Plus,
+  Search,
+  Sparkles,
+} from "lucide-react";
+
+interface TimelineChangeItem {
+  version_id: string;
+  norm_node_id: string;
+  code_label: string;
+  path_breadcrumb: string;
+  change_kind: NormChangeKind;
+  amending_norm_title: string;
+  effective_date: string;
+  change_summary: string;
+  sort_order: number;
+}
+
+function getEffectiveMarkupAsOf(node: NormNode, asOfDate: string): {
+  markup: string;
+  clean: string;
+  status: string;
+} {
+  if (!asOfDate || !node.versions || node.versions.length === 0) {
+    return {
+      markup: node.consolidated_markup,
+      clean: node.clean_text,
+      status: node.status,
+    };
+  }
+  const eligible = node.versions.filter((v) => v.effective_date <= asOfDate);
+  if (eligible.length === 0) {
+    return {
+      markup: `(Dispositivo ainda não existia em ${asOfDate} — incluído posteriormente em ${node.versions[0]?.effective_date || "—"})`,
+      clean: "",
+      status: "nao_vigente",
+    };
+  }
+  const latestEligible = eligible[eligible.length - 1]!;
+  // Se a versão mais recente do banco também já estava vigente nessa data, exibe o consolidado atual completo
+  if (eligible.length === node.versions.length) {
+    return {
+      markup: node.consolidated_markup,
+      clean: node.clean_text,
+      status: node.status,
+    };
+  }
+  return {
+    markup: latestEligible.text_content,
+    clean: latestEligible.text_content.replace(/<\/?del>/g, ""),
+    status: latestEligible.change_kind === "revogacao" ? "revogado" : "vigente_na_data",
+  };
+}
+
+function NormasVivasContent() {
+  const searchParams = useSearchParams();
+  const paramDocId = searchParams.get("doc");
+  const paramNodeId = searchParams.get("node");
+
+  const [documents, setDocuments] = useState<NormDocument[]>([]);
+  const [activeDocId, setActiveDocId] = useState<string>("");
+  const [activeDoc, setActiveDoc] = useState<NormDocument | null>(null);
+  const [nodes, setNodes] = useState<NormNode[]>([]);
+  const [recentChanges, setRecentChanges] = useState<TimelineChangeItem[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [success, setSuccess] = useState<string | null>(null);
+
+  // Filters & view state
+  const [search, setSearch] = useState("");
+  const [viewMode, setViewMode] = useState<"consolidated" | "clean">("consolidated");
+  const [onlyChanged, setOnlyChanged] = useState(false);
+  const [asOfDate, setAsOfDate] = useState("");
+  const [highlightedNodeId, setHighlightedNodeId] = useState<string | null>(paramNodeId);
+
+  // Modals
+  const [amendTarget, setAmendTarget] = useState<NormNode | null>(null);
+  const [amendForm, setAmendForm] = useState({
+    changeKind: "redacao_dada" as Exclude<NormChangeKind, "original">,
+    amendingNormTitle: "",
+    effectiveDate: new Date().toISOString().slice(0, 10),
+    changeSummary: "",
+    newText: "",
+  });
+  const [savingAmend, setSavingAmend] = useState(false);
+
+  const [historyTarget, setHistoryTarget] = useState<NormNode | null>(null);
+  const [newNodeOpen, setNewNodeOpen] = useState(false);
+  const [newNodeForm, setNewNodeForm] = useState({
+    parentId: "",
+    codeLabel: "",
+    heading: "",
+    textContent: "",
+    amendingNormTitle: "",
+    effectiveDate: new Date().toISOString().slice(0, 10),
+    changeSummary: "",
+  });
+
+  const loadDocuments = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    const res = await listNormDocumentsAction();
+    if (!res.success) {
+      setError(res.error || "Não foi possível carregar as normas consolidadas.");
+      setLoading(false);
+      return;
+    }
+    const docs = res.documents ?? [];
+    setDocuments(docs);
+    const chosenId =
+      (paramDocId && docs.some((d) => d.id === paramDocId) ? paramDocId : docs[0]?.id) || "";
+    setActiveDocId(chosenId);
+  }, [paramDocId]);
+
+  useEffect(() => {
+    void loadDocuments();
+  }, [loadDocuments]);
+
+  const loadTree = useCallback(async (docId: string) => {
+    if (!docId) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await getNormTreeAction(docId);
+      if (!res.success) {
+        setError(res.error || "Falha ao carregar artigos da norma.");
+        return;
+      }
+      setActiveDoc(res.document ?? null);
+      setNodes(res.nodes ?? []);
+      setRecentChanges(res.recentChanges ?? []);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeDocId) {
+      void loadTree(activeDocId);
+    }
+  }, [activeDocId, loadTree]);
+
+  useEffect(() => {
+    if (!loading && highlightedNodeId) {
+      const el = document.getElementById(`norm-node-${highlightedNodeId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
+    }
+  }, [loading, highlightedNodeId]);
+
+  const scrollToNode = (nodeId: string) => {
+    setHighlightedNodeId(nodeId);
+    const el = document.getElementById(`norm-node-${nodeId}`);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  };
+
+  const handleApplyAmendment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!amendTarget) return;
+    setSavingAmend(true);
+    setError(null);
+    try {
+      const res = await registerNormNodeAmendmentAction({
+        normNodeId: amendTarget.id,
+        changeKind: amendForm.changeKind,
+        amendingNormTitle: amendForm.amendingNormTitle,
+        effectiveDate: amendForm.effectiveDate,
+        changeSummary: amendForm.changeSummary,
+        newText: amendForm.newText,
+      });
+      if (!res.success) {
+        setError(res.error || "Falha ao registrar alteração.");
+        return;
+      }
+      setAmendTarget(null);
+      setSuccess("Alteração consolidada com histórico riscado e registro de data.");
+      if (activeDocId) await loadTree(activeDocId);
+    } finally {
+      setSavingAmend(false);
+    }
+  };
+
+  const handleCreateNode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeDocId) return;
+    setSavingAmend(true);
+    setError(null);
+    try {
+      const res = await createNormArticleNodeAction({
+        normDocumentId: activeDocId,
+        parentId: newNodeForm.parentId || null,
+        codeLabel: newNodeForm.codeLabel,
+        heading: newNodeForm.heading,
+        textContent: newNodeForm.textContent,
+        amendingNormTitle: newNodeForm.amendingNormTitle,
+        effectiveDate: newNodeForm.effectiveDate,
+        changeSummary: newNodeForm.changeSummary,
+      });
+      if (!res.success) {
+        setError(res.error || "Não foi possível incluir o dispositivo.");
+        return;
+      }
+      setNewNodeOpen(false);
+      setNewNodeForm({
+        parentId: "",
+        codeLabel: "",
+        heading: "",
+        textContent: "",
+        amendingNormTitle: "",
+        effectiveDate: new Date().toISOString().slice(0, 10),
+        changeSummary: "",
+      });
+      setSuccess("Novo artigo incluído e consolidado na norma.");
+      await loadTree(activeDocId);
+      if (res.nodeId) setHighlightedNodeId(res.nodeId);
+    } finally {
+      setSavingAmend(false);
+    }
+  };
+
+  const structuralNodes = nodes.filter(
+    (n) => n.node_type === "titulo" || n.node_type === "capitulo" || n.node_type === "secao"
+  );
+
+  const qLower = search.trim().toLowerCase();
+  const filteredNodes = nodes.filter((n) => {
+    if (onlyChanged && n.node_type === "artigo" && n.status === "vigente") {
+      return false;
+    }
+    if (!qLower) return true;
+    return (
+      n.code_label.toLowerCase().includes(qLower) ||
+      n.heading.toLowerCase().includes(qLower) ||
+      n.path_breadcrumb.toLowerCase().includes(qLower) ||
+      n.clean_text.toLowerCase().includes(qLower) ||
+      n.consolidated_markup.toLowerCase().includes(qLower)
+    );
+  });
+
+  const articleCount = nodes.filter((n) => n.node_type === "artigo").length;
+  const changedCount = nodes.filter((n) => n.node_type === "artigo" && n.status !== "vigente").length;
+
+  const wordDiffPreview =
+    amendTarget && amendForm.changeKind !== "revogacao"
+      ? computeWordDiffTokens(amendTarget.clean_text || "", amendForm.newText || "")
+      : [];
+
+  return (
+    <ClientShell
+      breadcrumbs={[
+        { label: "Início", href: "/dashboard" },
+        { label: "Legislação Municipal & Regimento", current: true },
+      ]}
+      topbarActions={
+        <div className="flex items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => window.dispatchEvent(new CustomEvent("gabinete360:open-norm-lookup"))}
+          >
+            <Search className="h-3.5 w-3.5 mr-1" /> Busca Rápida (Ctrl+K)
+          </Button>
+          {activeDocId && (
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={() => setNewNodeOpen(true)}
+            >
+              <Plus className="h-3.5 w-3.5 mr-1" /> Incluir Artigo
+            </Button>
+          )}
+        </div>
+      }
+    >
+      <div className="space-y-4">
+        {error && (
+          <div className="p-3 rounded-lg border border-red/30 bg-red/5 text-xs text-red">{error}</div>
+        )}
+        {success && (
+          <div className="p-3 rounded-lg border border-green/30 bg-mint/40 text-xs text-green font-semibold flex items-center justify-between">
+            <span>{success}</span>
+            <button type="button" onClick={() => setSuccess(null)} className="underline cursor-pointer">
+              Fechar
+            </button>
+          </div>
+        )}
+
+        <NoticeBanner variant="institutional">
+          <strong>Leis & Regimento Vivos (Padrão Consolidação Federal / SAPL):</strong>{" "}
+          Toda alteração ou revogação preserva o texto anterior{" "}
+          <span className="line-through text-red">riscado no próprio dispositivo</span>, registra a{" "}
+          <strong>data da alteração</strong>, a <strong>norma alteradora</strong> e o{" "}
+          <strong>resumo do que mudou</strong>. Pressione <strong>Ctrl+K</strong> em qualquer tela para consultar artigos ao vivo durante o Plenário.
+        </NoticeBanner>
+
+        {/* Seletor de Norma + Barra de Controles */}
+        <Card>
+          <CardContent className="p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                {documents.map((doc) => (
+                  <button
+                    key={doc.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveDocId(doc.id);
+                      setHighlightedNodeId(null);
+                    }}
+                    className={`px-3.5 py-2 rounded-lg border text-xs font-bold transition-colors cursor-pointer ${
+                      activeDocId === doc.id
+                        ? "bg-green text-white border-green shadow-xs"
+                        : "bg-paper text-ink border-line hover:bg-card"
+                    }`}
+                  >
+                    {doc.norm_code === "LOM"
+                      ? "Lei Orgânica Municipal (LOM)"
+                      : doc.norm_code === "RI"
+                        ? "Regimento Interno (RI)"
+                        : `${doc.norm_code} nº ${doc.norm_number}/${doc.norm_year}`}
+                  </button>
+                ))}
+              </div>
+
+              {activeDoc && (
+                <div className="text-[11px] text-muted flex flex-wrap items-center gap-2">
+                  <Badge variant="green">{articleCount} artigos</Badge>
+                  <Badge variant="blue">{changedCount} com alterações/riscados</Badge>
+                  {activeDoc.last_consolidated_label && (
+                    <span>
+                      Última atualização: <strong className="text-ink">{activeDoc.last_consolidated_label}</strong>
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 pt-2 border-t border-line items-center">
+              <div className="md:col-span-5 relative">
+                <Search className="h-4 w-4 text-muted absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Filtrar artigo (Art. 52, 125-A), capítulo ou palavra..."
+                  className="h-9 w-full rounded-lg border border-line bg-surface pl-9 pr-3 text-xs text-ink focus:border-green focus:outline-none"
+                />
+              </div>
+
+              <div className="md:col-span-3 flex items-center gap-1.5 text-xs">
+                <CalendarClock className="h-3.5 w-3.5 text-muted shrink-0" />
+                <input
+                  type="date"
+                  value={asOfDate}
+                  onChange={(e) => setAsOfDate(e.target.value)}
+                  title="Viajar no tempo: ver texto como estava até esta data"
+                  className="h-9 flex-1 rounded-lg border border-line bg-surface px-2.5 text-xs text-ink"
+                />
+                {asOfDate && (
+                  <button
+                    type="button"
+                    onClick={() => setAsOfDate("")}
+                    className="text-[11px] text-green underline cursor-pointer"
+                  >
+                    Hoje
+                  </button>
+                )}
+              </div>
+
+              <div className="md:col-span-4 flex flex-wrap items-center justify-end gap-1.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setOnlyChanged((p) => !p)}
+                  className={`px-2.5 py-1.5 rounded-md border font-semibold cursor-pointer ${
+                    onlyChanged
+                      ? "bg-tag-amberBg border-gold/40 text-tag-amberText"
+                      : "bg-paper border-line text-ink hover:bg-card"
+                  }`}
+                >
+                  Só Alterados ({changedCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("consolidated")}
+                  className={`px-2.5 py-1.5 rounded-md border font-semibold cursor-pointer ${
+                    viewMode === "consolidated"
+                      ? "bg-mint/50 border-green text-tag-greenText"
+                      : "bg-paper border-line text-muted"
+                  }`}
+                >
+                  Texto c/ Riscados
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode("clean")}
+                  className={`px-2.5 py-1.5 rounded-md border font-semibold cursor-pointer ${
+                    viewMode === "clean"
+                      ? "bg-mint/50 border-green text-tag-greenText"
+                      : "bg-paper border-line text-muted"
+                  }`}
+                >
+                  Texto Limpo
+                </button>
+              </div>
+            </div>
+          </CardContent>
+        </Card>
+
+        {loading ? (
+          <SkeletonLoader variant="card" count={4} />
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* Esquerda: Índice Estrutural */}
+            <Card className="lg:col-span-3 lg:sticky lg:top-20 max-h-[75vh] flex flex-col">
+              <CardHeader className="py-3 border-b border-line">
+                <CardTitle className="text-xs flex items-center gap-1.5">
+                  <ListTree className="h-3.5 w-3.5 text-green" /> Estrutura da Norma ({structuralNodes.length})
+                </CardTitle>
+              </CardHeader>
+              <div className="overflow-y-auto p-2 space-y-1 text-[11px]">
+                {structuralNodes.map((sn) => (
+                  <button
+                    key={sn.id}
+                    type="button"
+                    onClick={() => scrollToNode(sn.id)}
+                    className={`w-full text-left px-2 py-1.5 rounded hover:bg-mint/30 transition-colors cursor-pointer ${
+                      sn.node_type === "titulo"
+                        ? "font-bold text-ink"
+                        : sn.node_type === "capitulo"
+                          ? "pl-4 font-semibold text-ink/90"
+                          : "pl-6 text-muted"
+                    }`}
+                  >
+                    <div className="truncate">{sn.code_label}</div>
+                    {sn.heading && <div className="text-[10px] text-muted truncate">{sn.heading}</div>}
+                  </button>
+                ))}
+              </div>
+            </Card>
+
+            {/* Centro: Artigos Consolidados */}
+            <div className="lg:col-span-6 space-y-3">
+              {activeDoc && (
+                <div className="rounded-xl border border-line bg-card p-4">
+                  <div className="flex items-center gap-2 text-xs text-green font-bold">
+                    <BookOpen className="h-4 w-4" />
+                    <span>{activeDoc.norm_code}</span>
+                  </div>
+                  <h2 className="font-heading text-base font-bold text-ink mt-1">{activeDoc.title}</h2>
+                  {activeDoc.subtitle && (
+                    <p className="text-xs text-muted mt-0.5">{activeDoc.subtitle}</p>
+                  )}
+                </div>
+              )}
+
+              {filteredNodes.length === 0 ? (
+                <Card className="p-8 text-center text-xs text-muted">
+                  Nenhum dispositivo encontrado para os filtros aplicados.
+                </Card>
+              ) : (
+                filteredNodes.map((n) => {
+                  const isHighlighted = highlightedNodeId === n.id;
+
+                  if (n.node_type !== "artigo") {
+                    return (
+                      <div
+                        key={n.id}
+                        id={`norm-node-${n.id}`}
+                        className={`rounded-lg border px-4 py-2.5 ${
+                          n.node_type === "titulo"
+                            ? "bg-green/10 border-green/30 mt-4"
+                            : n.node_type === "capitulo"
+                              ? "bg-paper border-line mt-2"
+                              : "bg-paper/40 border-line/70"
+                        }`}
+                      >
+                        <div className="font-heading font-bold text-xs text-ink">{n.code_label}</div>
+                        {n.heading && (
+                          <div className="text-[11px] font-semibold text-muted">{n.heading}</div>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  const effective = getEffectiveMarkupAsOf(n, asOfDate);
+
+                  return (
+                    <Card
+                      key={n.id}
+                      id={`norm-node-${n.id}`}
+                      className={`transition-all ${
+                        isHighlighted
+                          ? "ring-2 ring-green border-green bg-mint/10"
+                          : n.status === "revogado"
+                            ? "border-red/25 bg-red/5"
+                            : ""
+                      }`}
+                    >
+                      <CardContent className="p-4 space-y-2.5">
+                        <div className="flex flex-wrap items-start justify-between gap-2 pb-2 border-b border-line/70">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-heading font-bold text-sm text-ink">
+                                {n.code_label}
+                              </span>
+                              {n.status === "alterado" && <Badge variant="blue">Alterado</Badge>}
+                              {n.status === "incluido" && <Badge variant="green">Incluído</Badge>}
+                              {n.status === "revogado" && <Badge variant="red">Revogado</Badge>}
+                              {n.status === "suspenso_adi" && <Badge variant="amber">Suspenso ADI</Badge>}
+                            </div>
+                            <div className="text-[10px] text-muted mt-0.5">{n.path_breadcrumb}</div>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-7 text-[11px]"
+                              onClick={() => setHistoryTarget(n)}
+                            >
+                              <History className="h-3 w-3 mr-1" /> Histórico ({n.versions?.length || 1})
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-7 text-[11px] border-green/40 text-green"
+                              onClick={() => {
+                                setAmendTarget(n);
+                                setAmendForm({
+                                  changeKind: "redacao_dada",
+                                  amendingNormTitle: "",
+                                  effectiveDate: new Date().toISOString().slice(0, 10),
+                                  changeSummary: "",
+                                  newText: n.clean_text || "",
+                                });
+                              }}
+                            >
+                              <Edit3 className="h-3 w-3 mr-1" /> Alterar / Revogar
+                            </Button>
+                          </div>
+                        </div>
+
+                        {n.last_change_norm && (
+                          <div className="rounded border border-blue/25 bg-blue/5 px-2.5 py-1.5 text-[11px] text-ink">
+                            <strong className="text-blue">
+                              Alteração ({n.last_change_date || "data histórica"}):
+                            </strong>{" "}
+                            {n.last_change_norm}
+                            {n.last_change_summary ? ` — ${n.last_change_summary}` : ""}
+                          </div>
+                        )}
+
+                        <NormMarkupRenderer
+                          markup={effective.markup}
+                          cleanText={effective.clean}
+                          mode={viewMode}
+                        />
+                      </CardContent>
+                    </Card>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Direita: Diário Cronológico de Alterações */}
+            <Card className="lg:col-span-3 lg:sticky lg:top-20 max-h-[75vh] flex flex-col">
+              <CardHeader className="py-3 border-b border-line">
+                <CardTitle className="text-xs flex items-center gap-1.5">
+                  <Sparkles className="h-3.5 w-3.5 text-blue" /> Diário de Alterações ({recentChanges.length})
+                </CardTitle>
+              </CardHeader>
+              <div className="overflow-y-auto p-2.5 space-y-2 text-[11px]">
+                {recentChanges.length === 0 ? (
+                  <div className="p-4 text-center text-muted">
+                    Nenhuma alteração registrada ainda.
+                  </div>
+                ) : (
+                  recentChanges.map((chg) => (
+                    <button
+                      key={chg.version_id}
+                      type="button"
+                      onClick={() => scrollToNode(chg.norm_node_id)}
+                      className="w-full text-left p-2.5 rounded-lg border border-line bg-paper/40 hover:bg-mint/30 space-y-1 cursor-pointer transition-colors"
+                    >
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-bold text-ink">{chg.code_label}</span>
+                        <Badge
+                          variant={
+                            chg.change_kind === "revogacao"
+                              ? "red"
+                              : chg.change_kind === "inclusao"
+                                ? "green"
+                                : "blue"
+                          }
+                        >
+                          {chg.effective_date}
+                        </Badge>
+                      </div>
+                      <div className="font-medium text-blue line-clamp-2">{chg.amending_norm_title}</div>
+                      {chg.change_summary && (
+                        <div className="text-[10px] text-muted line-clamp-2">{chg.change_summary}</div>
+                      )}
+                    </button>
+                  ))
+                )}
+              </div>
+            </Card>
+          </div>
+        )}
+      </div>
+
+      {/* Modal: Registrar Alteração / Revogação com Word-Diff Riscado Ao Vivo */}
+      <Modal
+        isOpen={Boolean(amendTarget)}
+        onClose={() => setAmendTarget(null)}
+        title={`Consolidar Alteração — ${amendTarget?.code_label ?? ""}`}
+        description="O texto anterior permanecerá visível e riscado no corpo da norma, acompanhado da data, norma alteradora e o que mudou."
+        size="lg"
+      >
+        <form onSubmit={handleApplyAmendment} className="space-y-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Select
+              label="Tipo de Modificação *"
+              value={amendForm.changeKind}
+              onChange={(e) =>
+                setAmendForm({
+                  ...amendForm,
+                  changeKind: e.target.value as Exclude<NormChangeKind, "original">,
+                })
+              }
+              options={[
+                { value: "redacao_dada", label: "Nova Redação (risca anterior)" },
+                { value: "inclusao", label: "Acréscimo / Inclusão no Artigo" },
+                { value: "revogacao", label: "Revogação Total (risca tudo)" },
+                { value: "suspensao_adi", label: "Suspensão Judicial / ADI" },
+              ]}
+            />
+            <Input
+              label="Norma Alteradora *"
+              placeholder="Ex.: Emenda à LOM nº 23/2026 ou Resolução nº 3/2026"
+              value={amendForm.amendingNormTitle}
+              onChange={(e) => setAmendForm({ ...amendForm, amendingNormTitle: e.target.value })}
+              required
+            />
+            <Input
+              label="Data da Alteração *"
+              type="date"
+              value={amendForm.effectiveDate}
+              onChange={(e) => setAmendForm({ ...amendForm, effectiveDate: e.target.value })}
+              required
+            />
+          </div>
+
+          <Input
+            label="O que foi alterado (Resumo para o Diário de Alterações) *"
+            placeholder="Ex.: Alterou prazo de resposta de requerimentos para 10 dias úteis."
+            value={amendForm.changeSummary}
+            onChange={(e) => setAmendForm({ ...amendForm, changeSummary: e.target.value })}
+            required
+          />
+
+          {amendForm.changeKind !== "revogacao" && (
+            <>
+              <div>
+                <label className="font-semibold block mb-1">Novo Texto Consolidado *</label>
+                <Textarea
+                  rows={6}
+                  value={amendForm.newText}
+                  onChange={(e) => setAmendForm({ ...amendForm, newText: e.target.value })}
+                  required
+                />
+              </div>
+
+              {/* Preview Word-by-Word LCS */}
+              <div className="rounded-lg border border-line bg-paper/50 p-3 space-y-1.5">
+                <div className="text-[11px] font-bold text-ink">
+                  Pré-visualização Comparativa (Riscado = Removido | Verde = Adicionado):
+                </div>
+                <div className="text-xs leading-relaxed whitespace-pre-wrap">
+                  {wordDiffPreview.map((tok, i) =>
+                    tok.kind === "removed" ? (
+                      <del key={i} className="line-through text-red bg-red/10 px-0.5 rounded-sm">
+                        {tok.text}
+                      </del>
+                    ) : tok.kind === "added" ? (
+                      <ins key={i} className="no-underline bg-mint/60 text-tag-greenText font-semibold px-0.5 rounded-sm">
+                        {tok.text}
+                      </ins>
+                    ) : (
+                      <React.Fragment key={i}>{tok.text}</React.Fragment>
+                    )
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setAmendTarget(null)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary" disabled={savingAmend}>
+              {savingAmend ? "Consolidando..." : "Publicar Alteração com Riscado"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Histórico de Versões do Artigo */}
+      <Modal
+        isOpen={Boolean(historyTarget)}
+        onClose={() => setHistoryTarget(null)}
+        title={`Histórico Temporal — ${historyTarget?.code_label ?? ""}`}
+        description={historyTarget?.path_breadcrumb}
+        size="lg"
+      >
+        <div className="space-y-3 text-xs max-h-[65vh] overflow-y-auto">
+          {(historyTarget?.versions ?? []).map((v, idx) => {
+            const isLatest = idx === (historyTarget?.versions?.length || 1) - 1;
+            return (
+              <div
+                key={v.id}
+                className={`rounded-lg border p-3 space-y-1.5 ${
+                  isLatest ? "border-green/40 bg-mint/20" : "border-line bg-paper/40"
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-bold text-ink">
+                    Versão {v.version_order} — {v.amending_norm_title}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Badge variant={isLatest ? "green" : "neutral"}>{v.effective_date}</Badge>
+                    <Badge variant={v.change_kind === "revogacao" ? "red" : "blue"}>{v.change_kind}</Badge>
+                  </div>
+                </div>
+                {v.change_summary && (
+                  <div className="text-[11px] text-muted">
+                    <strong>O que mudou:</strong> {v.change_summary}
+                  </div>
+                )}
+                <NormMarkupRenderer
+                  markup={v.text_content}
+                  mode={isLatest ? "consolidated" : "clean"}
+                  className={!isLatest ? "line-through text-muted" : ""}
+                />
+              </div>
+            );
+          })}
+        </div>
+      </Modal>
+
+      {/* Modal: Incluir Novo Artigo / Dispositivo */}
+      <Modal
+        isOpen={newNodeOpen}
+        onClose={() => setNewNodeOpen(false)}
+        title="Incluir Novo Artigo / Dispositivo na Norma"
+      >
+        <form onSubmit={handleCreateNode} className="space-y-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              label="Identificação do Artigo *"
+              placeholder="Ex.: Art. 125-B"
+              value={newNodeForm.codeLabel}
+              onChange={(e) => setNewNodeForm({ ...newNodeForm, codeLabel: e.target.value })}
+              required
+            />
+            <Select
+              label="Capítulo / Seção de Destino"
+              value={newNodeForm.parentId}
+              onChange={(e) => setNewNodeForm({ ...newNodeForm, parentId: e.target.value })}
+            >
+              <option value="">Final da Norma</option>
+              {structuralNodes.map((sn) => (
+                <option key={sn.id} value={sn.id}>
+                  {sn.code_label} {sn.heading ? `— ${sn.heading.slice(0, 45)}` : ""}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              label="Norma que Incluiu *"
+              placeholder="Ex.: Emenda à LOM nº 23/2026"
+              value={newNodeForm.amendingNormTitle}
+              onChange={(e) => setNewNodeForm({ ...newNodeForm, amendingNormTitle: e.target.value })}
+              required
+            />
+            <Input
+              label="Data de Vigência *"
+              type="date"
+              value={newNodeForm.effectiveDate}
+              onChange={(e) => setNewNodeForm({ ...newNodeForm, effectiveDate: e.target.value })}
+              required
+            />
+          </div>
+          <Input
+            label="O que foi incluído (Resumo) *"
+            placeholder="Ex.: Institui regra de transparência digital em plenário."
+            value={newNodeForm.changeSummary}
+            onChange={(e) => setNewNodeForm({ ...newNodeForm, changeSummary: e.target.value })}
+            required
+          />
+          <div>
+            <label className="font-semibold block mb-1">Texto do Novo Artigo *</label>
+            <Textarea
+              rows={5}
+              value={newNodeForm.textContent}
+              onChange={(e) => setNewNodeForm({ ...newNodeForm, textContent: e.target.value })}
+              required
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setNewNodeOpen(false)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary" disabled={savingAmend}>
+              {savingAmend ? "Incluindo..." : "Incluir na Norma"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+    </ClientShell>
+  );
+}
+
+export default function NormasPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="p-8 text-xs text-muted">Carregando Lei Orgânica e Regimento Interno...</div>
+      }
+    >
+      <NormasVivasContent />
+    </Suspense>
+  );
+}

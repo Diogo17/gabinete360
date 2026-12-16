@@ -57,6 +57,7 @@ async function requireMasterAdmin(
 export interface ConnectionConfigInput {
   organizationId?: string;
   platformTenantId?: string | null;
+  parentChamberOrgId?: string | null;
   name: string;
   slug: string;
   kind: "individual" | "chamber";
@@ -101,6 +102,27 @@ export async function upsertConnectionConfig(input: ConnectionConfigInput) {
     const supabase = await createAdminClient();
     const cleanSlug = input.slug.trim().toLowerCase();
 
+    if (input.kind === "individual" && !input.organizationId && !input.parentChamberOrgId) {
+      return {
+        success: false,
+        error: "Todo gabinete individual de vereador precisa estar vinculado a uma Câmara Municipal.",
+      };
+    }
+
+    if (input.parentChamberOrgId) {
+      const { data: parentChamber } = await supabase
+        .from("organizations")
+        .select("id, kind")
+        .eq("id", input.parentChamberOrgId)
+        .maybeSingle();
+      if (!parentChamber || parentChamber.kind !== "chamber") {
+        return {
+          success: false,
+          error: "Câmara Municipal vinculada inválida.",
+        };
+      }
+    }
+
     const payload: Record<string, unknown> = {
       name: input.name.trim(),
       slug: cleanSlug,
@@ -112,6 +134,7 @@ export async function upsertConnectionConfig(input: ConnectionConfigInput) {
       description: input.description?.trim() || null,
       agenda_sync_url: safeHttpUrl(input.agendaSyncUrl),
       status: input.status || "active",
+      parent_chamber_org_id: input.kind === "chamber" ? null : input.parentChamberOrgId ?? null,
     };
 
     if (input.platformTenantId) {
