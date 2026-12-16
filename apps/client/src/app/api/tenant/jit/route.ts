@@ -21,8 +21,8 @@ async function resolveVerifiedJitSession(grantId: string, userId: string) {
   const { data: adminRow } = await adminDb
     .schema("control_plane")
     .from("platform_admins")
-    .select("id, user_id, display_name, status")
-    .eq("user_id", userId)
+    .select("id, auth_user_id, display_name, status")
+    .eq("auth_user_id", userId)
     .eq("status", "active")
     .maybeSingle();
 

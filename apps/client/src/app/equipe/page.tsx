@@ -60,13 +60,22 @@ export default function EquipePage() {
   // Invite Form State
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
-  const [roleTitle, setRoleTitle] = useState(
-    organization?.kind === "chamber" ? "Secretário(a) Legislativo(a)" : "Assessor Parlamentar"
-  );
+  const [roleTitle, setRoleTitle] = useState("Assessor Parlamentar");
   const [role, setRole] = useState("advisor");
   const [invitePassword, setInvitePassword] = useState("");
 
   const isChamberOrg = organization?.kind === "chamber";
+
+  const openInviteModal = useCallback(() => {
+    setInviteError(null);
+    setActionError(null);
+    setName("");
+    setEmail("");
+    setInvitePassword("");
+    setRole(isChamberOrg ? "legislative_clerk" : "advisor");
+    setRoleTitle(isChamberOrg ? "Secretário(a) Legislativo(a)" : "Assessor Parlamentar");
+    setIsInviteModalOpen(true);
+  }, [isChamberOrg]);
   const assignableRoleOptions = isChamberOrg
     ? [
         { value: "president", label: "Presidente da Câmara" },
@@ -328,7 +337,7 @@ export default function EquipePage() {
       ]}
       topbarActions={
         isLeader ? (
-          <Button variant="primary" size="sm" onClick={() => setIsInviteModalOpen(true)}>
+          <Button variant="primary" size="sm" onClick={openInviteModal}>
             <Plus className="h-4 w-4 mr-1" /> Convidar Membro
           </Button>
         ) : undefined
