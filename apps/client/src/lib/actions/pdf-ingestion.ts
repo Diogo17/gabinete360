@@ -1,12 +1,23 @@
 "use server";
 
+import { createClient as createAdminSupabase } from "@supabase/supabase-js";
 import { revalidatePath } from "next/cache";
 import { createClient } from "../supabase/server";
 import { upsertLegislativeItem, type DbLegislativeType } from "./cabinet-management";
 import { getDocumentMatrixSpec, isSimilarChecklistLabel } from "../legislative/document-matrix";
+import { requireModuleEnabled } from "../tenant/entitlements";
+import { recordLegislativeHistory, resolveChamberOrgId } from "../legislative/history";
 import type { DocumentIngestionPayload, LegislativeStatus } from "@gabinete360/types";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const ADMIN_ROLES = new Set(["parliamentarian", "chief_of_staff", "owner", "admin", "president", "legislative_clerk"]);
+
+function getAdminSupabase() {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !key) return null;
+  return createAdminSupabase(url, key);
+}
 
 export async function commitPdfIngestionAction(
   organizationId: string,
@@ -47,6 +58,11 @@ export async function commitPdfIngestionAction(
   } = await supabase.auth.getUser();
   if (!user) {
     return { success: false, error: "Usuário não autenticado." };
+  }
+
+  const modCheck = await requireModuleEnabled(organizationId, "legislative");
+  if (!modCheck.ok) {
+    return { success: false, error: modCheck.error };
   }
 
   const { data: ingestion, error: ingErr } = await supabase
@@ -206,33 +222,98 @@ export async function commitPdfIngestionAction(
 
 export async function deletePdfIngestionAction(
   organizationId: string,
-  ingestionId: string
+  ingestionId: string,
+  reason?: string
 ): Promise<{ success: boolean; error?: string }> {
   if (!UUID_REGEX.test(organizationId) || !UUID_REGEX.test(ingestionId)) {
     return { success: false, error: "Identificadores inválidos." };
   }
   const supabase = await createClient();
-  const { data: row } = await supabase
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { success: false, error: "Usuário não autenticado." };
+
+  const [{ data: membership }, { data: canAdmin }] = await Promise.all([
+    supabase
+      .from("memberships")
+      .select("role, status")
+      .eq("organization_id", organizationId)
+      .eq("user_id", user.id)
+      .eq("status", "active")
+      .maybeSingle(),
+    supabase.rpc("can_admin_legislative_org", { p_org_id: organizationId, p_user_id: user.id }),
+  ]);
+
+  if (!canAdmin && (!membership || !ADMIN_ROLES.has(String(membership.role)))) {
+    return { success: false, error: "Somente chefia ou secretaria legislativa pode excluir ingestões de PDF." };
+  }
+
+  const admin = getAdminSupabase() ?? supabase;
+  const { data: row } = await admin
     .from("document_ingestions")
-    .select("id, storage_bucket, storage_path")
+    .select("id, file_name, status, legislative_item_id, storage_bucket, storage_path")
     .eq("id", ingestionId)
     .eq("organization_id", organizationId)
     .maybeSingle();
 
   if (!row) return { success: false, error: "Registro não encontrado." };
 
-  const { error } = await supabase
-    .from("document_ingestions")
-    .delete()
-    .eq("id", ingestionId)
-    .eq("organization_id", organizationId);
-
-  if (error) return { success: false, error: error.message };
-
-  if (row.storage_bucket && row.storage_path) {
-    await supabase.storage.from(row.storage_bucket).remove([row.storage_path]);
+  // Se já estiver efetivado em uma propositura ativa, não remove o PDF do Storage (preserva anexo jurídico!)
+  let hasActiveLinkedItem = false;
+  if (row.status === "committed" && row.legislative_item_id) {
+    const { data: linked } = await admin
+      .from("legislative_items")
+      .select("id, deleted_at")
+      .eq("id", row.legislative_item_id)
+      .maybeSingle();
+    if (linked && !linked.deleted_at) {
+      hasActiveLinkedItem = true;
+    }
   }
 
+  const deleteReason =
+    reason?.trim() || "Ocultado da fila preservando arquivo original vinculado à propositura.";
+
+  if (hasActiveLinkedItem) {
+    await admin
+      .from("document_ingestions")
+      .update({
+        deleted_at: new Date().toISOString(),
+        deleted_by: user.id,
+        delete_reason: deleteReason,
+        updated_by: user.id,
+      })
+      .eq("id", ingestionId);
+  } else {
+    const { error } = await admin
+      .from("document_ingestions")
+      .delete()
+      .eq("id", ingestionId)
+      .eq("organization_id", organizationId);
+    if (error) return { success: false, error: error.message };
+
+    if (row.storage_bucket && row.storage_path) {
+      await admin.storage.from(row.storage_bucket).remove([row.storage_path]);
+    }
+  }
+
+  const chamberId = await resolveChamberOrgId(admin, organizationId);
+  await recordLegislativeHistory(admin, {
+    chamberOrganizationId: chamberId,
+    organizationId,
+    entityType: "pdf_ingestion",
+    entityId: ingestionId,
+    entityLabel: String(row.file_name || ingestionId),
+    action: hasActiveLinkedItem ? "soft_deleted" : "hard_deleted",
+    summary: hasActiveLinkedItem
+      ? `Ingestão arquivada (PDF preservado na propositura): ${row.file_name}`
+      : `Ingestão de rascunho removida: ${row.file_name}`,
+    reason: reason?.trim() || null,
+    actorUserId: user.id,
+  });
+
   revalidatePath("/legislativo/importar-pdf");
+  revalidatePath("/legislativo/historico");
   return { success: true };
 }

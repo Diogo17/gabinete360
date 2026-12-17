@@ -171,17 +171,19 @@ export async function GET(req: NextRequest) {
     const [legRes, govCfgRes, councilorsRes, attRes, agendaRes, speakersRes, normRes] = await Promise.all([
       admin.from("chamber_legislatures").select("id, name, total_seats").eq("id", sessionRow.legislature_id).maybeSingle(),
       admin.from("chamber_governance_configs").select("lom_citation_label, ri_citation_label, mesa_roles_config").eq("organization_id", chamberOrg.id).maybeSingle(),
-      admin.from("chamber_councilors").select("id, seat_number, full_name, parliamentary_name, party, birth_date, avatar_url, mandate_status, is_voting_active").eq("chamber_organization_id", chamberOrg.id),
+      admin.from("chamber_councilors").select("id, seat_number, full_name, parliamentary_name, party, birth_date, avatar_url, mandate_status, is_voting_active").eq("chamber_organization_id", chamberOrg.id).is("deleted_at", null),
       admin.from("plenary_attendance").select("councilor_id, status, arrival_phase, checked_in_at").eq("session_id", sessionRow.id),
-      admin.from("plenary_agenda_items").select("*").eq("session_id", sessionRow.id).order("order_index", { ascending: true }),
-      admin.from("plenary_speakers").select("*").eq("session_id", sessionRow.id).order("order_index", { ascending: true }),
+      admin.from("plenary_agenda_items").select("*").eq("session_id", sessionRow.id).is("deleted_at", null).order("order_index", { ascending: true }),
+      admin.from("plenary_speakers").select("*").eq("session_id", sessionRow.id).is("deleted_at", null).order("order_index", { ascending: true }),
       sessionRow.projected_norm_node_id
         ? admin.from("norm_nodes").select("id, norm_document_id, code_label, heading, path_breadcrumb, status, consolidated_markup, clean_text, last_change_norm, last_change_date").eq("id", sessionRow.projected_norm_node_id).maybeSingle()
         : Promise.resolve({ data: null }),
     ]);
 
     const agendaItems = (agendaRes.data ?? []) as PlenaryAgendaItem[];
-    const activeItem = agendaItems.find((a) => a.id === sessionRow.active_agenda_item_id) ?? agendaItems[0] ?? null;
+    const activeItem = sessionRow.active_agenda_item_id
+      ? agendaItems.find((a) => a.id === sessionRow.active_agenda_item_id) ?? null
+      : null;
 
     let openVotes: PlenaryVote[] = [];
     let secretReceipts: PlenarySecretReceipt[] = [];

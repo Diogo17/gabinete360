@@ -26,6 +26,7 @@ import {
   CardHeader,
   CardTitle,
   Input,
+  Modal,
   NoticeBanner,
   Select,
   SkeletonLoader,
@@ -80,6 +81,9 @@ export default function ImportarPdfPage() {
   const [committing, setCommitting] = useState(false);
   const [commitSuccess, setCommitSuccess] = useState<string | null>(null);
   const [commitError, setCommitError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<EnrichedIngestion | null>(null);
+  const [deleteReason, setDeleteReason] = useState("");
+  const [deleting, setDeleting] = useState(false);
 
   const populateFormFromIngestion = useCallback(
     (ing: EnrichedIngestion) => {
@@ -132,7 +136,9 @@ export default function ImportarPdfPage() {
       );
       const json = await res.json().catch(() => null);
       if (res.ok && json?.items) {
-        const rows = json.items as EnrichedIngestion[];
+        const rows = (json.items as Array<EnrichedIngestion & { deleted_at?: string | null }>).filter(
+          (r) => !r.deleted_at
+        );
         setIngestions(rows);
         const first = rows[0];
         if (first && !selectedIdRef.current) {
@@ -250,15 +256,25 @@ export default function ImportarPdfPage() {
     }
   };
 
-  const handleDeleteIngestion = async (ing: EnrichedIngestion) => {
-    if (!organization?.id) return;
-    if (!confirm(`Remover o PDF "${ing.file_name}" do histórico de ingestão?`)) return;
-    const res = await deletePdfIngestionAction(organization.id, ing.id);
-    if (res.success) {
-      setIngestions((prev) => prev.filter((r) => r.id !== ing.id));
-      if (selected?.id === ing.id) {
+  const handleConfirmDeleteIngestion = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!organization?.id || !deleteTarget) return;
+    setDeleting(true);
+    setUploadError(null);
+    try {
+      const res = await deletePdfIngestionAction(organization.id, deleteTarget.id, deleteReason);
+      if (!res.success) {
+        setUploadError(res.error || "Não foi possível remover a ingestão.");
+        return;
+      }
+      setIngestions((prev) => prev.filter((r) => r.id !== deleteTarget.id));
+      if (selected?.id === deleteTarget.id) {
         setSelected(null);
       }
+      setDeleteTarget(null);
+      setDeleteReason("");
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -740,8 +756,11 @@ export default function ImportarPdfPage() {
                         variant="ghost"
                         size="sm"
                         className="h-7 w-7 p-0 text-red hover:bg-red/10"
-                        onClick={() => handleDeleteIngestion(ing)}
-                        title="Remover ingestão e arquivo"
+                        onClick={() => {
+                          setDeleteTarget(ing);
+                          setDeleteReason("");
+                        }}
+                        title="Remover ingestão para Lixeira"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                       </Button>
@@ -753,6 +772,30 @@ export default function ImportarPdfPage() {
           </CardContent>
         </Card>
       </div>
+
+      <Modal
+        isOpen={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title={`Remover Ingestão — ${deleteTarget?.file_name || ""}`}
+        description="Se o PDF já originou uma propositura ativa, o arquivo original permanece preservado no cofre."
+      >
+        <form onSubmit={handleConfirmDeleteIngestion} className="space-y-3 text-xs">
+          <Input
+            label="Motivo da remoção (opcional)"
+            placeholder="Ex.: PDF substituído por versão assinada"
+            value={deleteReason}
+            onChange={(e) => setDeleteReason(e.target.value)}
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setDeleteTarget(null)}>
+              Voltar
+            </Button>
+            <Button type="submit" variant="danger" disabled={deleting}>
+              {deleting ? "Removendo..." : "Confirmar Remoção"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </ClientShell>
   );
 }

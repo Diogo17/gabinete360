@@ -10,6 +10,7 @@ import { PLENARY_SESSION_TYPE_LABELS } from "../legislative/plenary-rules";
 import { registerNormNodeAmendmentAction } from "./living-norms";
 import { OFFICIAL_BOOK_CATALOG } from "../legislative/official-books-catalog";
 import { normConsolidationSchema, officialBookEntrySchema } from "../validation/schemas";
+import { recordLegislativeHistory } from "../legislative/history";
 import type {
   ChamberBookCode,
   ChamberBookEntry,
@@ -19,6 +20,7 @@ import type {
   NormNode,
   PlenaryAgendaItem,
   PlenaryAttendance,
+  PlenaryDiscussionNote,
   PlenarySession,
   PlenarySpeaker,
   PlenaryVote,
@@ -181,6 +183,7 @@ export async function getOfficialBooksOverviewAction(
         .from("chamber_book_entries")
         .select("*", { count: "exact" })
         .eq("chamber_organization_id", chamberId)
+        .is("deleted_at", null)
         .order("entry_year", { ascending: false })
         .order("entry_number", { ascending: false })
         .range(from, to),
@@ -188,6 +191,7 @@ export async function getOfficialBooksOverviewAction(
         .from("plenary_sessions")
         .select("*")
         .eq("chamber_organization_id", chamberId)
+        .is("deleted_at", null)
         .order("scheduled_for", { ascending: false })
         .range(0, 29),
       admin
@@ -195,6 +199,7 @@ export async function getOfficialBooksOverviewAction(
         .select("*")
         .eq("chamber_organization_id", chamberId)
         .eq("voting_status", "approved")
+        .is("deleted_at", null)
         .order("closed_at", { ascending: false, nullsFirst: false })
         .range(0, 39),
       admin
@@ -249,13 +254,35 @@ export async function generateSessionMinutesToBookAction(
     const book1 = books.find((b) => b.book_code === "book_1_atas_plenario");
     if (!book1) return { success: false, error: "Livro 1 (Atas do Plenário) indisponível." };
 
-    const [sessRes, councilorsRes, attRes, agendaRes, votesRes, speakersRes] = await Promise.all([
-      admin.from("plenary_sessions").select("*").eq("id", sessionId).eq("chamber_organization_id", chamberId).maybeSingle(),
+    const [sessRes, councilorsRes, attRes, agendaRes, votesRes, speakersRes, notesRes] = await Promise.all([
+      admin
+        .from("plenary_sessions")
+        .select("*")
+        .eq("id", sessionId)
+        .eq("chamber_organization_id", chamberId)
+        .is("deleted_at", null)
+        .maybeSingle(),
       admin.from("chamber_councilors").select("*").eq("chamber_organization_id", chamberId),
       admin.from("plenary_attendance").select("*").eq("session_id", sessionId),
-      admin.from("plenary_agenda_items").select("*").eq("session_id", sessionId).order("order_index", { ascending: true }),
+      admin
+        .from("plenary_agenda_items")
+        .select("*")
+        .eq("session_id", sessionId)
+        .is("deleted_at", null)
+        .order("order_index", { ascending: true }),
       admin.from("plenary_votes").select("*").eq("session_id", sessionId),
-      admin.from("plenary_speakers").select("*").eq("session_id", sessionId).order("order_index", { ascending: true }),
+      admin
+        .from("plenary_speakers")
+        .select("*")
+        .eq("session_id", sessionId)
+        .is("deleted_at", null)
+        .order("order_index", { ascending: true }),
+      admin
+        .from("plenary_discussion_notes")
+        .select("*")
+        .eq("session_id", sessionId)
+        .is("deleted_at", null)
+        .order("created_at", { ascending: true }),
     ]);
 
     const session = sessRes.data as PlenarySession | null;
@@ -275,6 +302,7 @@ export async function generateSessionMinutesToBookAction(
     const agenda = (agendaRes.data ?? []) as PlenaryAgendaItem[];
     const votes = (votesRes.data ?? []) as PlenaryVote[];
     const speakers = (speakersRes.data ?? []) as PlenarySpeaker[];
+    const discussionNotes = (notesRes.data ?? []) as PlenaryDiscussionNote[];
 
     const dateFormatted = new Date(session.scheduled_for).toLocaleString("pt-BR");
     const agendaBlock =
@@ -282,17 +310,24 @@ export async function generateSessionMinutesToBookAction(
         ? "Nenhuma matéria submetida à votação na Ordem do Dia."
         : agenda
             .map((item) => {
+              const extras = [
+                item.discussion_summary ? `Discussões: ${item.discussion_summary}` : "",
+                item.approved_amendments_summary ? `Emendas aprovadas: ${item.approved_amendments_summary}` : "",
+                item.deliberation_outcome_text ? `Deliberação final: ${item.deliberation_outcome_text}` : "",
+              ]
+                .filter(Boolean)
+                .join(" | ");
               if (item.voting_mode === "secreta") {
-                return `- ${item.code_label} (${item.title}): Votação em Escrutínio Secreto (RI Art. 231). Resultado apurado: ${item.voting_status.toUpperCase()}. ${item.result_notes || ""}`;
+                return `- ${item.code_label} (${item.title}): Votação em Escrutínio Secreto (RI Art. 231). Resultado apurado: ${item.voting_status.toUpperCase()}. ${item.result_notes || ""}${extras ? ` [${extras}]` : ""}`;
               }
               const itemVotes = votes.filter((v) => v.agenda_item_id === item.id);
               const nominalList = itemVotes
                 .map(
                   (v) =>
-                    `${councilorMap.get(v.councilor_id)?.parliamentary_name || "Vereador"}: ${v.choice.toUpperCase()}`
+                    `${v.councilor_name_snapshot || councilorMap.get(v.councilor_id)?.parliamentary_name || "Vereador"}: ${v.choice.toUpperCase()}`
                 )
                 .join("; ");
-              return `- ${item.code_label} (${item.title}) | Status: ${item.voting_status.toUpperCase()} | Placar: SIM ${item.votes_yes} / NÃO ${item.votes_no} / ABST ${item.votes_abstain}. ${nominalList ? `Chamada Nominal: ${nominalList}.` : ""} ${item.result_notes || ""}`;
+              return `- ${item.code_label} (${item.title}) | Status: ${item.voting_status.toUpperCase()} | Placar: SIM ${item.votes_yes} / NÃO ${item.votes_no} / ABST ${item.votes_abstain}. ${nominalList ? `Chamada Nominal: ${nominalList}.` : ""} ${item.result_notes || ""}${extras ? ` | ${extras}` : ""}`;
             })
             .join("\n");
 
@@ -300,8 +335,34 @@ export async function generateSessionMinutesToBookAction(
       speakers.length === 0
         ? "Sem registros de pronunciamentos na Tribuna."
         : speakers
-            .map((sp) => `- ${sp.speaker_name} (${sp.speech_kind}): ${sp.topic || "Tema livre"}`)
+            .map((sp) => {
+              const base = `- ${sp.speaker_name} (${sp.speech_kind}): ${sp.topic || "Tema livre"}`;
+              const details = [
+                sp.speech_summary ? `Síntese: ${sp.speech_summary}` : "",
+                sp.highlights ? `Destaques: ${sp.highlights}` : "",
+              ]
+                .filter(Boolean)
+                .join(" · ");
+              return details ? `${base} — ${details}` : base;
+            })
             .join("\n");
+
+    const discussionsLines: string[] = [];
+    if (session.session_summary) {
+      discussionsLines.push(`Síntese Geral da Sessão: ${session.session_summary}`);
+    }
+    if (session.approved_decisions_summary) {
+      discussionsLines.push(`Decisões e Encaminhamentos Aprovados: ${session.approved_decisions_summary}`);
+    }
+    for (const dn of discussionNotes) {
+      const flag = dn.is_approved_resolution ? " [DELIBERAÇÃO APROVADA]" : "";
+      const author = dn.speaker_name ? ` (${dn.speaker_name})` : "";
+      discussionsLines.push(`- [${dn.note_type.toUpperCase()}${flag}]${author}${dn.title ? ` ${dn.title}:` : ""} ${dn.content}`);
+    }
+    const discussionsBlock =
+      discussionsLines.length > 0
+        ? discussionsLines.join("\n")
+        : "Sem registros complementares de encaminhamentos ou questões de ordem.";
 
     const fullContent = [
       `ATA DA ${PLENARY_SESSION_TYPE_LABELS[session.session_type].toUpperCase()} Nº ${session.session_number}/${session.session_year}`,
@@ -311,13 +372,16 @@ export async function generateSessionMinutesToBookAction(
       `Presentes (${presentNames.length}): ${presentNames.join(", ") || "Nenhum registrado"}.`,
       `Ausentes/Impedidos (${absentNames.length}): ${absentNames.join(", ") || "Nenhum"}.`,
       "",
-      "2. ORDEM DO DIA E DELIBERAÇÕES:",
+      "2. ORDEM DO DIA, DISCUSSÕES E DELIBERAÇÕES:",
       agendaBlock,
       "",
       "3. USO DA TRIBUNA E GRANDE EXPEDIENTE:",
       speakersBlock,
       "",
-      "4. ENCERRAMENTO E DISPONIBILIZAÇÃO REGIMENTAL:",
+      "4. HISTÓRICO DE DEBATES, QUESTÕES DE ORDEM E DELIBERAÇÕES CONSOLIDADAS:",
+      discussionsBlock,
+      "",
+      "5. ENCERRAMENTO E DISPONIBILIZAÇÃO REGIMENTAL:",
       `Ata lavrada eletronicamente nos termos do RI Art. 41 § 3º (disponibilizada para leitura prévia com 48h de antecedência).`,
     ].join("\n");
 
@@ -352,7 +416,7 @@ export async function generateSessionMinutesToBookAction(
         entry_year: entryYear,
         entry_number: nextNumber,
         title: `Ata — ${session.title}`,
-        summary: `Presença: ${presentNames.length} vereadores · Matérias deliberadas: ${agenda.length}.`,
+        summary: `Presença: ${presentNames.length} vereadores · Matérias deliberadas: ${agenda.length} · Notas: ${discussionNotes.length}.`,
         full_content: fullContent,
         legal_basis: "RI Art. 41 e Art. 260 § 1º, I",
         session_id: session.id,
@@ -362,12 +426,28 @@ export async function generateSessionMinutesToBookAction(
         status: "draft",
         recorded_on: new Date().toISOString().slice(0, 10),
         recorded_by: user.id,
+        updated_by: user.id,
       })
       .select("*")
       .single();
 
     if (error) return { success: false, error: error.message };
+
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: chamberId,
+      organizationId: chamberId,
+      sessionId: session.id,
+      entityType: "book_entry",
+      entityId: String(inserted.id),
+      entityLabel: inserted.title,
+      action: "book_recorded",
+      summary: `Ata lavrada no Livro 1 (Assento ${nextNumber}/${entryYear}) com consolidação de discussões e votações.`,
+      afterSnapshot: { book_code: "book_1_atas_plenario", entry_number: nextNumber, entry_year: entryYear },
+      actorUserId: user.id,
+    });
+
     revalidatePath("/legislativo/livros");
+    revalidatePath("/legislativo/historico");
     return { success: true, entry: inserted as ChamberBookEntry };
   } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : "Erro ao lavrar ata." };
@@ -475,12 +555,31 @@ export async function generateAutographFromAgendaItemAction(
         status: "signed",
         recorded_on: dispatchDate,
         recorded_by: user.id,
+        signed_at: new Date().toISOString(),
+        signed_by: user.id,
+        updated_by: user.id,
       })
       .select("*")
       .single();
 
     if (error) return { success: false, error: error.message };
+
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: chamberId,
+      organizationId: chamberId,
+      sessionId: agenda.session_id,
+      entityType: "book_entry",
+      entityId: String(inserted.id),
+      entityLabel: inserted.title,
+      action: "book_recorded",
+      summary: `Autógrafo gerado no Livro 4 para ${agenda.code_label} com prazo Executivo até ${executiveDeadline}.`,
+      afterSnapshot: { book_code: "book_4_autografos_sancao", executive_deadline: executiveDeadline },
+      actorUserId: user.id,
+    });
+
     revalidatePath("/legislativo/livros");
+    revalidatePath("/legislativo/prazos");
+    revalidatePath("/legislativo/historico");
     return { success: true, entry: inserted as ChamberBookEntry, executiveDeadline };
   } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : "Erro ao gerar autógrafo." };
@@ -538,6 +637,8 @@ export async function createManualBookEntryAction(
       bodyText: fullContent,
     });
 
+    const targetStatus = input.status || "signed";
+    const nowIso = new Date().toISOString();
     const { data: inserted, error } = await admin
       .from("chamber_book_entries")
       .insert({
@@ -553,18 +654,324 @@ export async function createManualBookEntryAction(
         artifact_bucket: archived.bucket,
         artifact_path: archived.path,
         artifact_hash: archived.sha256,
-        status: input.status || "signed",
+        status: targetStatus,
         recorded_on: recDate,
         recorded_by: user.id,
+        signed_at: targetStatus === "signed" || targetStatus === "promulgated" ? nowIso : null,
+        signed_by: targetStatus === "signed" || targetStatus === "promulgated" ? user.id : null,
+        updated_by: user.id,
       })
       .select("*")
       .single();
 
     if (error) return { success: false, error: error.message };
+
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: chamberId,
+      organizationId: chamberId,
+      entityType: "book_entry",
+      entityId: String(inserted.id),
+      entityLabel: inserted.title,
+      action: "book_recorded",
+      summary: `Assento manual registrado em ${book.title} (${nextNumber}/${entryYear}) com status "${targetStatus}".`,
+      afterSnapshot: { book_code: input.bookCode, entry_number: nextNumber, entry_year: entryYear, status: targetStatus },
+      actorUserId: user.id,
+    });
+
     revalidatePath("/legislativo/livros");
+    revalidatePath("/legislativo/historico");
     return { success: true, entry: inserted as ChamberBookEntry };
   } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : "Erro ao escriturar registro." };
+  }
+}
+
+export async function editBookEntryDraftAction(
+  organizationId: string,
+  entryId: string,
+  input: {
+    title: string;
+    summary: string;
+    fullContent: string;
+    legalBasis?: string;
+    recordedOn?: string;
+  }
+) {
+  try {
+    if (!UUID_REGEX.test(entryId)) return { success: false, error: "Assento inválido." };
+    const { user, chamberId, chamberName, admin } = await requireChamberForBooks(organizationId, true);
+
+    const { data: current } = await admin
+      .from("chamber_book_entries")
+      .select("*")
+      .eq("id", entryId)
+      .eq("chamber_organization_id", chamberId)
+      .is("deleted_at", null)
+      .maybeSingle();
+
+    if (!current) return { success: false, error: "Assento oficial não encontrado." };
+    if (current.status !== "draft") {
+      return {
+        success: false,
+        error: "Assento já assinado/promulgado é imutável; utilize a opção 'Retificar Termo' para aditar novo assento.",
+      };
+    }
+
+    const cleanTitle = input.title.trim();
+    const cleanContent = input.fullContent.trim();
+    if (cleanTitle.length < 3 || cleanContent.length < 10) {
+      return { success: false, error: "Informe título e texto completo válidos para o assento." };
+    }
+
+    const archived = await archivePdfToDossiers({
+      admin,
+      chamberId,
+      chamberName,
+      folder: current.book_code as string,
+      filename: `${current.book_code}-${current.entry_number}-${current.entry_year}-rev-${Date.now()}`,
+      documentTitle: `${cleanTitle} — Assento ${current.entry_number}/${current.entry_year}`,
+      subtitle: "Minuta revisada antes da assinatura definitiva",
+      bodyText: cleanContent,
+    });
+
+    const { data: updated, error } = await admin
+      .from("chamber_book_entries")
+      .update({
+        title: cleanTitle,
+        summary: input.summary.trim() || cleanTitle,
+        full_content: cleanContent,
+        legal_basis: input.legalBasis?.trim() || current.legal_basis,
+        recorded_on: input.recordedOn || current.recorded_on,
+        artifact_bucket: archived.bucket,
+        artifact_path: archived.path,
+        artifact_hash: archived.sha256,
+        updated_by: user.id,
+      })
+      .eq("id", entryId)
+      .eq("chamber_organization_id", chamberId)
+      .select("*")
+      .single();
+
+    if (error) return { success: false, error: error.message };
+
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: chamberId,
+      organizationId: chamberId,
+      sessionId: current.session_id,
+      entityType: "book_entry",
+      entityId: entryId,
+      entityLabel: cleanTitle,
+      action: "updated",
+      summary: `Minuta de assento no livro "${current.book_code}" atualizada antes da assinatura.`,
+      beforeSnapshot: { title: current.title, summary: current.summary },
+      afterSnapshot: { title: cleanTitle, summary: updated.summary },
+      actorUserId: user.id,
+    });
+
+    revalidatePath("/legislativo/livros");
+    revalidatePath("/legislativo/historico");
+    return { success: true, entry: updated as ChamberBookEntry };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : "Erro ao editar minuta do livro." };
+  }
+}
+
+export async function transitionOrRectifyBookEntryAction(
+  organizationId: string,
+  entryId: string,
+  input: {
+    mode: "sign" | "promulgate" | "archive" | "rectify" | "soft_delete";
+    reason?: string;
+    amendedTitle?: string;
+    amendedSummary?: string;
+    amendedFullContent?: string;
+    legalBasis?: string;
+  }
+) {
+  try {
+    if (!UUID_REGEX.test(entryId)) return { success: false, error: "Assento inválido." };
+    const { user, chamberId, chamberName, admin } = await requireChamberForBooks(organizationId, true);
+
+    const { data: current } = await admin
+      .from("chamber_book_entries")
+      .select("*")
+      .eq("id", entryId)
+      .eq("chamber_organization_id", chamberId)
+      .is("deleted_at", null)
+      .maybeSingle();
+
+    if (!current) return { success: false, error: "Assento oficial não encontrado." };
+    const nowIso = new Date().toISOString();
+
+    if (input.mode === "soft_delete") {
+      if (current.status === "signed" || current.status === "promulgated" || current.status === "rectified") {
+        return {
+          success: false,
+          error: "Assento oficial assinado/promulgado não pode ser excluído; utilize 'Retificar Termo' ou 'Arquivar'.",
+        };
+      }
+      const deleteReason = input.reason?.trim() || "Minuta removida para Lixeira do Livro Oficial.";
+      const { error } = await admin
+        .from("chamber_book_entries")
+        .update({
+          deleted_at: nowIso,
+          deleted_by: user.id,
+          delete_reason: deleteReason,
+          updated_by: user.id,
+        })
+        .eq("id", entryId)
+        .eq("chamber_organization_id", chamberId);
+      if (error) return { success: false, error: error.message };
+
+      await recordLegislativeHistory(admin, {
+        chamberOrganizationId: chamberId,
+        organizationId: chamberId,
+        sessionId: current.session_id,
+        entityType: "book_entry",
+        entityId: entryId,
+        entityLabel: current.title,
+        action: "soft_deleted",
+        summary: `Minuta "${current.title}" movida para Lixeira.`,
+        reason: deleteReason,
+        actorUserId: user.id,
+      });
+
+      revalidatePath("/legislativo/livros");
+      revalidatePath("/legislativo/historico");
+      return { success: true };
+    }
+
+    if (input.mode === "sign" || input.mode === "promulgate" || input.mode === "archive") {
+      const targetStatus =
+        input.mode === "sign" ? "signed" : input.mode === "promulgate" ? "promulgated" : "archived";
+      const { data: updated, error } = await admin
+        .from("chamber_book_entries")
+        .update({
+          status: targetStatus,
+          ...(targetStatus === "signed" || targetStatus === "promulgated"
+            ? { signed_at: current.signed_at || nowIso, signed_by: current.signed_by || user.id }
+            : {}),
+          updated_by: user.id,
+        })
+        .eq("id", entryId)
+        .eq("chamber_organization_id", chamberId)
+        .select("*")
+        .single();
+      if (error) return { success: false, error: error.message };
+
+      await recordLegislativeHistory(admin, {
+        chamberOrganizationId: chamberId,
+        organizationId: chamberId,
+        sessionId: current.session_id,
+        entityType: "book_entry",
+        entityId: entryId,
+        entityLabel: current.title,
+        action: targetStatus === "signed" ? "signed" : "status_changed",
+        summary: `Assento "${current.title}" alterado para "${targetStatus}".`,
+        reason: input.reason?.trim() || null,
+        beforeSnapshot: { status: current.status },
+        afterSnapshot: { status: targetStatus },
+        actorUserId: user.id,
+      });
+
+      revalidatePath("/legislativo/livros");
+      revalidatePath("/legislativo/prazos");
+      revalidatePath("/legislativo/historico");
+      return { success: true, entry: updated as ChamberBookEntry };
+    }
+
+    // Mode: rectify — marca original como 'rectified' e gera termo aditivo assinado preservando integridade
+    const reason = input.reason?.trim();
+    if (!reason || reason.length < 5) {
+      return { success: false, error: "Informe a justificativa regimental da retificação (mínimo 5 caracteres)." };
+    }
+    const newTitle = input.amendedTitle?.trim() || `Retificação — ${current.title}`;
+    const newContent = input.amendedFullContent?.trim() || current.full_content;
+    const recYear = Number((current.recorded_on as string)?.slice(0, 4)) || new Date().getFullYear();
+
+    const { data: maxRow } = await admin
+      .from("chamber_book_entries")
+      .select("entry_number")
+      .eq("chamber_organization_id", chamberId)
+      .eq("book_code", current.book_code)
+      .eq("entry_year", recYear)
+      .order("entry_number", { ascending: false })
+      .limit(1);
+
+    const nextNumber = (maxRow?.[0]?.entry_number ?? 0) + 1;
+    const archived = await archivePdfToDossiers({
+      admin,
+      chamberId,
+      chamberName,
+      folder: current.book_code as string,
+      filename: `${current.book_code}-retif-${nextNumber}-${recYear}-${Date.now()}`,
+      documentTitle: `${newTitle} — Assento Retificador ${nextNumber}/${recYear}`,
+      subtitle: `Retifica Assento nº ${current.entry_number}/${current.entry_year} · Motivo: ${reason}`,
+      bodyText: `${newContent}\n\n---\nJUSTIFICATIVA DA RETIFICAÇÃO:\n${reason}`,
+    });
+
+    await admin
+      .from("chamber_book_entries")
+      .update({
+        status: "rectified",
+        rectification_reason: reason,
+        updated_by: user.id,
+      })
+      .eq("id", entryId)
+      .eq("chamber_organization_id", chamberId);
+
+    const { data: newEntry, error: insErr } = await admin
+      .from("chamber_book_entries")
+      .insert({
+        chamber_organization_id: chamberId,
+        book_id: current.book_id,
+        book_code: current.book_code,
+        entry_year: recYear,
+        entry_number: nextNumber,
+        title: newTitle,
+        summary: input.amendedSummary?.trim() || `Termo retificador ao assento ${current.entry_number}/${current.entry_year}: ${reason}`,
+        full_content: newContent,
+        legal_basis: input.legalBasis?.trim() || current.legal_basis,
+        session_id: current.session_id,
+        agenda_item_id: current.agenda_item_id,
+        legislative_item_id: current.legislative_item_id,
+        rectifies_entry_id: entryId,
+        rectification_reason: reason,
+        artifact_bucket: archived.bucket,
+        artifact_path: archived.path,
+        artifact_hash: archived.sha256,
+        status: "signed",
+        recorded_on: nowIso.slice(0, 10),
+        recorded_by: user.id,
+        signed_at: nowIso,
+        signed_by: user.id,
+        updated_by: user.id,
+      })
+      .select("*")
+      .single();
+
+    if (insErr) return { success: false, error: insErr.message };
+
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: chamberId,
+      organizationId: chamberId,
+      sessionId: current.session_id,
+      entityType: "book_entry",
+      entityId: String(newEntry.id),
+      entityLabel: newTitle,
+      action: "book_rectified",
+      summary: `Termo retificador ${nextNumber}/${recYear} lavrado para o assento ${current.entry_number}/${current.entry_year}.`,
+      reason,
+      beforeSnapshot: { original_entry_id: entryId, original_status: current.status },
+      afterSnapshot: { rectified_entry_id: newEntry.id, entry_number: nextNumber },
+      actorUserId: user.id,
+    });
+
+    revalidatePath("/legislativo/livros");
+    revalidatePath("/legislativo/historico");
+    return { success: true, entry: newEntry as ChamberBookEntry };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : "Erro ao processar termo do livro." };
   }
 }
 
@@ -612,13 +1019,16 @@ export async function extractNormAmendmentsProposalAction(
     const cleanConsol = parsedConsol.data;
 
     const { user, chamberId, admin } = await requireChamberForBooks(organizationId, true);
-    const { data: normDoc } = await admin
+    const { data: normDocs } = await admin
       .from("norm_documents")
       .select("id, norm_code, title")
       .eq("organization_id", chamberId)
       .eq("norm_code", cleanConsol.normCode)
-      .maybeSingle();
+      .eq("is_active", true)
+      .order("norm_year", { ascending: false })
+      .limit(1);
 
+    const normDoc = normDocs?.[0];
     if (!normDoc) {
       return { success: false, error: `Norma ${cleanConsol.normCode} não localizada para esta Câmara.` };
     }
@@ -801,14 +1211,123 @@ export async function dismissNormConsolidationProposalAction(proposalId: string)
   if (!prop) return { success: false, error: "Proposta não encontrada." };
 
   try {
-    await requireChamberForBooks(prop.chamber_organization_id as string, true);
+    const { user } = await requireChamberForBooks(prop.chamber_organization_id as string, true);
     await admin
       .from("norm_consolidation_proposals")
       .update({ status: "dismissed" })
       .eq("id", proposalId);
+
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: prop.chamber_organization_id as string,
+      organizationId: prop.chamber_organization_id as string,
+      entityType: "norm_consolidation_proposal",
+      entityId: proposalId,
+      action: "cancelled",
+      summary: "Proposta de consolidação normativa descartada.",
+      actorUserId: user.id,
+    });
+
     revalidatePath("/legislativo/livros");
+    revalidatePath("/legislativo/historico");
     return { success: true };
   } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : "Erro ao descartar proposta." };
+  }
+}
+
+export async function updateNormConsolidationProposalAction(
+  proposalId: string,
+  input: {
+    changeSummary: string;
+    proposedText: string;
+    amendingNormTitle?: string;
+    effectiveDate?: string;
+  }
+) {
+  if (!UUID_REGEX.test(proposalId)) return { success: false, error: "Proposta inválida." };
+  const admin = getAdminSupabase();
+  if (!admin) return { success: false, error: "Service role indisponível." };
+
+  const { data: prop } = await admin
+    .from("norm_consolidation_proposals")
+    .select("*")
+    .eq("id", proposalId)
+    .maybeSingle();
+  if (!prop) return { success: false, error: "Proposta não encontrada." };
+  if (prop.status === "published") {
+    return { success: false, error: "Proposta já publicada na Norma Viva não pode ser alterada." };
+  }
+
+  try {
+    const { user } = await requireChamberForBooks(prop.chamber_organization_id as string, true);
+    const { data: updated, error } = await admin
+      .from("norm_consolidation_proposals")
+      .update({
+        change_summary: input.changeSummary.trim(),
+        proposed_text: input.proposedText.trim(),
+        ...(input.amendingNormTitle?.trim() ? { amending_norm_title: input.amendingNormTitle.trim() } : {}),
+        ...(input.effectiveDate ? { effective_date: input.effectiveDate } : {}),
+      })
+      .eq("id", proposalId)
+      .select("*")
+      .single();
+    if (error) return { success: false, error: error.message };
+
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: prop.chamber_organization_id as string,
+      organizationId: prop.chamber_organization_id as string,
+      entityType: "norm_consolidation_proposal",
+      entityId: proposalId,
+      entityLabel: prop.target_code_label,
+      action: "updated",
+      summary: `Proposta de consolidação editada (${prop.target_code_label}).`,
+      actorUserId: user.id,
+    });
+
+    revalidatePath("/legislativo/livros");
+    return { success: true, proposal: updated as NormConsolidationProposal };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : "Erro ao editar proposta." };
+  }
+}
+
+export async function deleteNormConsolidationProposalAction(proposalId: string, reason?: string) {
+  if (!UUID_REGEX.test(proposalId)) return { success: false, error: "Proposta inválida." };
+  const admin = getAdminSupabase();
+  if (!admin) return { success: false, error: "Service role indisponível." };
+
+  const { data: prop } = await admin
+    .from("norm_consolidation_proposals")
+    .select("*")
+    .eq("id", proposalId)
+    .maybeSingle();
+  if (!prop) return { success: false, error: "Proposta não encontrada." };
+  if (prop.status === "published") {
+    return { success: false, error: "Proposta já consolidada na Norma Viva não pode ser excluída." };
+  }
+
+  try {
+    const { user } = await requireChamberForBooks(prop.chamber_organization_id as string, true);
+    const { error } = await admin.from("norm_consolidation_proposals").delete().eq("id", proposalId);
+    if (error) return { success: false, error: error.message };
+
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: prop.chamber_organization_id as string,
+      organizationId: prop.chamber_organization_id as string,
+      entityType: "norm_consolidation_proposal",
+      entityId: proposalId,
+      entityLabel: prop.target_code_label,
+      action: "hard_deleted",
+      summary: `Proposta de consolidação removida (${prop.target_code_label}).`,
+      reason: reason?.trim() || null,
+      beforeSnapshot: { amending_norm_title: prop.amending_norm_title, proposed_text: prop.proposed_text },
+      actorUserId: user.id,
+    });
+
+    revalidatePath("/legislativo/livros");
+    revalidatePath("/legislativo/historico");
+    return { success: true };
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : "Erro ao remover proposta." };
   }
 }

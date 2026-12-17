@@ -7,13 +7,17 @@ import { useOrganization } from "@/lib/tenant/context";
 import { OFFICIAL_BOOK_CATALOG } from "@/lib/legislative/official-books-catalog";
 import {
   createManualBookEntryAction,
+  deleteNormConsolidationProposalAction,
   dismissNormConsolidationProposalAction,
+  editBookEntryDraftAction,
   extractNormAmendmentsProposalAction,
   generateAutographFromAgendaItemAction,
   generateSessionMinutesToBookAction,
   getBookEntryPdfUrlAction,
   getOfficialBooksOverviewAction,
   publishNormConsolidationProposalAction,
+  transitionOrRectifyBookEntryAction,
+  updateNormConsolidationProposalAction,
 } from "@/lib/actions/official-books";
 import { openOfficialDocumentPrintView } from "@/lib/legislative/export";
 import type {
@@ -39,16 +43,20 @@ import {
   Textarea,
 } from "@gabinete360/ui";
 import {
+  Archive,
   ArrowLeft,
   BookMarked,
   CheckCircle2,
   Download,
+  Edit3,
   FileCheck2,
   FileText,
   Gavel,
   Plus,
   Printer,
+  RotateCcw,
   Scale,
+  ShieldCheck,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -59,6 +67,7 @@ const ENTRY_STATUS_LABELS: Record<string, { label: string; variant: "neutral" | 
   draft: { label: "Minuta / 48h", variant: "amber" },
   signed: { label: "Lavrado / Assinado", variant: "green" },
   promulgated: { label: "Promulgado", variant: "blue" },
+  rectified: { label: "Retificado (Supersedido)", variant: "amber" },
   archived: { label: "Arquivado", variant: "neutral" },
 };
 
@@ -101,6 +110,30 @@ export default function ChamberOfficialBooksPage() {
   });
 
   const [viewingEntry, setViewingEntry] = useState<ChamberBookEntry | null>(null);
+  const [editingEntry, setEditingEntry] = useState<ChamberBookEntry | null>(null);
+  const [editEntryForm, setEditEntryForm] = useState({
+    title: "",
+    summary: "",
+    legalBasis: "",
+    recordedOn: "",
+    fullContent: "",
+  });
+  const [rectifyEntryTarget, setRectifyEntryTarget] = useState<ChamberBookEntry | null>(null);
+  const [rectifyEntryForm, setRectifyEntryForm] = useState({
+    reason: "",
+    amendedTitle: "",
+    amendedSummary: "",
+    amendedFullContent: "",
+  });
+  const [deleteEntryTarget, setDeleteEntryTarget] = useState<ChamberBookEntry | null>(null);
+  const [deleteEntryReason, setDeleteEntryReason] = useState("");
+  const [editingProposal, setEditingProposal] = useState<NormConsolidationProposal | null>(null);
+  const [editProposalForm, setEditProposalForm] = useState({
+    amendingNormTitle: "",
+    effectiveDate: "",
+    changeSummary: "",
+    proposedText: "",
+  });
 
   const loadData = useCallback(async () => {
     if (!organization?.id) return;
@@ -428,9 +461,17 @@ export default function ChamberOfficialBooksPage() {
                               {entry.executive_deadline && (
                                 <Badge variant="amber">Prazo Executivo: {entry.executive_deadline}</Badge>
                               )}
+                              {entry.rectifies_entry_id && (
+                                <Badge variant="blue">Termo Retificador</Badge>
+                              )}
                             </div>
                             <div className="text-sm font-bold text-ink mt-1">{entry.title}</div>
                             <p className="text-muted mt-0.5">{entry.summary}</p>
+                            {entry.rectification_reason && (
+                              <div className="text-[11px] text-amber-600 mt-0.5">
+                                Motivo de retificação: {entry.rectification_reason}
+                              </div>
+                            )}
                             {entry.artifact_hash && (
                               <div className="text-[10px] font-mono text-muted mt-1">
                                 SHA-256: {entry.artifact_hash.slice(0, 24)}...
@@ -475,6 +516,128 @@ export default function ChamberOfficialBooksPage() {
                             >
                               <Printer className="h-3.5 w-3.5" />
                             </Button>
+                            {canWriteBooks && entry.status === "draft" && (
+                              <>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setEditingEntry(entry);
+                                    setEditEntryForm({
+                                      title: entry.title,
+                                      summary: entry.summary,
+                                      legalBasis: entry.legal_basis || "",
+                                      recordedOn: entry.recorded_on,
+                                      fullContent: entry.full_content,
+                                    });
+                                  }}
+                                >
+                                  <Edit3 className="h-3.5 w-3.5 mr-1" /> Editar Minuta
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="primary"
+                                  disabled={busy}
+                                  onClick={async () => {
+                                    if (!organization?.id) return;
+                                    setBusy(true);
+                                    try {
+                                      const r = await transitionOrRectifyBookEntryAction(organization.id, entry.id, {
+                                        mode: "sign",
+                                      });
+                                      if (!r.success) setError(r.error || "Erro ao assinar assento.");
+                                      else {
+                                        setFeedback(`Assento ${entry.entry_number}/${entry.entry_year} assinado definitivamente.`);
+                                        await loadData();
+                                      }
+                                    } finally {
+                                      setBusy(false);
+                                    }
+                                  }}
+                                >
+                                  <ShieldCheck className="h-3.5 w-3.5 mr-1" /> Assinar
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={busy}
+                                  title="Mover minuta para Lixeira"
+                                  onClick={() => {
+                                    setDeleteEntryTarget(entry);
+                                    setDeleteEntryReason("");
+                                  }}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5 text-red" />
+                                </Button>
+                              </>
+                            )}
+                            {canWriteBooks && (entry.status === "signed" || entry.status === "promulgated") && (
+                              <>
+                                {entry.status === "signed" && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={busy}
+                                    onClick={async () => {
+                                      if (!organization?.id) return;
+                                      setBusy(true);
+                                      try {
+                                        const r = await transitionOrRectifyBookEntryAction(organization.id, entry.id, {
+                                          mode: "promulgate",
+                                        });
+                                        if (!r.success) setError(r.error || "Erro ao promulgar.");
+                                        else {
+                                          setFeedback("Assento marcado como Promulgado.");
+                                          await loadData();
+                                        }
+                                      } finally {
+                                        setBusy(false);
+                                      }
+                                    }}
+                                  >
+                                    Promulgar
+                                  </Button>
+                                )}
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    setRectifyEntryTarget(entry);
+                                    setRectifyEntryForm({
+                                      reason: "",
+                                      amendedTitle: `Retificação — ${entry.title}`,
+                                      amendedSummary: entry.summary,
+                                      amendedFullContent: entry.full_content,
+                                    });
+                                  }}
+                                >
+                                  <RotateCcw className="h-3.5 w-3.5 mr-1" /> Retificar
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="ghost"
+                                  disabled={busy}
+                                  title="Arquivar assento"
+                                  onClick={async () => {
+                                    if (!organization?.id) return;
+                                    setBusy(true);
+                                    try {
+                                      const r = await transitionOrRectifyBookEntryAction(organization.id, entry.id, {
+                                        mode: "archive",
+                                      });
+                                      if (!r.success) setError(r.error || "Erro ao arquivar.");
+                                      else await loadData();
+                                    } finally {
+                                      setBusy(false);
+                                    }
+                                  }}
+                                >
+                                  <Archive className="h-3.5 w-3.5" />
+                                </Button>
+                              </>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -661,13 +824,39 @@ export default function ChamberOfficialBooksPage() {
                           </Button>
                           <Button
                             size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() => {
+                              setEditingProposal(p);
+                              setEditProposalForm({
+                                amendingNormTitle: p.amending_norm_title,
+                                effectiveDate: p.effective_date,
+                                changeSummary: p.change_summary,
+                                proposedText: p.proposed_text,
+                              });
+                            }}
+                          >
+                            <Edit3 className="h-3.5 w-3.5 mr-1" /> Editar Proposta
+                          </Button>
+                          <Button
+                            size="sm"
                             variant="ghost"
                             disabled={busy}
                             onClick={() =>
                               void dismissNormConsolidationProposalAction(p.id).then(loadData)
                             }
                           >
-                            <Trash2 className="h-3.5 w-3.5 mr-1" /> Descartar
+                            Descartar
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={busy}
+                            onClick={() =>
+                              void deleteNormConsolidationProposalAction(p.id).then(loadData)
+                            }
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-red" />
                           </Button>
                         </div>
                       )}
@@ -772,6 +961,264 @@ export default function ChamberOfficialBooksPage() {
             </div>
           </div>
         )}
+      </Modal>
+
+      {/* Modal Editar Minuta em Rascunho do Livro */}
+      <Modal
+        isOpen={Boolean(editingEntry)}
+        onClose={() => setEditingEntry(null)}
+        title={`Editar Minuta — Folha #${editingEntry?.entry_number}/${editingEntry?.entry_year}`}
+        size="lg"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!organization?.id || !editingEntry) return;
+            setBusy(true);
+            setError(null);
+            try {
+              const r = await editBookEntryDraftAction(organization.id, editingEntry.id, editEntryForm);
+              if (!r.success) {
+                setError(r.error || "Erro ao editar minuta.");
+                return;
+              }
+              setEditingEntry(null);
+              setFeedback("Minuta do livro oficial atualizada e PDF re-gerado.");
+              await loadData();
+            } finally {
+              setBusy(false);
+            }
+          }}
+          className="space-y-3 text-xs"
+        >
+          <Input
+            label="Título Oficial *"
+            value={editEntryForm.title}
+            onChange={(e) => setEditEntryForm({ ...editEntryForm, title: e.target.value })}
+            required
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <Input
+              label="Base Legal"
+              value={editEntryForm.legalBasis}
+              onChange={(e) => setEditEntryForm({ ...editEntryForm, legalBasis: e.target.value })}
+            />
+            <Input
+              label="Data do Registro"
+              type="date"
+              value={editEntryForm.recordedOn}
+              onChange={(e) => setEditEntryForm({ ...editEntryForm, recordedOn: e.target.value })}
+            />
+          </div>
+          <Input
+            label="Resumo"
+            value={editEntryForm.summary}
+            onChange={(e) => setEditEntryForm({ ...editEntryForm, summary: e.target.value })}
+          />
+          <Textarea
+            label="Teor Integral *"
+            rows={8}
+            value={editEntryForm.fullContent}
+            onChange={(e) => setEditEntryForm({ ...editEntryForm, fullContent: e.target.value })}
+            required
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setEditingEntry(null)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary" disabled={busy}>
+              Salvar Alterações da Minuta
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Retificar Termo Assinado (Aditivo Preservando Imutabilidade) */}
+      <Modal
+        isOpen={Boolean(rectifyEntryTarget)}
+        onClose={() => setRectifyEntryTarget(null)}
+        title={`Lavrar Termo Retificador — Folha #${rectifyEntryTarget?.entry_number}/${rectifyEntryTarget?.entry_year}`}
+        description="O assento original permanece imutável marcado como Retificado e um novo assento retificador assinado é lavrado no livro."
+        size="lg"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!organization?.id || !rectifyEntryTarget) return;
+            setBusy(true);
+            setError(null);
+            try {
+              const r = await transitionOrRectifyBookEntryAction(organization.id, rectifyEntryTarget.id, {
+                mode: "rectify",
+                reason: rectifyEntryForm.reason,
+                amendedTitle: rectifyEntryForm.amendedTitle,
+                amendedSummary: rectifyEntryForm.amendedSummary,
+                amendedFullContent: rectifyEntryForm.amendedFullContent,
+              });
+              if (!r.success) {
+                setError(r.error || "Erro ao lavrar retificação.");
+                return;
+              }
+              setRectifyEntryTarget(null);
+              setFeedback("Termo retificador assinado e averbado no Livro Oficial!");
+              await loadData();
+            } finally {
+              setBusy(false);
+            }
+          }}
+          className="space-y-3 text-xs"
+        >
+          <Input
+            label="Justificativa Regimental da Retificação (mín. 5 caracteres) *"
+            placeholder="Ex.: Erro material na grafia de artigo ou soma de placar nominal"
+            value={rectifyEntryForm.reason}
+            onChange={(e) => setRectifyEntryForm({ ...rectifyEntryForm, reason: e.target.value })}
+            required
+          />
+          <Input
+            label="Título do Novo Assento Retificador *"
+            value={rectifyEntryForm.amendedTitle}
+            onChange={(e) => setRectifyEntryForm({ ...rectifyEntryForm, amendedTitle: e.target.value })}
+            required
+          />
+          <Textarea
+            label="Novo Teor Consolidado *"
+            rows={7}
+            value={rectifyEntryForm.amendedFullContent}
+            onChange={(e) =>
+              setRectifyEntryForm({ ...rectifyEntryForm, amendedFullContent: e.target.value })
+            }
+            required
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setRectifyEntryTarget(null)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary" disabled={busy || rectifyEntryForm.reason.trim().length < 5}>
+              Lavrar Retificação
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Excluir Minuta em Rascunho */}
+      <Modal
+        isOpen={Boolean(deleteEntryTarget)}
+        onClose={() => setDeleteEntryTarget(null)}
+        title={`Mover Minuta para Lixeira — ${deleteEntryTarget?.title || ""}`}
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!organization?.id || !deleteEntryTarget) return;
+            setBusy(true);
+            setError(null);
+            try {
+              const r = await transitionOrRectifyBookEntryAction(organization.id, deleteEntryTarget.id, {
+                mode: "soft_delete",
+                reason: deleteEntryReason,
+              });
+              if (!r.success) {
+                setError(r.error || "Erro ao remover minuta.");
+                return;
+              }
+              setDeleteEntryTarget(null);
+              setFeedback("Minuta movida para a Lixeira restaurável.");
+              await loadData();
+            } finally {
+              setBusy(false);
+            }
+          }}
+          className="space-y-3 text-xs"
+        >
+          <Input
+            label="Motivo (opcional)"
+            value={deleteEntryReason}
+            onChange={(e) => setDeleteEntryReason(e.target.value)}
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setDeleteEntryTarget(null)}>
+              Voltar
+            </Button>
+            <Button type="submit" variant="danger" disabled={busy}>
+              Confirmar Remoção
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Editar Proposta de Consolidação Normativa */}
+      <Modal
+        isOpen={Boolean(editingProposal)}
+        onClose={() => setEditingProposal(null)}
+        title={`Editar Proposta — ${editingProposal?.target_code_label || ""}`}
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!editingProposal) return;
+            setBusy(true);
+            setError(null);
+            try {
+              const r = await updateNormConsolidationProposalAction(editingProposal.id, editProposalForm);
+              if (!r.success) {
+                setError(r.error || "Erro ao editar proposta.");
+                return;
+              }
+              setEditingProposal(null);
+              setFeedback("Proposta de consolidação atualizada!");
+              await loadData();
+            } finally {
+              setBusy(false);
+            }
+          }}
+          className="space-y-3 text-xs"
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <Input
+              label="Norma Alteradora *"
+              value={editProposalForm.amendingNormTitle}
+              onChange={(e) =>
+                setEditProposalForm({ ...editProposalForm, amendingNormTitle: e.target.value })
+              }
+              required
+            />
+            <Input
+              label="Vigência *"
+              type="date"
+              value={editProposalForm.effectiveDate}
+              onChange={(e) =>
+                setEditProposalForm({ ...editProposalForm, effectiveDate: e.target.value })
+              }
+              required
+            />
+          </div>
+          <Input
+            label="Resumo da Alteração *"
+            value={editProposalForm.changeSummary}
+            onChange={(e) =>
+              setEditProposalForm({ ...editProposalForm, changeSummary: e.target.value })
+            }
+            required
+          />
+          <Textarea
+            label="Nova Redação Proposta *"
+            rows={5}
+            value={editProposalForm.proposedText}
+            onChange={(e) =>
+              setEditProposalForm({ ...editProposalForm, proposedText: e.target.value })
+            }
+            required
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setEditingProposal(null)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary" disabled={busy}>
+              Salvar Proposta
+            </Button>
+          </div>
+        </form>
       </Modal>
     </ClientShell>
   );

@@ -7,12 +7,17 @@ import { useOrganization } from "../../../lib/tenant/context";
 import { uploadCabinetAsset } from "../../../lib/supabase/storage";
 import {
   assignCouncilorAdvisorAction,
+  createChamberLegislatureAction,
+  deleteChamberLegislatureAction,
+  deleteOrArchiveMesaTermAction,
   getChamberGovernanceOverviewAction,
   registerChamberCouncilorAction,
   removeCouncilorAdvisorAction,
   revealCouncilorCpfAction,
+  softDeleteChamberCouncilorAction,
   updateChamberCouncilorAction,
   updateChamberGovernanceConfigAction,
+  updateChamberLegislatureAction,
   upsertChamberMesaTermAction,
   type ChamberAdvisorRow,
 } from "../../../lib/actions/chamber-governance";
@@ -52,6 +57,7 @@ import {
   Textarea,
 } from "@gabinete360/ui";
 import {
+  Archive,
   Building2,
   CalendarClock,
   Camera,
@@ -68,6 +74,7 @@ import {
   Trash2,
   UserPlus,
   Users,
+  XCircle,
 } from "lucide-react";
 
 const MANDATE_STATUS_LABELS: Record<ChamberMandateStatus, string> = {
@@ -145,6 +152,22 @@ export default function ChamberVereadoresPage() {
   const [isMesaModalOpen, setIsMesaModalOpen] = useState(false);
   const [isGovConfigModalOpen, setIsGovConfigModalOpen] = useState(false);
   const [isAdvisorModalOpen, setIsAdvisorModalOpen] = useState(false);
+  const [deleteCouncilorTarget, setDeleteCouncilorTarget] = useState<ChamberCouncilor | null>(null);
+  const [deleteCouncilorReason, setDeleteCouncilorReason] = useState("");
+  const [mesaTermActionTarget, setMesaTermActionTarget] = useState<{
+    term: ChamberMesaTerm;
+    mode: "interrupt" | "soft_delete";
+  } | null>(null);
+  const [mesaTermActionReason, setMesaTermActionReason] = useState("");
+  const [isLegislaturesModalOpen, setIsLegislaturesModalOpen] = useState(false);
+  const [legForm, setLegForm] = useState({
+    id: "",
+    name: "",
+    startsOn: "2025-01-01",
+    endsOn: "2028-12-31",
+    totalSeats: "15",
+    isCurrent: false,
+  });
   const [govConfigForm, setGovConfigForm] = useState({
     legislatureName: "Legislatura 2025–2028",
     startsOn: "2025-01-01",
@@ -595,6 +618,24 @@ export default function ChamberVereadoresPage() {
               size="sm"
               onClick={() => {
                 setModalError(null);
+                setLegForm({
+                  id: "",
+                  name: "",
+                  startsOn: "2029-01-01",
+                  endsOn: "2032-12-31",
+                  totalSeats: String(totalSeats),
+                  isCurrent: false,
+                });
+                setIsLegislaturesModalOpen(true);
+              }}
+            >
+              <CalendarClock className="h-3.5 w-3.5 mr-1" /> Legislaturas ({legislatures.length})
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setModalError(null);
                 setAdvisorForm({
                   targetOrganizationId: context?.chamber?.id || "",
                   fullName: "",
@@ -900,9 +941,23 @@ export default function ChamberVereadoresPage() {
                       mobileRole: "actions",
                       cell: (c) =>
                         canManage ? (
-                          <Button variant="ghost" size="sm" onClick={() => handleOpenEdit(c)}>
-                            <Edit2 className="h-3.5 w-3.5 mr-1" /> Editar
-                          </Button>
+                          <div className="inline-flex items-center gap-1 justify-end">
+                            <Button variant="ghost" size="sm" onClick={() => handleOpenEdit(c)}>
+                              <Edit2 className="h-3.5 w-3.5 mr-1" /> Editar
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              title="Arquivar vereador para Lixeira preservando votos históricos"
+                              onClick={() => {
+                                setModalError(null);
+                                setDeleteCouncilorTarget(c);
+                                setDeleteCouncilorReason("");
+                              }}
+                            >
+                              <Trash2 className="h-3.5 w-3.5 text-red" />
+                            </Button>
+                          </div>
                         ) : null,
                     },
                   ]}
@@ -967,9 +1022,51 @@ export default function ChamberVereadoresPage() {
                           <div className="text-[11px] text-muted">
                             {holder.party || "Sem partido"} · {term.starts_on} a {term.ends_on}
                           </div>
-                          <Badge variant={term.status === "active" ? "green" : "amber"}>
-                            {term.status === "active" ? "Em Exercício" : "Posse Agendada"}
+                          <Badge
+                            variant={
+                              term.status === "active"
+                                ? "green"
+                                : term.status === "interrupted"
+                                  ? "red"
+                                  : "amber"
+                            }
+                          >
+                            {term.status === "active"
+                              ? "Em Exercício"
+                              : term.status === "interrupted"
+                                ? "Interrompido"
+                                : term.status === "ended"
+                                  ? "Encerrado"
+                                  : "Posse Agendada"}
                           </Badge>
+                          {canManage && (
+                            <div className="flex flex-wrap gap-1 pt-1">
+                              {term.status !== "interrupted" && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setModalError(null);
+                                    setMesaTermActionTarget({ term, mode: "interrupt" });
+                                    setMesaTermActionReason("");
+                                  }}
+                                  className="text-[10px] px-1.5 py-0.5 rounded border border-amber-500/40 text-amber-600 hover:bg-amber-500/10 cursor-pointer"
+                                >
+                                  <XCircle className="h-3 w-3 inline mr-0.5" /> Interromper
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setModalError(null);
+                                  setMesaTermActionTarget({ term, mode: "soft_delete" });
+                                  setMesaTermActionReason("");
+                                }}
+                                className="text-[10px] px-1.5 py-0.5 rounded border border-red/40 text-red hover:bg-red/10 cursor-pointer"
+                              >
+                                <Trash2 className="h-3 w-3 inline mr-0.5" /> Remover
+                              </button>
+                            </div>
+                          )}
                         </>
                       ) : (
                         <div className="text-xs text-muted italic">Cargo vago / não registrado</div>
@@ -1654,6 +1751,21 @@ export default function ChamberVereadoresPage() {
                 value={editForm.bio}
                 onChange={(e) => setEditForm({ ...editForm, bio: e.target.value })}
               />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <Input
+                  label="Instagram (@usuario ou link)"
+                  placeholder="@vereador"
+                  value={editForm.instagram}
+                  onChange={(e) => setEditForm({ ...editForm, instagram: e.target.value })}
+                />
+                <Input
+                  label="Website / Portal Oficial"
+                  placeholder="https://..."
+                  value={editForm.website}
+                  onChange={(e) => setEditForm({ ...editForm, website: e.target.value })}
+                />
+              </div>
             </div>
           )}
 
@@ -1845,6 +1957,7 @@ export default function ChamberVereadoresPage() {
                 { value: "scheduled", label: "Agendado (Posse)" },
                 { value: "active", label: "Em Exercício" },
                 { value: "ended", label: "Encerrado" },
+                { value: "interrupted", label: "Interrompido" },
               ]}
             />
           </div>
@@ -2099,6 +2212,300 @@ export default function ChamberVereadoresPage() {
             </Button>
           </div>
         </form>
+      </Modal>
+
+      {/* Modal Arquivar / Remover Vereador para Lixeira */}
+      <Modal
+        isOpen={Boolean(deleteCouncilorTarget)}
+        onClose={() => setDeleteCouncilorTarget(null)}
+        title={`Arquivar Vereador — ${deleteCouncilorTarget?.parliamentary_name ?? ""}`}
+        description="O cadastro será movido para a Lixeira preservando votos históricos e atas, além de liberar a cadeira."
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!organization?.id || !deleteCouncilorTarget) return;
+            setSaving(true);
+            setModalError(null);
+            try {
+              const res = await softDeleteChamberCouncilorAction(
+                organization.id,
+                deleteCouncilorTarget.id,
+                deleteCouncilorReason
+              );
+              if (!res.success) {
+                setModalError(res.error || "Erro ao arquivar vereador.");
+                return;
+              }
+              setDeleteCouncilorTarget(null);
+              setSuccess(`Vereador "${deleteCouncilorTarget.parliamentary_name}" movido para Lixeira/Histórico.`);
+              await loadData();
+            } finally {
+              setSaving(false);
+            }
+          }}
+          className="space-y-3 text-xs"
+        >
+          {modalError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-red">{modalError}</div>
+          )}
+          <Input
+            label="Motivo do arquivamento (opcional)"
+            placeholder="Ex.: Extinção de mandato ou desligamento cadastral"
+            value={deleteCouncilorReason}
+            onChange={(e) => setDeleteCouncilorReason(e.target.value)}
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setDeleteCouncilorTarget(null)}>
+              Voltar
+            </Button>
+            <Button type="submit" variant="danger" disabled={saving}>
+              Confirmar Arquivamento
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Interromper / Excluir Mandato da Mesa */}
+      <Modal
+        isOpen={Boolean(mesaTermActionTarget)}
+        onClose={() => setMesaTermActionTarget(null)}
+        title={
+          mesaTermActionTarget?.mode === "interrupt"
+            ? "Interromper Mandato da Mesa Diretora"
+            : "Remover Mandato da Mesa Diretora"
+        }
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!organization?.id || !mesaTermActionTarget) return;
+            setSaving(true);
+            setModalError(null);
+            try {
+              const res = await deleteOrArchiveMesaTermAction(
+                organization.id,
+                mesaTermActionTarget.term.id,
+                mesaTermActionTarget.mode,
+                mesaTermActionReason
+              );
+              if (!res.success) {
+                setModalError(res.error || "Erro ao atualizar mandato da Mesa.");
+                return;
+              }
+              setMesaTermActionTarget(null);
+              setSuccess("Mandato da Mesa Diretora atualizado com auditoria.");
+              await loadData();
+            } finally {
+              setSaving(false);
+            }
+          }}
+          className="space-y-3 text-xs"
+        >
+          {modalError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-red">{modalError}</div>
+          )}
+          <Input
+            label="Justificativa / Ato da Mesa"
+            placeholder="Ex.: Renúncia formal ou destituição nos termos do Regimento Interno"
+            value={mesaTermActionReason}
+            onChange={(e) => setMesaTermActionReason(e.target.value)}
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setMesaTermActionTarget(null)}>
+              Voltar
+            </Button>
+            <Button type="submit" variant="danger" disabled={saving}>
+              {mesaTermActionTarget?.mode === "interrupt" ? "Confirmar Interrupção" : "Mover para Lixeira"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Gerenciar Legislaturas da Câmara */}
+      <Modal
+        isOpen={isLegislaturesModalOpen}
+        onClose={() => setIsLegislaturesModalOpen(false)}
+        title="Gerenciar Legislaturas da Câmara"
+        description="Adicione novas legislaturas, edite datas/cadeiras ou remova legislaturas sem vereadores vinculados."
+        size="lg"
+      >
+        <div className="space-y-4 text-xs">
+          {modalError && (
+            <div className="p-2.5 rounded border border-red/30 bg-red/5 text-red">{modalError}</div>
+          )}
+          <div className="space-y-2 max-h-48 overflow-y-auto">
+            {legislatures.map((lg) => (
+              <div key={lg.id} className="rounded-lg border border-line bg-surface-muted/30 p-2.5 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-bold text-ink flex items-center gap-1.5">
+                    {lg.name}
+                    {lg.status === "active" && <Badge variant="green">Vigente</Badge>}
+                  </div>
+                  <div className="text-[11px] text-muted">
+                    {lg.starts_on} a {lg.ends_on} · {lg.total_seats} cadeiras
+                  </div>
+                </div>
+                <div className="flex items-center gap-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      setLegForm({
+                        id: lg.id,
+                        name: lg.name,
+                        startsOn: lg.starts_on,
+                        endsOn: lg.ends_on,
+                        totalSeats: String(lg.total_seats),
+                        isCurrent: lg.status === "active",
+                      })
+                    }
+                  >
+                    <Edit2 className="h-3.5 w-3.5 mr-1" /> Editar
+                  </Button>
+                  {lg.status !== "active" && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={saving}
+                      onClick={async () => {
+                        if (!organization?.id) return;
+                        setSaving(true);
+                        setModalError(null);
+                        try {
+                          const r = await deleteChamberLegislatureAction(organization.id, lg.id);
+                          if (!r.success) setModalError(r.error || "Erro ao remover legislatura.");
+                          else await loadData();
+                        } finally {
+                          setSaving(false);
+                        }
+                      }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5 text-red" />
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!organization?.id) return;
+              setSaving(true);
+              setModalError(null);
+              try {
+                const payload = {
+                  name: legForm.name,
+                  startsOn: legForm.startsOn,
+                  endsOn: legForm.endsOn,
+                  totalSeats: Number(legForm.totalSeats) || 15,
+                  isCurrent: legForm.isCurrent,
+                };
+                const res = legForm.id
+                  ? await updateChamberLegislatureAction(organization.id, legForm.id, payload)
+                  : await createChamberLegislatureAction(organization.id, payload);
+                if (!res.success) {
+                  setModalError(res.error || "Erro ao salvar legislatura.");
+                  return;
+                }
+                setLegForm({
+                  id: "",
+                  name: "",
+                  startsOn: "2029-01-01",
+                  endsOn: "2032-12-31",
+                  totalSeats: String(totalSeats),
+                  isCurrent: false,
+                });
+                setSuccess("Legislatura salva com sucesso!");
+                await loadData();
+              } finally {
+                setSaving(false);
+              }
+            }}
+            className="rounded-lg border border-line bg-paper p-3 space-y-3"
+          >
+            <div className="font-bold text-ink">
+              {legForm.id ? "Editar Legislatura Selecionada" : "Nova Legislatura"}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+              <div className="sm:col-span-2">
+                <Input
+                  label="Nome Oficial *"
+                  placeholder="Ex.: Legislatura 2029–2032"
+                  value={legForm.name}
+                  onChange={(e) => setLegForm({ ...legForm, name: e.target.value })}
+                  required
+                />
+              </div>
+              <Input
+                label="Início *"
+                type="date"
+                value={legForm.startsOn}
+                onChange={(e) => setLegForm({ ...legForm, startsOn: e.target.value })}
+                required
+              />
+              <Input
+                label="Término *"
+                type="date"
+                value={legForm.endsOn}
+                onChange={(e) => setLegForm({ ...legForm, endsOn: e.target.value })}
+                required
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-4">
+                <div className="w-32">
+                  <Input
+                    label="Cadeiras *"
+                    type="number"
+                    min={5}
+                    max={100}
+                    value={legForm.totalSeats}
+                    onChange={(e) => setLegForm({ ...legForm, totalSeats: e.target.value })}
+                    required
+                  />
+                </div>
+                <label className="flex items-center gap-2 pt-4 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={legForm.isCurrent}
+                    onChange={(e) => setLegForm({ ...legForm, isCurrent: e.target.checked })}
+                    className="accent-[#176B52]"
+                  />
+                  <span>Definir como Legislatura Vigente</span>
+                </label>
+              </div>
+              <div className="flex items-center gap-2 pt-4">
+                {legForm.id && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      setLegForm({
+                        id: "",
+                        name: "",
+                        startsOn: "2029-01-01",
+                        endsOn: "2032-12-31",
+                        totalSeats: String(totalSeats),
+                        isCurrent: false,
+                      })
+                    }
+                  >
+                    Nova
+                  </Button>
+                )}
+                <Button type="submit" size="sm" variant="primary" disabled={saving}>
+                  {legForm.id ? "Atualizar Legislatura" : "Criar Legislatura"}
+                </Button>
+              </div>
+            </div>
+          </form>
+        </div>
       </Modal>
     </ClientShell>
   );

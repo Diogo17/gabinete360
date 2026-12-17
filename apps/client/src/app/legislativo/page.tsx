@@ -11,6 +11,7 @@ import {
   toggleLegislativePortalVisibility,
   deleteLegislativeItem,
   listDocumentChecklistsAction,
+  listDocumentVersionsAction,
   toggleDocumentChecklistItemAction,
   type DbLegislativeType,
 } from "../../lib/actions/cabinet-management";
@@ -50,11 +51,26 @@ import {
   ExternalLink,
   PenTool,
   Edit2,
+  History,
   Trash2,
   Printer,
   CheckSquare,
   Paperclip,
 } from "lucide-react";
+
+const FULL_LEGISLATIVE_STATUS_OPTIONS = [
+  { value: "draft", label: "Rascunho Interno" },
+  { value: "in_review", label: "Em Revisão Técnica" },
+  { value: "protocol_submitted", label: "Protocolado" },
+  { value: "in_commission", label: "Nas Comissões" },
+  { value: "floor_vote", label: "Em Plenário" },
+  { value: "approved", label: "Aprovado" },
+  { value: "rejected", label: "Rejeitado" },
+  { value: "sanctioned", label: "Sancionado / Lei" },
+  { value: "vetoed", label: "Vetado" },
+  { value: "promulgated", label: "Promulgado" },
+  { value: "archived", label: "Arquivado" },
+];
 
 interface LegislativeRow {
   id: string;
@@ -112,6 +128,15 @@ export default function LegislativoPage() {
   const [editIsFeatured, setEditIsFeatured] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
+
+  const [newContent, setNewContent] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<LegislativeRow | null>(null);
+  const [deleteReason, setDeleteReason] = useState("");
+  const [versionsTarget, setVersionsTarget] = useState<LegislativeRow | null>(null);
+  const [versionsList, setVersionsList] = useState<
+    Array<{ id: string; version_number: number; title?: string | null; change_summary?: string | null; content: string; created_at: string }>
+  >([]);
+  const [loadingVersions, setLoadingVersions] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
   // Form
@@ -189,6 +214,7 @@ export default function LegislativoPage() {
         .from("legislative_items")
         .select("*")
         .eq("organization_id", organization.id)
+        .is("deleted_at", null)
         .order("year", { ascending: false })
         .order("created_at", { ascending: false });
 
@@ -241,6 +267,7 @@ export default function LegislativoPage() {
         number: numberCode,
         title,
         summary: summary || title,
+        content: newContent.trim() || undefined,
         status,
         official_source_url: officialSourceUrl || null,
         authorship: authorLabel,
@@ -257,6 +284,7 @@ export default function LegislativoPage() {
       setNumberCode("");
       setTitle("");
       setSummary("");
+      setNewContent("");
       setOfficialSourceUrl("");
       setIsPublic(true);
       setIsFeatured(false);
@@ -356,20 +384,37 @@ export default function LegislativoPage() {
     }
   };
 
-  const handleDeleteItem = async (item: LegislativeRow) => {
-    if (!organization?.id || !isLeader) return;
-    if (!confirm(`Excluir permanentemente a propositura ${item.number} (${item.title})?`)) return;
-    setDeletingId(item.id);
+  const handleConfirmDeleteItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!organization?.id || !isLeader || !deleteTarget) return;
+    setDeletingId(deleteTarget.id);
     setActionError(null);
     try {
-      const res = await deleteLegislativeItem(organization.id, item.id);
+      const res = await deleteLegislativeItem(organization.id, deleteTarget.id, deleteReason);
       if (!res.success) {
         setActionError(res.error || "Não foi possível remover a propositura.");
         return;
       }
-      setItems((prev) => prev.filter((row) => row.id !== item.id));
+      setItems((prev) => prev.filter((row) => row.id !== deleteTarget.id));
+      setDeleteTarget(null);
+      setDeleteReason("");
     } finally {
       setDeletingId(null);
+    }
+  };
+
+  const openVersionsModal = async (item: LegislativeRow) => {
+    if (!organization?.id) return;
+    setVersionsTarget(item);
+    setVersionsList([]);
+    setLoadingVersions(true);
+    try {
+      const res = await listDocumentVersionsAction(organization.id, item.id);
+      if (res.success && res.versions) {
+        setVersionsList(res.versions as typeof versionsList);
+      }
+    } finally {
+      setLoadingVersions(false);
     }
   };
 
@@ -721,6 +766,14 @@ export default function LegislativoPage() {
                         </button>
                         <button
                           type="button"
+                          onClick={() => void openVersionsModal(item)}
+                          className="inline-flex min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 items-center justify-center p-1.5 md:p-1 rounded border border-line bg-paper text-muted hover:text-ink shrink-0 cursor-pointer"
+                          title="Histórico de Versões"
+                        >
+                          <History className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => openEditItem(item)}
                           className="inline-flex min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 items-center justify-center p-1.5 md:p-1 rounded border border-line bg-paper text-muted hover:text-green shrink-0 cursor-pointer"
                           title="Editar propositura"
@@ -731,9 +784,12 @@ export default function LegislativoPage() {
                           <button
                             type="button"
                             disabled={deletingId === item.id}
-                            onClick={() => handleDeleteItem(item)}
+                            onClick={() => {
+                              setDeleteTarget(item);
+                              setDeleteReason("");
+                            }}
                             className="inline-flex min-h-[40px] min-w-[40px] md:min-h-0 md:min-w-0 items-center justify-center p-1.5 md:p-1 rounded border border-line bg-paper text-muted hover:text-red-700 shrink-0 cursor-pointer"
-                            title="Excluir propositura"
+                            title="Remover para Lixeira/Histórico"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -804,14 +860,7 @@ export default function LegislativoPage() {
               <Select
                 value={status}
                 onChange={(e) => setStatus(e.target.value)}
-                options={[
-                  { value: "draft", label: "Rascunho Interno" },
-                  { value: "protocol_submitted", label: "Protocolado" },
-                  { value: "in_commission", label: "Nas Comissões" },
-                  { value: "floor_vote", label: "Em Plenário" },
-                  { value: "approved", label: "Aprovado" },
-                  { value: "sanctioned", label: "Sancionado / Lei" },
-                ]}
+                options={FULL_LEGISLATIVE_STATUS_OPTIONS}
               />
             </div>
             <div>
@@ -842,6 +891,16 @@ export default function LegislativoPage() {
               placeholder="Síntese da matéria para publicação no portal da transparência..."
               rows={3}
               required
+            />
+          </div>
+
+          <div>
+            <label className="font-semibold block mb-1">Texto Integral / Minuta da Propositura</label>
+            <Textarea
+              value={newContent}
+              onChange={(e) => setNewContent(e.target.value)}
+              placeholder="Artigos, exposição de motivos e justificativa para impressão/assinatura..."
+              rows={4}
             />
           </div>
 
@@ -996,14 +1055,7 @@ export default function LegislativoPage() {
               <Select
                 value={editStatus}
                 onChange={(e) => setEditStatus(e.target.value)}
-                options={[
-                  { value: "draft", label: "Rascunho Interno" },
-                  { value: "protocol_submitted", label: "Protocolado" },
-                  { value: "in_commission", label: "Nas Comissões" },
-                  { value: "floor_vote", label: "Em Plenário" },
-                  { value: "approved", label: "Aprovado" },
-                  { value: "sanctioned", label: "Sancionado / Lei" },
-                ]}
+                options={FULL_LEGISLATIVE_STATUS_OPTIONS}
               />
             </div>
             <div>
@@ -1054,6 +1106,63 @@ export default function LegislativoPage() {
             </Button>
           </div>
         </form>
+      </Modal>
+
+      {/* Modal Confirmar Arquivamento/Exclusão de Propositura */}
+      <Modal
+        isOpen={!!deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        title={`Remover Propositura — ${deleteTarget?.number ?? ""}`}
+        description="A propositura será movida para o Arquivo/Lixeira legislativa e poderá ser restaurada em Histórico & Memória."
+      >
+        <form onSubmit={handleConfirmDeleteItem} className="space-y-3 text-xs">
+          <Input
+            label="Motivo / Despacho de arquivamento (opcional)"
+            placeholder="Ex.: Substituída por novo projeto ou retirada pelo autor"
+            value={deleteReason}
+            onChange={(e) => setDeleteReason(e.target.value)}
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button variant="ghost" type="button" onClick={() => setDeleteTarget(null)}>
+              Voltar
+            </Button>
+            <Button variant="danger" type="submit" disabled={Boolean(deletingId)}>
+              Mover para Lixeira
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Histórico de Versões Imutável */}
+      <Modal
+        isOpen={!!versionsTarget}
+        onClose={() => setVersionsTarget(null)}
+        title={`Histórico de Versões — ${versionsTarget?.number ?? ""}`}
+        description="Registro cronológico imutável de minutas e alterações gravadas."
+      >
+        <div className="space-y-3 text-xs max-h-[420px] overflow-y-auto">
+          {loadingVersions ? (
+            <p className="text-muted py-4 text-center">Carregando histórico de versões...</p>
+          ) : versionsList.length === 0 ? (
+            <p className="text-muted py-4 text-center">
+              Nenhuma versão revisionada gravada ainda para esta propositura.
+            </p>
+          ) : (
+            versionsList.map((v) => (
+              <div key={v.id} className="rounded-lg border border-line bg-surface-muted/30 p-3 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <Badge variant="neutral">Versão #{v.version_number}</Badge>
+                  <span className="text-[10px] text-muted">
+                    {new Date(v.created_at).toLocaleString("pt-BR")}
+                  </span>
+                </div>
+                {v.title && <div className="font-bold text-ink">{v.title}</div>}
+                {v.change_summary && <div className="text-[11px] text-[#176B52]">{v.change_summary}</div>}
+                <p className="text-muted whitespace-pre-wrap line-clamp-4">{v.content}</p>
+              </div>
+            ))
+          )}
+        </div>
       </Modal>
 
       {/* Modal Checklist Regimental e Anexos Privados */}

@@ -1,9 +1,11 @@
 "use server";
 
+import { createClient as createAdminSupabase } from "@supabase/supabase-js";
 import { revalidatePath } from "next/cache";
 import { createClient } from "../supabase/server";
 import { normAmendmentSchema, normArticleCreateSchema } from "../validation/schemas";
 import { requireModuleEnabled } from "../tenant/entitlements";
+import { recordLegislativeHistory, resolveChamberOrgId } from "../legislative/history";
 import {
   buildChamberPresets,
   resolveChamberNormScope,
@@ -16,8 +18,16 @@ import type {
   NormDocument,
   NormNode,
   NormNodeStatus,
+  NormNodeType,
   NormNodeVersion,
 } from "@gabinete360/types";
+
+function getAdminSupabase() {
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !serviceKey) return null;
+  return createAdminSupabase(url, serviceKey);
+}
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -31,6 +41,7 @@ export async function listNormDocumentsAction(organizationId?: string): Promise<
   success: boolean;
   error?: string;
   documents?: NormDocument[];
+  archivedDocuments?: NormDocument[];
   canManageNorms?: boolean;
   targetOrgId?: string | null;
   chamberName?: string;
@@ -49,6 +60,7 @@ export async function listNormDocumentsAction(organizationId?: string): Promise<
     return {
       success: true,
       documents: [],
+      archivedDocuments: [],
       canManageNorms: false,
       targetOrgId: null,
       chamberName: scope.chamberName,
@@ -63,7 +75,6 @@ export async function listNormDocumentsAction(organizationId?: string): Promise<
       .from("norm_documents")
       .select("*")
       .eq("organization_id", scope.targetOrgId)
-      .eq("is_active", true)
       .order("norm_code", { ascending: true })
       .order("norm_year", { ascending: true }),
     supabase.rpc("can_write_norm_document", {
@@ -72,10 +83,13 @@ export async function listNormDocumentsAction(organizationId?: string): Promise<
   ]);
 
   if (error) return { success: false, error: error.message };
-  const docs = (data ?? []) as NormDocument[];
+  const allDocs = (data ?? []) as NormDocument[];
+  const docs = allDocs.filter((d) => d.is_active);
+  const archivedDocuments = canWrite ? allDocs.filter((d) => !d.is_active) : [];
   return {
     success: true,
     documents: docs,
+    archivedDocuments,
     canManageNorms: Boolean(canWrite),
     targetOrgId: scope.targetOrgId,
     chamberName: scope.chamberName,
@@ -161,6 +175,7 @@ export async function getNormTreeAction(normDocumentId: string): Promise<{
     amending_norm_title: string;
     effective_date: string;
     change_summary: string;
+    created_by: string | null;
     sort_order: number;
   }> = [];
 
@@ -176,6 +191,7 @@ export async function getNormTreeAction(normDocumentId: string): Promise<{
           amending_norm_title: v.amending_norm_title,
           effective_date: v.effective_date,
           change_summary: v.change_summary,
+          created_by: v.created_by ?? null,
           sort_order: n.sort_order,
         });
       }
@@ -300,50 +316,80 @@ export async function registerNormNodeAmendmentAction(input: {
     }
   }
 
-  const { error: verErr } = await supabase.from("norm_node_versions").insert({
-    norm_node_id: node.id,
-    version_order: nextOrder,
-    text_content: input.changeKind === "revogacao" ? nextCleanText : nextCleanText,
-    change_kind: input.changeKind,
-    amending_norm_title: amendingNorm,
-    amending_article_ref: node.code_label,
-    effective_date: effectiveDate,
-    change_summary: summary,
-    source_legislative_item_id: input.sourceLegislativeItemId || null,
-    created_by: user.id,
-  });
+  const admin = getAdminSupabase();
+  if (admin) {
+    const { error: txErr } = await admin.rpc("apply_norm_node_amendment_tx", {
+      p_node_id: node.id,
+      p_next_order: nextOrder,
+      p_clean_text: nextCleanText,
+      p_change_kind: input.changeKind,
+      p_amending_norm_title: amendingNorm,
+      p_amending_article_ref: node.code_label,
+      p_effective_date: effectiveDate,
+      p_change_summary: summary,
+      p_source_legislative_item_id: input.sourceLegislativeItemId || null,
+      p_next_status: nextStatus,
+      p_consolidated_markup: nextConsolidatedMarkup,
+      p_last_consolidated_label: `${amendingNorm} (${dateBr})`,
+      p_actor_user_id: user.id,
+    });
+    if (txErr) return { success: false, error: txErr.message };
 
-  if (verErr) {
-    return { success: false, error: verErr.message };
-  }
+    if (doc?.organization_id) {
+      const chamberId = await resolveChamberOrgId(admin, doc.organization_id as string);
+      await recordLegislativeHistory(admin, {
+        chamberOrganizationId: chamberId,
+        organizationId: doc.organization_id as string,
+        entityType: "norm_node",
+        entityId: String(node.id),
+        entityLabel: `${node.code_label}`,
+        action: "consolidated",
+        summary: `Alteração consolidada em ${node.code_label}: ${amendingNorm}`,
+        afterSnapshot: { change_kind: input.changeKind, effective_date: effectiveDate, status: nextStatus },
+        actorUserId: user.id,
+      });
+    }
+  } else {
+    const { error: verErr } = await supabase.from("norm_node_versions").insert({
+      norm_node_id: node.id,
+      version_order: nextOrder,
+      text_content: nextCleanText,
+      change_kind: input.changeKind,
+      amending_norm_title: amendingNorm,
+      amending_article_ref: node.code_label,
+      effective_date: effectiveDate,
+      change_summary: summary,
+      source_legislative_item_id: input.sourceLegislativeItemId || null,
+      created_by: user.id,
+    });
+    if (verErr) return { success: false, error: verErr.message };
 
-  const { error: updNodeErr } = await supabase
-    .from("norm_nodes")
-    .update({
-      status: nextStatus,
-      consolidated_markup: nextConsolidatedMarkup,
-      clean_text: nextCleanText,
-      last_change_date: effectiveDate,
-      last_change_norm: amendingNorm,
-      last_change_summary: summary,
-    })
-    .eq("id", node.id);
-
-  if (updNodeErr) {
-    return { success: false, error: updNodeErr.message };
-  }
-
-  if (doc?.id) {
-    await supabase
-      .from("norm_documents")
+    const { error: updNodeErr } = await supabase
+      .from("norm_nodes")
       .update({
-        last_consolidated_label: `${amendingNorm} (${dateBr})`,
-        last_consolidated_at: effectiveDate,
+        status: nextStatus,
+        consolidated_markup: nextConsolidatedMarkup,
+        clean_text: nextCleanText,
+        last_change_date: effectiveDate,
+        last_change_norm: amendingNorm,
+        last_change_summary: summary,
       })
-      .eq("id", doc.id);
+      .eq("id", node.id);
+    if (updNodeErr) return { success: false, error: updNodeErr.message };
+
+    if (doc?.id) {
+      await supabase
+        .from("norm_documents")
+        .update({
+          last_consolidated_label: `${amendingNorm} (${dateBr})`,
+          last_consolidated_at: effectiveDate,
+        })
+        .eq("id", doc.id);
+    }
   }
 
   revalidatePath("/normas");
+  revalidatePath("/legislativo/historico");
   return { success: true };
 }
 
@@ -640,6 +686,316 @@ export async function archiveNormDocumentAction(
     .eq("id", normDocumentId);
 
   if (error) return { success: false, error: error.message };
+
+  const admin = getAdminSupabase();
+  if (admin && doc.organization_id) {
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: doc.organization_id as string,
+      organizationId: doc.organization_id as string,
+      entityType: "norm_document",
+      entityId: normDocumentId,
+      action: "soft_deleted",
+      summary: "Documento normativo arquivado (disponível para restauração).",
+      actorUserId: user.id,
+    });
+  }
+
+  revalidatePath("/normas");
+  revalidatePath("/legislativo/historico");
+  return { success: true };
+}
+
+export async function restoreNormDocumentAction(
+  normDocumentId: string
+): Promise<{ success: boolean; error?: string }> {
+  if (!UUID_REGEX.test(normDocumentId)) return { success: false, error: "Norma inválida." };
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { success: false, error: "Usuário não autenticado." };
+
+  const { data: doc } = await supabase
+    .from("norm_documents")
+    .select("id, organization_id, title")
+    .eq("id", normDocumentId)
+    .maybeSingle();
+  if (!doc) return { success: false, error: "Norma não encontrada." };
+
+  const { data: canWrite } = await supabase.rpc("can_write_norm_document", {
+    p_org_id: (doc.organization_id as string | null) ?? null,
+  });
+  if (!canWrite) return { success: false, error: "Permissão insuficiente para restaurar norma." };
+
+  const { error } = await supabase
+    .from("norm_documents")
+    .update({ is_active: true })
+    .eq("id", normDocumentId);
+  if (error) return { success: false, error: error.message };
+
+  const admin = getAdminSupabase();
+  if (admin && doc.organization_id) {
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: doc.organization_id as string,
+      organizationId: doc.organization_id as string,
+      entityType: "norm_document",
+      entityId: normDocumentId,
+      entityLabel: String(doc.title || normDocumentId),
+      action: "restored",
+      summary: `Norma restaurada para vigência: ${doc.title}`,
+      actorUserId: user.id,
+    });
+  }
+
+  revalidatePath("/normas");
+  revalidatePath("/legislativo/historico");
+  return { success: true };
+}
+
+export async function updateNormDocumentMetadataAction(
+  normDocumentId: string,
+  input: {
+    normCode?: NormCode;
+    normNumber?: string;
+    normYear?: number;
+    title: string;
+    subtitle?: string | null;
+    publicationDate?: string | null;
+  }
+): Promise<{ success: boolean; error?: string }> {
+  if (!UUID_REGEX.test(normDocumentId)) return { success: false, error: "Norma inválida." };
+  if (!input.title || input.title.trim().length < 3) {
+    return { success: false, error: "Informe o título oficial da norma (mín. 3 caracteres)." };
+  }
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { success: false, error: "Usuário não autenticado." };
+
+  const { data: doc } = await supabase
+    .from("norm_documents")
+    .select("*")
+    .eq("id", normDocumentId)
+    .maybeSingle();
+  if (!doc) return { success: false, error: "Norma não encontrada." };
+
+  const { data: canWrite } = await supabase.rpc("can_write_norm_document", {
+    p_org_id: (doc.organization_id as string | null) ?? null,
+  });
+  if (!canWrite) return { success: false, error: "Permissão insuficiente para editar esta norma." };
+
+  const patch: Record<string, unknown> = {
+    title: input.title.trim(),
+    subtitle: input.subtitle?.trim() || null,
+  };
+  if (input.normCode) patch.norm_code = input.normCode;
+  if (input.normNumber?.trim()) patch.norm_number = input.normNumber.trim();
+  if (input.normYear && Number.isInteger(input.normYear)) patch.norm_year = input.normYear;
+  if (input.publicationDate !== undefined) patch.publication_date = input.publicationDate || null;
+
+  const { error } = await supabase.from("norm_documents").update(patch).eq("id", normDocumentId);
+  if (error) return { success: false, error: error.message };
+
+  const admin = getAdminSupabase();
+  if (admin && doc.organization_id) {
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: doc.organization_id as string,
+      organizationId: doc.organization_id as string,
+      entityType: "norm_document",
+      entityId: normDocumentId,
+      entityLabel: String(patch.title),
+      action: "updated",
+      summary: `Metadados da norma atualizados: ${patch.title}`,
+      beforeSnapshot: { title: doc.title, subtitle: doc.subtitle, norm_number: doc.norm_number },
+      afterSnapshot: patch,
+      actorUserId: user.id,
+    });
+  }
+
+  revalidatePath("/normas");
+  return { success: true };
+}
+
+export async function getNormSourcePdfUrlAction(
+  normDocumentId: string
+): Promise<{ success: boolean; signedUrl?: string; error?: string }> {
+  if (!UUID_REGEX.test(normDocumentId)) return { success: false, error: "Norma inválida." };
+  const supabase = await createClient();
+  const { data: doc } = await supabase
+    .from("norm_documents")
+    .select("source_pdf_bucket, source_pdf_path")
+    .eq("id", normDocumentId)
+    .maybeSingle();
+
+  if (!doc?.source_pdf_path || !doc.source_pdf_bucket) {
+    return { success: false, error: "PDF fonte não anexado a esta norma." };
+  }
+  const admin = getAdminSupabase() ?? supabase;
+  const { data, error } = await admin.storage
+    .from(String(doc.source_pdf_bucket))
+    .createSignedUrl(String(doc.source_pdf_path), 900);
+  if (error || !data?.signedUrl) return { success: false, error: error?.message || "Erro ao gerar link do PDF." };
+  return { success: true, signedUrl: data.signedUrl };
+}
+
+export async function upsertNormStructureNodeAction(input: {
+  normDocumentId: string;
+  nodeId?: string | null;
+  parentId?: string | null;
+  nodeType: Exclude<NormNodeType, "artigo" | "paragrafo" | "inciso" | "alinea">;
+  codeLabel: string;
+  heading: string;
+  sortOrder?: number;
+}): Promise<{ success: boolean; error?: string }> {
+  if (!UUID_REGEX.test(input.normDocumentId)) return { success: false, error: "Norma inválida." };
+  if (!input.codeLabel.trim() || !input.heading.trim()) {
+    return { success: false, error: "Informe código (ex.: TÍTULO II) e título do bloco." };
+  }
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { success: false, error: "Não autenticado." };
+
+  const { data: docRow } = await supabase
+    .from("norm_documents")
+    .select("organization_id")
+    .eq("id", input.normDocumentId)
+    .maybeSingle();
+  const { data: canWrite } = await supabase.rpc("can_write_norm_document", {
+    p_org_id: (docRow?.organization_id as string | null) ?? null,
+  });
+  if (!canWrite) return { success: false, error: "Sem permissão para alterar estrutura normativa." };
+
+  const codeLabel = input.codeLabel.trim();
+  const heading = input.heading.trim();
+  let breadcrumb = `${codeLabel} — ${heading}`;
+  if (input.parentId && UUID_REGEX.test(input.parentId)) {
+    const { data: pRow } = await supabase
+      .from("norm_nodes")
+      .select("path_breadcrumb")
+      .eq("id", input.parentId)
+      .maybeSingle();
+    if (pRow?.path_breadcrumb) breadcrumb = `${pRow.path_breadcrumb} > ${codeLabel}`;
+  }
+
+  if (input.nodeId && UUID_REGEX.test(input.nodeId)) {
+    const { error } = await supabase
+      .from("norm_nodes")
+      .update({
+        node_type: input.nodeType,
+        code_label: codeLabel,
+        heading,
+        path_breadcrumb: breadcrumb,
+        consolidated_markup: `${codeLabel} — ${heading}`,
+        clean_text: `${codeLabel} — ${heading}`,
+        ...(input.sortOrder !== undefined ? { sort_order: input.sortOrder } : {}),
+      })
+      .eq("id", input.nodeId)
+      .eq("norm_document_id", input.normDocumentId);
+    if (error) return { success: false, error: error.message };
+  } else {
+    const { data: lastNode } = await supabase
+      .from("norm_nodes")
+      .select("sort_order")
+      .eq("norm_document_id", input.normDocumentId)
+      .order("sort_order", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    const { error } = await supabase.from("norm_nodes").insert({
+      norm_document_id: input.normDocumentId,
+      parent_id: input.parentId && UUID_REGEX.test(input.parentId) ? input.parentId : null,
+      node_type: input.nodeType,
+      code_label: codeLabel,
+      heading,
+      sort_order: input.sortOrder ?? Number(lastNode?.sort_order || 0) + 1,
+      path_breadcrumb: breadcrumb,
+      status: "vigente",
+      consolidated_markup: `${codeLabel} — ${heading}`,
+      clean_text: `${codeLabel} — ${heading}`,
+    });
+    if (error) return { success: false, error: error.message };
+  }
+
+  const admin = getAdminSupabase();
+  if (admin && docRow?.organization_id) {
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: docRow.organization_id as string,
+      organizationId: docRow.organization_id as string,
+      entityType: "norm_node",
+      entityId: input.nodeId || input.normDocumentId,
+      entityLabel: codeLabel,
+      action: input.nodeId ? "updated" : "created",
+      summary: `Estrutura normativa ${input.nodeId ? "editada" : "adicionada"}: ${codeLabel} (${heading})`,
+      actorUserId: user.id,
+    });
+  }
+
+  revalidatePath("/normas");
+  return { success: true };
+}
+
+export async function deleteNormNodeSafeAction(
+  normNodeId: string
+): Promise<{ success: boolean; error?: string }> {
+  if (!UUID_REGEX.test(normNodeId)) return { success: false, error: "Dispositivo inválido." };
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { success: false, error: "Não autenticado." };
+
+  const { data: node } = await supabase
+    .from("norm_nodes")
+    .select("id, norm_document_id, code_label, node_type")
+    .eq("id", normNodeId)
+    .maybeSingle();
+  if (!node) return { success: false, error: "Nó não encontrado." };
+
+  const { data: docRow } = await supabase
+    .from("norm_documents")
+    .select("organization_id")
+    .eq("id", node.norm_document_id)
+    .maybeSingle();
+
+  const { data: canWrite } = await supabase.rpc("can_write_norm_document", {
+    p_org_id: (docRow?.organization_id as string | null) ?? null,
+  });
+  if (!canWrite) return { success: false, error: "Sem permissão para excluir nó normativo." };
+
+  const [{ count: childCount }, { count: verCount }] = await Promise.all([
+    supabase.from("norm_nodes").select("id", { count: "exact", head: true }).eq("parent_id", normNodeId),
+    supabase.from("norm_node_versions").select("id", { count: "exact", head: true }).eq("norm_node_id", normNodeId),
+  ]);
+
+  if ((childCount ?? 0) > 0) {
+    return { success: false, error: "Este bloco possui dispositivos filhos vinculados. Remova ou mova os filhos primeiro." };
+  }
+  if ((verCount ?? 0) > 1) {
+    return {
+      success: false,
+      error: "Este artigo já possui histórico de alterações promulgadas. Em vez de excluir, utilize 'Alterar / Revogar' para preservar o histórico riscado.",
+    };
+  }
+
+  const admin = getAdminSupabase() ?? supabase;
+  const { error } = await admin.from("norm_nodes").delete().eq("id", normNodeId);
+  if (error) return { success: false, error: error.message };
+
+  if (docRow?.organization_id) {
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: docRow.organization_id as string,
+      organizationId: docRow.organization_id as string,
+      entityType: "norm_node",
+      entityId: normNodeId,
+      entityLabel: String(node.code_label),
+      action: "hard_deleted",
+      summary: `Nó normativo sem histórico removido: ${node.code_label}`,
+      actorUserId: user.id,
+    });
+  }
+
   revalidatePath("/normas");
   return { success: true };
 }

@@ -27,6 +27,12 @@ import {
   FileUp,
   BookOpen,
   BookMarked,
+  Clock,
+  Coins,
+  FileCheck2,
+  FileText,
+  History,
+  Send,
   Tv2,
   Vote,
 } from "lucide-react";
@@ -364,7 +370,13 @@ export function ClientShell({
             !isRouteActive("/legislativo/vereadores") &&
             !isRouteActive("/legislativo/importar-pdf") &&
             !isRouteActive("/legislativo/plenario") &&
-            !isRouteActive("/legislativo/livros"),
+            !isRouteActive("/legislativo/livros") &&
+            !isRouteActive("/legislativo/historico") &&
+            !isRouteActive("/legislativo/modelos") &&
+            !isRouteActive("/legislativo/emendas") &&
+            !isRouteActive("/legislativo/prazos") &&
+            !isRouteActive("/legislativo/destinatarios") &&
+            !isRouteActive("/legislativo/protocolos"),
           onClick: () => router.push("/legislativo"),
         },
         {
@@ -374,6 +386,14 @@ export function ClientShell({
           icon: <Tv2 className="h-4 w-4" />,
           active: isRouteActive("/legislativo/plenario"),
           onClick: () => router.push("/legislativo/plenario"),
+        },
+        {
+          label: "Histórico & Memória",
+          href: "/legislativo/historico",
+          moduleKey: "legislative",
+          icon: <History className="h-4 w-4" />,
+          active: isRouteActive("/legislativo/historico"),
+          onClick: () => router.push("/legislativo/historico"),
         },
         {
           label: "Livros & Autógrafos",
@@ -392,12 +412,52 @@ export function ClientShell({
           onClick: () => router.push("/plenario/votar"),
         },
         {
+          label: "Modelos & Redação",
+          href: "/legislativo/modelos",
+          moduleKey: "legislative",
+          icon: <FileText className="h-4 w-4" />,
+          active: isRouteActive("/legislativo/modelos"),
+          onClick: () => router.push("/legislativo/modelos"),
+        },
+        {
           label: "Importar PDF (IA)",
           href: "/legislativo/importar-pdf",
           moduleKey: "legislative",
           icon: <FileUp className="h-4 w-4" />,
           active: isRouteActive("/legislativo/importar-pdf"),
           onClick: () => router.push("/legislativo/importar-pdf"),
+        },
+        {
+          label: "Emendas Impositivas",
+          href: "/legislativo/emendas",
+          moduleKey: "legislative",
+          icon: <Coins className="h-4 w-4" />,
+          active: isRouteActive("/legislativo/emendas"),
+          onClick: () => router.push("/legislativo/emendas"),
+        },
+        {
+          label: "Prazos Regimentais",
+          href: "/legislativo/prazos",
+          moduleKey: "legislative",
+          icon: <Clock className="h-4 w-4" />,
+          active: isRouteActive("/legislativo/prazos"),
+          onClick: () => router.push("/legislativo/prazos"),
+        },
+        {
+          label: "Protocolos",
+          href: "/legislativo/protocolos",
+          moduleKey: "legislative",
+          icon: <FileCheck2 className="h-4 w-4" />,
+          active: isRouteActive("/legislativo/protocolos"),
+          onClick: () => router.push("/legislativo/protocolos"),
+        },
+        {
+          label: "Destinatários",
+          href: "/legislativo/destinatarios",
+          moduleKey: "legislative",
+          icon: <Send className="h-4 w-4" />,
+          active: isRouteActive("/legislativo/destinatarios"),
+          onClick: () => router.push("/legislativo/destinatarios"),
         },
         {
           label: "Vereadores & Mesa",

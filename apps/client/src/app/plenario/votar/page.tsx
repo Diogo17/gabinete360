@@ -157,7 +157,10 @@ function TerminalVotacaoContent() {
   }, [selectedSessionId, loadBundle]);
 
   const activeItem = useMemo(
-    () => agendaItems.find((a) => a.id === session?.active_agenda_item_id) ?? agendaItems[0] ?? null,
+    () =>
+      session?.active_agenda_item_id
+        ? agendaItems.find((a) => a.id === session.active_agenda_item_id) ?? null
+        : null,
     [agendaItems, session?.active_agenda_item_id]
   );
 

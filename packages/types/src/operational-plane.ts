@@ -428,6 +428,8 @@ export interface ChamberGovernanceConfig {
   districts_regions: string[];
   deadline_rules: ChamberDeadlineRuleConfig[];
   speech_presets?: Record<string, { label?: string; seconds?: number; basis?: string }>;
+  fiscal_rcl_by_year?: Record<string, number>;
+  updated_by?: UUID | null;
 }
 
 export type ChamberMesaTermStatus = 'scheduled' | 'active' | 'ended' | 'interrupted';
@@ -825,7 +827,8 @@ export type PlenarySessionStatus =
   | 'open'
   | 'in_voting'
   | 'suspended'
-  | 'closed';
+  | 'closed'
+  | 'cancelled';
 
 export type PlenarySessionPhase =
   | 'pequeno_expediente'
@@ -966,7 +969,14 @@ export interface PlenarySession {
   panel_config?: PlenaryPanelConfig | null;
   election_config: PlenaryElectionConfig;
   notes?: string | null;
+  session_summary?: string | null;
+  approved_decisions_summary?: string | null;
+  final_report_json?: Record<string, unknown> | null;
   created_by?: UUID | null;
+  updated_by?: UUID | null;
+  deleted_at?: ISODateString | null;
+  deleted_by?: UUID | null;
+  delete_reason?: string | null;
   created_at: ISODateString;
   updated_at: ISODateString;
 }
@@ -1015,8 +1025,26 @@ export interface PlenaryAgendaItem {
   votes_abstain: number;
   votes_blocked: number;
   result_notes?: string | null;
+  discussion_summary?: string | null;
+  approved_amendments_summary?: string | null;
+  deliberation_outcome_text?: string | null;
+  voted_content_snapshot?: string | null;
+  voted_rollup_json?: Array<{
+    councilor_id: UUID;
+    parliamentary_name: string;
+    party?: string | null;
+    seat_number?: number | null;
+    choice: PlenaryVoteChoice;
+    is_tiebreak_vote?: boolean;
+    receipt_hash?: string;
+    cast_at?: ISODateString;
+  }> | null;
   opened_at?: ISODateString | null;
   closed_at?: ISODateString | null;
+  updated_by?: UUID | null;
+  deleted_at?: ISODateString | null;
+  deleted_by?: UUID | null;
+  delete_reason?: string | null;
   created_at: ISODateString;
   updated_at: ISODateString;
 }
@@ -1030,6 +1058,9 @@ export interface PlenaryVote {
   choice: PlenaryVoteChoice;
   is_tiebreak_vote: boolean;
   receipt_hash: string;
+  councilor_name_snapshot?: string | null;
+  party_snapshot?: string | null;
+  seat_number_snapshot?: number | null;
   cast_at: ISODateString;
 }
 
@@ -1053,9 +1084,129 @@ export interface PlenarySpeaker {
   allocated_seconds: number;
   status: 'queued' | 'speaking' | 'completed' | 'cancelled';
   topic?: string | null;
+  speech_summary?: string | null;
+  highlights?: string | null;
   order_index: number;
   started_at?: ISODateString | null;
   ended_at?: ISODateString | null;
+  updated_by?: UUID | null;
+  deleted_at?: ISODateString | null;
+  deleted_by?: UUID | null;
+  delete_reason?: string | null;
+}
+
+export type PlenaryDiscussionNoteType =
+  | 'debate_geral'
+  | 'questao_ordem'
+  | 'encaminhamento'
+  | 'emenda_verbal'
+  | 'aparte'
+  | 'declaracao_voto'
+  | 'decisao_mesa'
+  | 'resumo_tribuna'
+  | 'aprovacao_deliberacao';
+
+export interface PlenaryDiscussionNote {
+  id: UUID;
+  session_id: UUID;
+  chamber_organization_id: UUID;
+  agenda_item_id?: UUID | null;
+  speaker_id?: UUID | null;
+  councilor_id?: UUID | null;
+  speaker_name?: string | null;
+  note_type: PlenaryDiscussionNoteType;
+  title?: string | null;
+  content: string;
+  is_approved_resolution: boolean;
+  recorded_by?: UUID | null;
+  updated_by?: UUID | null;
+  deleted_at?: ISODateString | null;
+  deleted_by?: UUID | null;
+  delete_reason?: string | null;
+  created_at: ISODateString;
+  updated_at: ISODateString;
+}
+
+export interface PlenaryDisplayPreset {
+  id: UUID;
+  chamber_organization_id: UUID;
+  name: string;
+  description?: string | null;
+  panel_layout: PlenaryPanelLayout;
+  panel_config: PlenaryPanelConfig;
+  is_default: boolean;
+  created_by?: UUID | null;
+  updated_by?: UUID | null;
+  deleted_at?: ISODateString | null;
+  deleted_by?: UUID | null;
+  created_at: ISODateString;
+  updated_at: ISODateString;
+}
+
+export type LegislativeHistoryEntityType =
+  | 'plenary_session'
+  | 'plenary_agenda_item'
+  | 'plenary_attendance'
+  | 'plenary_vote'
+  | 'plenary_speaker'
+  | 'plenary_discussion_note'
+  | 'plenary_mesa_candidate'
+  | 'plenary_display'
+  | 'plenary_display_preset'
+  | 'legislative_item'
+  | 'amendment'
+  | 'protocol'
+  | 'recipient'
+  | 'deadline'
+  | 'book_entry'
+  | 'norm_consolidation_proposal'
+  | 'norm_document'
+  | 'norm_node'
+  | 'councilor'
+  | 'mesa_term'
+  | 'legislature'
+  | 'governance_config'
+  | 'pdf_ingestion';
+
+export type LegislativeHistoryAction =
+  | 'created'
+  | 'updated'
+  | 'soft_deleted'
+  | 'restored'
+  | 'hard_deleted'
+  | 'status_changed'
+  | 'discussion_recorded'
+  | 'vote_cast'
+  | 'vote_reset'
+  | 'vote_rectified'
+  | 'display_updated'
+  | 'norm_projected'
+  | 'book_recorded'
+  | 'book_rectified'
+  | 'signed'
+  | 'cancelled'
+  | 'reordered'
+  | 'consolidated';
+
+export interface LegislativeHistoryEvent {
+  id: UUID;
+  chamber_organization_id: UUID;
+  organization_id: UUID;
+  session_id?: UUID | null;
+  entity_type: LegislativeHistoryEntityType;
+  entity_id: UUID;
+  entity_label?: string | null;
+  action: LegislativeHistoryAction;
+  summary: string;
+  reason?: string | null;
+  before_snapshot?: Record<string, unknown> | null;
+  after_snapshot?: Record<string, unknown> | null;
+  metadata?: Record<string, unknown> | null;
+  actor_user_id?: UUID | null;
+  actor_name?: string | null;
+  actor_role?: string | null;
+  actor_ip?: string | null;
+  created_at: ISODateString;
 }
 
 export interface PlenaryMesaCandidate {
@@ -1121,9 +1272,17 @@ export interface ChamberBookEntry {
   artifact_path?: string | null;
   artifact_hash?: string | null;
   executive_deadline?: string | null;
-  status: 'draft' | 'signed' | 'promulgated' | 'archived';
+  status: 'draft' | 'signed' | 'promulgated' | 'rectified' | 'archived';
   recorded_on: string;
   recorded_by?: UUID | null;
+  rectifies_entry_id?: UUID | null;
+  rectification_reason?: string | null;
+  signed_at?: ISODateString | null;
+  signed_by?: UUID | null;
+  updated_by?: UUID | null;
+  deleted_at?: ISODateString | null;
+  deleted_by?: UUID | null;
+  delete_reason?: string | null;
   created_at: ISODateString;
   updated_at: ISODateString;
 }

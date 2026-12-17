@@ -106,6 +106,10 @@ export default function ProtocolosPage() {
   const [editNotes, setEditNotes] = useState("");
   const [editError, setEditError] = useState<string | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
+  const [editDocId, setEditDocId] = useState("");
+  const [editRecId, setEditRecId] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<ProtocolRow | null>(null);
+  const [deleteReason, setDeleteReason] = useState("");
 
   const [documentId, setDocumentId] = useState("");
   const [recipientId, setRecipientId] = useState("");
@@ -136,18 +140,21 @@ export default function ProtocolosPage() {
         .from("document_protocols")
         .select("*", { count: "exact" })
         .eq("organization_id", organization.id)
+        .is("deleted_at", null)
         .order("created_at", { ascending: false })
         .range(from, to),
       supabase
         .from("legislative_items")
         .select("id, number, title")
         .eq("organization_id", organization.id)
+        .is("deleted_at", null)
         .order("created_at", { ascending: false })
         .limit(100),
       supabase
         .from("smart_recipients")
         .select("id, name, institution")
         .eq("organization_id", organization.id)
+        .is("deleted_at", null)
         .order("name", { ascending: true }),
     ]);
 
@@ -235,6 +242,8 @@ export default function ProtocolosPage() {
   function openEditProtocol(item: ProtocolRow) {
     setEditError(null);
     setEditingProtocol(item);
+    setEditDocId(item.document_id || "");
+    setEditRecId(item.recipient_id || "");
     setEditProtoNum(item.protocol_number || "");
     setEditChannel(item.channel || "Sistema Legislativo (SAPL)");
     setEditStatus(item.status);
@@ -250,6 +259,8 @@ export default function ProtocolosPage() {
     setEditError(null);
     try {
       const res = await updateDocumentProtocolAction(organization.id, editingProtocol.id, {
+        documentId: editDocId || undefined,
+        recipientId: editRecId || null,
         protocolNumber: editProtoNum,
         channel: editChannel,
         status: editStatus,
@@ -270,17 +281,19 @@ export default function ProtocolosPage() {
     }
   }
 
-  async function handleDeleteProtocol(item: ProtocolRow) {
-    if (!organization?.id || !isLeader) return;
-    if (!confirm(`Confirmar remoção do protocolo #${item.protocol_number || "S/N"}?`)) return;
-    setBusyId(item.id);
+  async function handleConfirmDeleteProtocol(e: React.FormEvent) {
+    e.preventDefault();
+    if (!organization?.id || !isLeader || !deleteTarget) return;
+    setBusyId(deleteTarget.id);
     try {
-      const res = await deleteDocumentProtocolAction(organization.id, item.id);
+      const res = await deleteDocumentProtocolAction(organization.id, deleteTarget.id, deleteReason);
       if (!res.success) {
         setFormError(res.error || "Não foi possível remover o protocolo.");
         return;
       }
-      setProtocols((prev) => prev.filter((row) => row.id !== item.id));
+      setProtocols((prev) => prev.filter((row) => row.id !== deleteTarget.id));
+      setDeleteTarget(null);
+      setDeleteReason("");
     } finally {
       setBusyId(null);
     }
@@ -535,7 +548,10 @@ export default function ProtocolosPage() {
                         <button
                           type="button"
                           disabled={busyId === item.id}
-                          onClick={() => handleDeleteProtocol(item)}
+                          onClick={() => {
+                            setDeleteTarget(item);
+                            setDeleteReason("");
+                          }}
                           className="p-1.5 rounded border border-line bg-paper text-muted hover:text-red-700 cursor-pointer"
                           title="Excluir protocolo"
                         >
@@ -577,6 +593,29 @@ export default function ProtocolosPage() {
           {editError && (
             <div className="p-2.5 rounded border border-red-200 bg-red-50 text-red-700">{editError}</div>
           )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="font-semibold block mb-1">Propositura Vinculada</label>
+              <Select value={editDocId} onChange={(e) => setEditDocId(e.target.value)}>
+                {documents.map((doc) => (
+                  <option key={doc.id} value={doc.id}>
+                    {doc.number} — {doc.title}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <label className="font-semibold block mb-1">Destinatário Institucional</label>
+              <Select value={editRecId} onChange={(e) => setEditRecId(e.target.value)}>
+                <option value="">Sem destinatário específico</option>
+                {recipients.map((rec) => (
+                  <option key={rec.id} value={rec.id}>
+                    {rec.name} ({rec.institution})
+                  </option>
+                ))}
+              </Select>
+            </div>
+          </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="font-semibold block mb-1">Número do Protocolo *</label>
@@ -629,6 +668,31 @@ export default function ProtocolosPage() {
             </Button>
             <Button variant="primary" type="submit" disabled={savingEdit}>
               {savingEdit ? "Salvando..." : "Salvar Alterações"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Confirmar Remoção de Protocolo */}
+      <Modal
+        isOpen={!!deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        title={`Arquivar Protocolo #${deleteTarget?.protocol_number ?? "S/N"}`}
+        description="O protocolo será movido para a Lixeira preservando auditoria em Histórico & Memória."
+      >
+        <form onSubmit={handleConfirmDeleteProtocol} className="space-y-3 text-xs">
+          <Input
+            label="Motivo (opcional)"
+            placeholder="Ex.: Protocolo cancelado ou retificado no sistema destino"
+            value={deleteReason}
+            onChange={(e) => setDeleteReason(e.target.value)}
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button variant="ghost" type="button" onClick={() => setDeleteTarget(null)}>
+              Voltar
+            </Button>
+            <Button variant="danger" type="submit" disabled={Boolean(busyId)}>
+              Mover para Lixeira
             </Button>
           </div>
         </form>

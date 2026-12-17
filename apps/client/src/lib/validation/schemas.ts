@@ -450,6 +450,28 @@ export const plenarySessionCreateSchema = z.object({
   includeVice2: z.boolean().optional(),
   targetBiennium: z.string().trim().max(40).optional().nullable(),
   notes: z.string().trim().max(4000).optional().nullable(),
+  initialAgendaItemIds: z.array(UUID_STRING).max(40).optional(),
+  presetId: UUID_STRING.optional().nullable(),
+});
+
+export const plenarySessionEditSchema = z.object({
+  sessionType: z
+    .enum(["ordinaria", "extraordinaria", "solene", "preparatoria_posse", "eleicao_mesa", "secreta"])
+    .optional(),
+  sessionNumber: z.coerce.number().int().min(1).max(9999).optional(),
+  sessionYear: z.coerce.number().int().min(2000).max(2100).optional(),
+  title: z.string().trim().min(3, "Informe o título da sessão (mín. 3 caracteres).").max(220).optional(),
+  scheduledFor: z.string().trim().min(10, "Informe a data/hora prevista.").max(64).optional(),
+  convocationNoticeDate: z.string().trim().max(64).optional().nullable(),
+  convocationSource: z
+    .enum(["regimental", "prefeito", "presidente", "terco_vereadores"])
+    .optional()
+    .nullable(),
+  convocationMeetingLimit: z.coerce.number().int().min(1).max(30).optional().nullable(),
+  presidingCouncilorId: UUID_STRING.optional().nullable(),
+  notes: z.string().trim().max(4000).optional().nullable(),
+  sessionSummary: z.string().trim().max(20000).optional().nullable(),
+  approvedDecisionsSummary: z.string().trim().max(20000).optional().nullable(),
 });
 
 export const plenaryAgendaItemSchema = z.object({
@@ -489,14 +511,50 @@ export const plenaryAttendanceInputSchema = z.object({
     .optional(),
   via: z.enum(["terminal", "mesa", "pin"]).optional(),
   pin: z.string().trim().max(12).optional().nullable(),
+  notes: z.string().trim().max(500).optional().nullable(),
 });
 
 export const plenaryVoteInputSchema = z.object({
   choice: z.enum(["sim", "nao", "abstencao", "impedido"]).optional(),
-  candidateId: UUID_STRING.optional().nullable(),
+  candidateId: z.union([UUID_STRING, z.literal("branco")]).optional().nullable(),
   asTiebreak: z.boolean().optional(),
   councilorIdOverride: UUID_STRING.optional().nullable(),
   pin: z.string().trim().max(12).optional().nullable(),
+});
+
+export const plenaryAgendaItemEditSchema = plenaryAgendaItemSchema.partial().extend({
+  discussionSummary: z.string().trim().max(15000).optional().nullable(),
+  approvedAmendmentsSummary: z.string().trim().max(15000).optional().nullable(),
+  deliberationOutcomeText: z.string().trim().max(15000).optional().nullable(),
+});
+
+export const plenaryDiscussionNoteSchema = z.object({
+  agendaItemId: UUID_STRING.optional().nullable(),
+  speakerId: UUID_STRING.optional().nullable(),
+  councilorId: UUID_STRING.optional().nullable(),
+  speakerName: z.string().trim().max(160).optional().nullable(),
+  noteType: z.enum([
+    "debate_geral",
+    "questao_ordem",
+    "encaminhamento",
+    "emenda_verbal",
+    "aparte",
+    "declaracao_voto",
+    "decisao_mesa",
+    "resumo_tribuna",
+    "aprovacao_deliberacao",
+  ]),
+  title: z.string().trim().max(220).optional().nullable(),
+  content: z.string().trim().min(3, "Registre o conteúdo da discussão ou encaminhamento.").max(20000),
+  isApprovedResolution: z.boolean().optional(),
+});
+
+export const plenaryDisplayPresetSchema = z.object({
+  name: z.string().trim().min(2, "Informe o nome do preset.").max(100),
+  description: z.string().trim().max(400).optional().nullable(),
+  panelLayout: z.enum(["classico", "led_almg"]),
+  panelConfig: z.record(z.string(), z.unknown()).optional(),
+  isDefault: z.boolean().optional(),
 });
 
 export const plenarySpeakerInputSchema = z.object({
@@ -515,6 +573,8 @@ export const plenarySpeakerInputSchema = z.object({
     .optional(),
   allocatedSeconds: z.number().int().min(30).max(3600).optional(),
   topic: z.string().trim().max(500).optional().nullable(),
+  speechSummary: z.string().trim().max(15000).optional().nullable(),
+  highlights: z.string().trim().max(5000).optional().nullable(),
 });
 
 export const officialBookEntrySchema = z.object({

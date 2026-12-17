@@ -30,6 +30,7 @@ import {
   type ChamberMesaTermStatus,
 } from "@gabinete360/types";
 import { getMesaRoleLabel, resolveChamberMesaRoles } from "../legislative/plenary-rules";
+import { recordLegislativeHistory } from "../legislative/history";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -177,17 +178,20 @@ export async function getChamberGovernanceOverviewAction(organizationId: string)
       .from("chamber_legislatures")
       .select("*")
       .eq("chamber_organization_id", chamberId)
+      .is("deleted_at", null)
       .order("starts_on", { ascending: false }),
     reader
       .from("chamber_councilors")
       .select("*")
       .eq("chamber_organization_id", chamberId)
+      .is("deleted_at", null)
       .order("seat_number", { ascending: true, nullsFirst: false })
       .order("parliamentary_name", { ascending: true }),
     reader
       .from("chamber_mesa_terms")
       .select("*")
       .eq("chamber_organization_id", chamberId)
+      .is("deleted_at", null)
       .order("starts_on", { ascending: false }),
     reader
       .from("organizations")
@@ -940,6 +944,7 @@ export async function updateChamberCouncilorAction(
       .select("id, parliamentary_name")
       .eq("legislature_id", current.legislature_id)
       .eq("seat_number", input.seatNumber)
+      .is("deleted_at", null)
       .neq("id", councilorId)
       .maybeSingle();
     if (clash?.id) {
@@ -950,7 +955,9 @@ export async function updateChamberCouncilorAction(
     }
   }
 
-  const updatePayload: Record<string, any> = {};
+  const updatePayload: Record<string, any> = {
+    updated_by: actorUser.id,
+  };
   if (input.fullName !== undefined) updatePayload.full_name = input.fullName;
   if (input.parliamentaryName !== undefined) updatePayload.parliamentary_name = input.parliamentaryName;
   if (input.seatNumber !== undefined) updatePayload.seat_number = input.seatNumber;
@@ -1053,8 +1060,32 @@ export async function updateChamberCouncilorAction(
     ]);
   }
 
+  await recordLegislativeHistory(adminClient, {
+    chamberOrganizationId: ctx.chamber.id,
+    organizationId,
+    entityType: "councilor",
+    entityId: councilorId,
+    entityLabel: nextParl,
+    action: "updated",
+    summary: `Cadastro do vereador ${nextParl} atualizado.`,
+    beforeSnapshot: {
+      parliamentary_name: current.parliamentary_name,
+      seat_number: current.seat_number,
+      party: current.party,
+      mandate_status: current.mandate_status,
+    },
+    afterSnapshot: {
+      parliamentary_name: nextParl,
+      seat_number: input.seatNumber ?? current.seat_number,
+      party: nextParty,
+      mandate_status: input.mandateStatus ?? current.mandate_status,
+    },
+    actorUserId: actorUser.id,
+  });
+
   revalidatePath("/legislativo/vereadores");
   revalidatePath("/legislativo/plenario");
+  revalidatePath("/legislativo/historico");
   return { success: true };
 }
 
@@ -1236,6 +1267,9 @@ export async function removeCouncilorAdvisorAction(organizationId: string, membe
     return { success: false, error: "Identificador inválido." };
   }
   const supabase = await createClient();
+  const {
+    data: { user: actorUser },
+  } = await supabase.auth.getUser();
   const { data: ctxData } = await supabase.rpc("get_chamber_governance_context", {
     p_org_id: organizationId,
   });
@@ -1247,9 +1281,51 @@ export async function removeCouncilorAdvisorAction(organizationId: string, membe
   const adminClient = getAdminSupabase();
   if (!adminClient) return { success: false, error: "Service role indisponível." };
 
-  const { error } = await adminClient.from("memberships").delete().eq("id", membershipId);
+  const { data: membershipRow } = await adminClient
+    .from("memberships")
+    .select("id, organization_id, user_id, role")
+    .eq("id", membershipId)
+    .maybeSingle();
+
+  if (!membershipRow) {
+    return { success: false, error: "Vínculo de assessor não encontrado." };
+  }
+
+  let belongsToChamber = membershipRow.organization_id === ctx.chamber.id;
+  if (!belongsToChamber) {
+    const { data: orgRow } = await adminClient
+      .from("organizations")
+      .select("id, parent_chamber_org_id")
+      .eq("id", membershipRow.organization_id)
+      .maybeSingle();
+    belongsToChamber = orgRow?.parent_chamber_org_id === ctx.chamber.id;
+  }
+
+  if (!belongsToChamber) {
+    return { success: false, error: "Vínculo não pertence a esta Câmara Municipal ou a seus gabinetes." };
+  }
+
+  const { error } = await adminClient
+    .from("memberships")
+    .delete()
+    .eq("id", membershipId)
+    .eq("organization_id", membershipRow.organization_id);
   if (error) return { success: false, error: error.message };
+
+  await recordLegislativeHistory(adminClient, {
+    chamberOrganizationId: ctx.chamber.id,
+    organizationId: membershipRow.organization_id as string,
+    entityType: "councilor",
+    entityId: membershipId,
+    entityLabel: `Assessor (${membershipRow.role})`,
+    action: "hard_deleted",
+    summary: "Vínculo de assessor parlamentar removido da Câmara/Gabinete.",
+    beforeSnapshot: membershipRow,
+    actorUserId: actorUser?.id ?? null,
+  });
+
   revalidatePath("/legislativo/vereadores");
+  revalidatePath("/legislativo/historico");
   return { success: true };
 }
 
@@ -1280,6 +1356,9 @@ export async function upsertChamberMesaTermAction(
   }
 
   const supabase = await createClient();
+  const {
+    data: { user: actorUser },
+  } = await supabase.auth.getUser();
   const { data: ctxData } = await supabase.rpc("get_chamber_governance_context", {
     p_org_id: organizationId,
   });
@@ -1304,6 +1383,7 @@ export async function upsertChamberMesaTermAction(
       .select("biennium, councilor_id, ends_on, status")
       .eq("legislature_id", input.legislatureId)
       .eq("mesa_role", input.mesaRole)
+      .is("deleted_at", null)
       .neq("biennium", cleanPeriod)
       .in("status", ["active", "ended", "scheduled"])
       .order("ends_on", { ascending: false });
@@ -1332,6 +1412,10 @@ export async function upsertChamberMesaTermAction(
         status: input.status,
         commands_full_structure: input.mesaRole === "presidente",
         notes: input.notes?.trim() || null,
+        updated_by: actorUser?.id ?? null,
+        deleted_at: null,
+        deleted_by: null,
+        delete_reason: null,
       },
       { onConflict: "legislature_id,biennium,mesa_role" }
     )
@@ -1339,8 +1423,22 @@ export async function upsertChamberMesaTermAction(
     .single();
 
   if (error) return { success: false, error: error.message };
+
+  await recordLegislativeHistory(adminClient, {
+    chamberOrganizationId: ctx.chamber.id,
+    organizationId,
+    entityType: "mesa_term",
+    entityId: String(data.id),
+    entityLabel: `${getMesaRoleLabel(input.mesaRole, ctx.governance_config)} · ${cleanPeriod}`,
+    action: "updated",
+    summary: `Mandato da Mesa Diretora atualizado (${getMesaRoleLabel(input.mesaRole, ctx.governance_config)} — ${cleanPeriod}, status ${input.status}).`,
+    afterSnapshot: { councilor_id: input.councilorId, status: input.status, starts_on: input.startsOn, ends_on: input.endsOn },
+    actorUserId: actorUser?.id ?? null,
+  });
+
   revalidatePath("/legislativo/vereadores");
   revalidatePath("/legislativo/plenario");
+  revalidatePath("/legislativo/historico");
   return { success: true, data: data as ChamberMesaTerm };
 }
 
@@ -1367,6 +1465,9 @@ export async function updateChamberGovernanceConfigAction(
   }
 
   const supabase = await createClient();
+  const {
+    data: { user: actorUser },
+  } = await supabase.auth.getUser();
   const { data: ctxData } = await supabase.rpc("get_chamber_governance_context", {
     p_org_id: organizationId,
   });
@@ -1401,9 +1502,11 @@ export async function updateChamberGovernanceConfigAction(
           ...(input.legislatureStartsOn ? { starts_on: input.legislatureStartsOn } : {}),
           ...(input.legislatureEndsOn ? { ends_on: input.legislatureEndsOn } : {}),
           total_seats: seats,
+          updated_by: actorUser?.id ?? null,
         })
         .eq("id", targetLegId)
-        .eq("chamber_organization_id", chamberId);
+        .eq("chamber_organization_id", chamberId)
+        .is("deleted_at", null);
       if (legErr) return { success: false, error: legErr.message };
     }
   }
@@ -1442,6 +1545,8 @@ export async function updateChamberGovernanceConfigAction(
       ? input.districtsRegions.map((s) => s.trim()).filter(Boolean)
       : currentCfg?.districts_regions ?? [],
     deadline_rules: input.deadlineRules ?? currentCfg?.deadline_rules ?? [],
+    fiscal_rcl_by_year: currentCfg?.fiscal_rcl_by_year ?? {},
+    updated_by: actorUser?.id ?? null,
   };
 
   const { data: savedCfg, error: cfgErr } = await adminClient
@@ -1452,12 +1557,433 @@ export async function updateChamberGovernanceConfigAction(
 
   if (cfgErr) return { success: false, error: cfgErr.message };
 
+  await recordLegislativeHistory(adminClient, {
+    chamberOrganizationId: chamberId,
+    organizationId,
+    entityType: "governance_config",
+    entityId: chamberId,
+    entityLabel: ctx.chamber.name,
+    action: "updated",
+    summary: "Governança, Mesa Diretora configurável, comissões ou prazos regimentais da Câmara atualizados.",
+    actorUserId: actorUser?.id ?? null,
+  });
+
   revalidatePath("/legislativo/vereadores");
   revalidatePath("/legislativo/plenario");
   revalidatePath("/legislativo/emendas");
   revalidatePath("/legislativo/prazos");
   revalidatePath("/legislativo/modelos");
+  revalidatePath("/legislativo/historico");
   revalidatePath("/ia");
 
   return { success: true, data: savedCfg as ChamberGovernanceConfig };
+}
+
+export async function softDeleteChamberCouncilorAction(
+  organizationId: string,
+  councilorId: string,
+  reason?: string
+) {
+  if (!UUID_REGEX.test(organizationId) || !UUID_REGEX.test(councilorId)) {
+    return { success: false, error: "Identificador inválido." };
+  }
+  const supabase = await createClient();
+  const {
+    data: { user: actorUser },
+  } = await supabase.auth.getUser();
+  if (!actorUser) return { success: false, error: "Usuário não autenticado." };
+
+  const { data: ctxData } = await supabase.rpc("get_chamber_governance_context", {
+    p_org_id: organizationId,
+  });
+  const ctx = ctxData as ChamberGovernanceContext | null;
+  if (!ctx?.authorized || !ctx.chamber?.id || !ctx.caller_can_manage_chamber) {
+    return { success: false, error: "Permissão insuficiente na Câmara Municipal." };
+  }
+
+  const adminClient = getAdminSupabase();
+  if (!adminClient) return { success: false, error: "Service role indisponível." };
+
+  const { data: current } = await adminClient
+    .from("chamber_councilors")
+    .select("*")
+    .eq("id", councilorId)
+    .eq("chamber_organization_id", ctx.chamber.id)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!current) return { success: false, error: "Vereador não localizado ou já arquivado." };
+
+  const deleteReason = reason?.trim() || "Cadastro de vereador movido para Lixeira/Arquivo preservando histórico de votos.";
+  const nowIso = new Date().toISOString();
+
+  const { error } = await adminClient
+    .from("chamber_councilors")
+    .update({
+      deleted_at: nowIso,
+      deleted_by: actorUser.id,
+      delete_reason: deleteReason,
+      updated_by: actorUser.id,
+      seat_number: null,
+      is_voting_active: false,
+      mandate_status: "extinto",
+    })
+    .eq("id", councilorId)
+    .eq("chamber_organization_id", ctx.chamber.id);
+
+  if (error) return { success: false, error: error.message };
+
+  await recordLegislativeHistory(adminClient, {
+    chamberOrganizationId: ctx.chamber.id,
+    organizationId,
+    entityType: "councilor",
+    entityId: councilorId,
+    entityLabel: String(current.parliamentary_name),
+    action: "soft_deleted",
+    summary: `Vereador "${current.parliamentary_name}" arquivado para Lixeira preservando quórum histórico e votos passados.`,
+    reason: deleteReason,
+    beforeSnapshot: {
+      parliamentary_name: current.parliamentary_name,
+      seat_number: current.seat_number,
+      party: current.party,
+      mandate_status: current.mandate_status,
+    },
+    actorUserId: actorUser.id,
+  });
+
+  revalidatePath("/legislativo/vereadores");
+  revalidatePath("/legislativo/plenario");
+  revalidatePath("/legislativo/historico");
+  return { success: true };
+}
+
+export async function deleteOrArchiveMesaTermAction(
+  organizationId: string,
+  termId: string,
+  mode: "interrupt" | "soft_delete",
+  reason?: string
+) {
+  if (!UUID_REGEX.test(organizationId) || !UUID_REGEX.test(termId)) {
+    return { success: false, error: "Identificador inválido." };
+  }
+  const supabase = await createClient();
+  const {
+    data: { user: actorUser },
+  } = await supabase.auth.getUser();
+  if (!actorUser) return { success: false, error: "Usuário não autenticado." };
+
+  const { data: ctxData } = await supabase.rpc("get_chamber_governance_context", {
+    p_org_id: organizationId,
+  });
+  const ctx = ctxData as ChamberGovernanceContext | null;
+  if (!ctx?.authorized || !ctx.chamber?.id || !ctx.caller_can_manage_chamber) {
+    return { success: false, error: "Permissão insuficiente na Câmara Municipal." };
+  }
+
+  const adminClient = getAdminSupabase();
+  if (!adminClient) return { success: false, error: "Service role indisponível." };
+
+  const { data: current } = await adminClient
+    .from("chamber_mesa_terms")
+    .select("*")
+    .eq("id", termId)
+    .eq("chamber_organization_id", ctx.chamber.id)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!current) return { success: false, error: "Mandato da Mesa não localizado." };
+
+  const nowIso = new Date().toISOString();
+  const cleanReason =
+    reason?.trim() ||
+    (mode === "interrupt" ? "Mandato na Mesa Diretora interrompido." : "Mandato da Mesa movido para Lixeira.");
+
+  const { error } = await adminClient
+    .from("chamber_mesa_terms")
+    .update({
+      status: "interrupted",
+      updated_by: actorUser.id,
+      ...(mode === "soft_delete"
+        ? {
+            deleted_at: nowIso,
+            deleted_by: actorUser.id,
+            delete_reason: cleanReason,
+          }
+        : {
+            notes: current.notes ? `${current.notes} | Interrompido: ${cleanReason}` : cleanReason,
+          }),
+    })
+    .eq("id", termId)
+    .eq("chamber_organization_id", ctx.chamber.id);
+
+  if (error) return { success: false, error: error.message };
+
+  await recordLegislativeHistory(adminClient, {
+    chamberOrganizationId: ctx.chamber.id,
+    organizationId,
+    entityType: "mesa_term",
+    entityId: termId,
+    entityLabel: `${getMesaRoleLabel(current.mesa_role as ChamberMesaRole, ctx.governance_config)} · ${current.biennium}`,
+    action: mode === "soft_delete" ? "soft_deleted" : "status_changed",
+    summary:
+      mode === "soft_delete"
+        ? `Mandato da Mesa Diretora movido para Lixeira (${current.biennium}).`
+        : `Mandato da Mesa Diretora marcado como interrompido (${current.biennium}).`,
+    reason: cleanReason,
+    beforeSnapshot: { status: current.status, mesa_role: current.mesa_role, councilor_id: current.councilor_id },
+    actorUserId: actorUser.id,
+  });
+
+  revalidatePath("/legislativo/vereadores");
+  revalidatePath("/legislativo/plenario");
+  revalidatePath("/legislativo/historico");
+  return { success: true };
+}
+
+export async function createChamberLegislatureAction(
+  organizationId: string,
+  input: {
+    name: string;
+    startsOn: string;
+    endsOn: string;
+    totalSeats: number;
+    isCurrent?: boolean;
+  }
+) {
+  if (!UUID_REGEX.test(organizationId)) return { success: false, error: "Câmara inválida." };
+  const cleanName = input.name?.trim();
+  const seats = Number(input.totalSeats);
+  if (!cleanName || cleanName.length < 3) return { success: false, error: "Informe o nome da legislatura." };
+  if (!input.startsOn || !input.endsOn || input.endsOn < input.startsOn) {
+    return { success: false, error: "Período inicial/final da legislatura inválido." };
+  }
+  if (!Number.isInteger(seats) || seats < 5 || seats > 100) {
+    return { success: false, error: "Número de cadeiras deve estar entre 5 e 100." };
+  }
+
+  const supabase = await createClient();
+  const {
+    data: { user: actorUser },
+  } = await supabase.auth.getUser();
+  if (!actorUser) return { success: false, error: "Usuário não autenticado." };
+
+  const { data: ctxData } = await supabase.rpc("get_chamber_governance_context", {
+    p_org_id: organizationId,
+  });
+  const ctx = ctxData as ChamberGovernanceContext | null;
+  if (!ctx?.authorized || !ctx.chamber?.id || !ctx.caller_can_manage_chamber) {
+    return { success: false, error: "Apenas a Presidência/Administração pode criar legislaturas." };
+  }
+
+  const adminClient = getAdminSupabase();
+  if (!adminClient) return { success: false, error: "Service role indisponível." };
+
+  if (input.isCurrent) {
+    await adminClient
+      .from("chamber_legislatures")
+      .update({ status: "archived", updated_by: actorUser.id })
+      .eq("chamber_organization_id", ctx.chamber.id)
+      .eq("status", "active")
+      .is("deleted_at", null);
+  }
+
+  const { data, error } = await adminClient
+    .from("chamber_legislatures")
+    .insert({
+      chamber_organization_id: ctx.chamber.id,
+      name: cleanName,
+      starts_on: input.startsOn,
+      ends_on: input.endsOn,
+      total_seats: seats,
+      status: input.isCurrent ? "active" : "planned",
+      updated_by: actorUser.id,
+    })
+    .select("*")
+    .single();
+
+  if (error) return { success: false, error: error.message };
+
+  await recordLegislativeHistory(adminClient, {
+    chamberOrganizationId: ctx.chamber.id,
+    organizationId,
+    entityType: "legislature",
+    entityId: String(data.id),
+    entityLabel: cleanName,
+    action: "created",
+    summary: `Nova legislatura criada: ${cleanName} (${seats} cadeiras).`,
+    afterSnapshot: data,
+    actorUserId: actorUser.id,
+  });
+
+  revalidatePath("/legislativo/vereadores");
+  revalidatePath("/legislativo/historico");
+  return { success: true, data: data as ChamberLegislature };
+}
+
+export async function updateChamberLegislatureAction(
+  organizationId: string,
+  legislatureId: string,
+  input: {
+    name: string;
+    startsOn: string;
+    endsOn: string;
+    totalSeats: number;
+    isCurrent?: boolean;
+  }
+) {
+  if (!UUID_REGEX.test(organizationId) || !UUID_REGEX.test(legislatureId)) {
+    return { success: false, error: "Identificador inválido." };
+  }
+  const cleanName = input.name?.trim();
+  const seats = Number(input.totalSeats);
+  if (!cleanName || cleanName.length < 3) return { success: false, error: "Informe o nome da legislatura." };
+  if (!input.startsOn || !input.endsOn || input.endsOn < input.startsOn) {
+    return { success: false, error: "Período da legislatura inválido." };
+  }
+  if (!Number.isInteger(seats) || seats < 5 || seats > 100) {
+    return { success: false, error: "Número de cadeiras deve estar entre 5 e 100." };
+  }
+
+  const supabase = await createClient();
+  const {
+    data: { user: actorUser },
+  } = await supabase.auth.getUser();
+  if (!actorUser) return { success: false, error: "Usuário não autenticado." };
+
+  const { data: ctxData } = await supabase.rpc("get_chamber_governance_context", {
+    p_org_id: organizationId,
+  });
+  const ctx = ctxData as ChamberGovernanceContext | null;
+  if (!ctx?.authorized || !ctx.chamber?.id || !ctx.caller_can_manage_chamber) {
+    return { success: false, error: "Permissão insuficiente." };
+  }
+
+  const adminClient = getAdminSupabase();
+  if (!adminClient) return { success: false, error: "Service role indisponível." };
+
+  if (input.isCurrent) {
+    await adminClient
+      .from("chamber_legislatures")
+      .update({ status: "archived", updated_by: actorUser.id })
+      .eq("chamber_organization_id", ctx.chamber.id)
+      .eq("status", "active")
+      .neq("id", legislatureId)
+      .is("deleted_at", null);
+  }
+
+  const { data, error } = await adminClient
+    .from("chamber_legislatures")
+    .update({
+      name: cleanName,
+      starts_on: input.startsOn,
+      ends_on: input.endsOn,
+      total_seats: seats,
+      ...(input.isCurrent !== undefined ? { status: input.isCurrent ? "active" : "planned" } : {}),
+      updated_by: actorUser.id,
+    })
+    .eq("id", legislatureId)
+    .eq("chamber_organization_id", ctx.chamber.id)
+    .is("deleted_at", null)
+    .select("*")
+    .maybeSingle();
+
+  if (error || !data) return { success: false, error: error?.message || "Legislatura não encontrada." };
+
+  await recordLegislativeHistory(adminClient, {
+    chamberOrganizationId: ctx.chamber.id,
+    organizationId,
+    entityType: "legislature",
+    entityId: legislatureId,
+    entityLabel: cleanName,
+    action: "updated",
+    summary: `Legislatura atualizada: ${cleanName} (${seats} cadeiras).`,
+    afterSnapshot: data,
+    actorUserId: actorUser.id,
+  });
+
+  revalidatePath("/legislativo/vereadores");
+  revalidatePath("/legislativo/historico");
+  return { success: true, data: data as ChamberLegislature };
+}
+
+export async function deleteChamberLegislatureAction(
+  organizationId: string,
+  legislatureId: string,
+  reason?: string
+) {
+  if (!UUID_REGEX.test(organizationId) || !UUID_REGEX.test(legislatureId)) {
+    return { success: false, error: "Identificador inválido." };
+  }
+  const supabase = await createClient();
+  const {
+    data: { user: actorUser },
+  } = await supabase.auth.getUser();
+  if (!actorUser) return { success: false, error: "Usuário não autenticado." };
+
+  const { data: ctxData } = await supabase.rpc("get_chamber_governance_context", {
+    p_org_id: organizationId,
+  });
+  const ctx = ctxData as ChamberGovernanceContext | null;
+  if (!ctx?.authorized || !ctx.chamber?.id || !ctx.caller_can_manage_chamber) {
+    return { success: false, error: "Permissão insuficiente." };
+  }
+
+  const adminClient = getAdminSupabase();
+  if (!adminClient) return { success: false, error: "Service role indisponível." };
+
+  const { count: activeCount } = await adminClient
+    .from("chamber_councilors")
+    .select("id", { count: "exact", head: true })
+    .eq("legislature_id", legislatureId)
+    .is("deleted_at", null);
+
+  if ((activeCount ?? 0) > 0) {
+    return {
+      success: false,
+      error: `Esta legislatura possui ${activeCount} vereador(es) ativo(s). Arquive/mova os vereadores antes de removê-la.`,
+    };
+  }
+
+  const { data: leg } = await adminClient
+    .from("chamber_legislatures")
+    .select("*")
+    .eq("id", legislatureId)
+    .eq("chamber_organization_id", ctx.chamber.id)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!leg) return { success: false, error: "Legislatura não encontrada." };
+  if (leg.status === "active") {
+    return { success: false, error: "Não é possível excluir a legislatura vigente; ative outra antes." };
+  }
+
+  const deleteReason = reason?.trim() || "Legislatura removida para Lixeira.";
+  const { error } = await adminClient
+    .from("chamber_legislatures")
+    .update({
+      deleted_at: new Date().toISOString(),
+      deleted_by: actorUser.id,
+      delete_reason: deleteReason,
+      updated_by: actorUser.id,
+    })
+    .eq("id", legislatureId)
+    .eq("chamber_organization_id", ctx.chamber.id);
+
+  if (error) return { success: false, error: error.message };
+
+  await recordLegislativeHistory(adminClient, {
+    chamberOrganizationId: ctx.chamber.id,
+    organizationId,
+    entityType: "legislature",
+    entityId: legislatureId,
+    entityLabel: String(leg.name),
+    action: "soft_deleted",
+    summary: `Legislatura "${leg.name}" movida para Lixeira.`,
+    reason: deleteReason,
+    actorUserId: actorUser.id,
+  });
+
+  revalidatePath("/legislativo/vereadores");
+  revalidatePath("/legislativo/historico");
+  return { success: true };
 }

@@ -12,6 +12,7 @@ import { citizenSchema, validateForm } from "../validation/schemas";
 import { getDocumentMatrixSpec } from "../legislative/document-matrix";
 import { checkPlanQuota, requireModuleEnabled } from "../tenant/entitlements";
 import { isLeadershipRole } from "../rbac/roles";
+import { recordLegislativeHistory, resolveChamberOrgId } from "../legislative/history";
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ADMIN_ROLES = new Set(["parliamentarian", "chief_of_staff", "owner", "admin", "president", "legislative_clerk"]);
@@ -187,6 +188,7 @@ export async function upsertLegislativeItem(
   }
 
   const spec = getDocumentMatrixSpec(item.type);
+  const admin = getAdminSupabase() ?? supabase;
   const { data: orgInfo } = await supabase
     .from("organizations")
     .select("id, kind, parent_chamber_org_id")
@@ -223,8 +225,20 @@ export async function upsertLegislativeItem(
     authorship: item.authorship || null,
     is_public: item.is_public ?? false,
     is_featured: item.is_featured ?? false,
+    updated_by: user.id,
     updated_at: new Date().toISOString(),
   };
+
+  let beforeRow: Record<string, unknown> | null = null;
+  if (item.id) {
+    const { data: prev } = await admin
+      .from("legislative_items")
+      .select("id, type, number, year, title, summary, status, is_public")
+      .eq("id", item.id)
+      .eq("organization_id", organizationId)
+      .maybeSingle();
+    beforeRow = prev ?? null;
+  }
 
   const { data, error } = item.id
     ? await supabase
@@ -232,6 +246,7 @@ export async function upsertLegislativeItem(
         .update(payload)
         .eq("id", item.id)
         .eq("organization_id", organizationId)
+        .is("deleted_at", null)
         .select("*")
         .single()
     : await supabase
@@ -241,6 +256,30 @@ export async function upsertLegislativeItem(
         .single();
 
   if (error) return { success: false, error: error.message };
+
+  if (data?.id) {
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: resolvedChamberId || organizationId,
+      organizationId,
+      entityType: "legislative_item",
+      entityId: String(data.id),
+      entityLabel: `${data.number}/${data.year} — ${data.title}`,
+      action: item.id ? "updated" : "created",
+      summary: item.id
+        ? `Propositura atualizada (${data.number}/${data.year} — ${data.title})`
+        : `Propositura criada (${data.number}/${data.year} — ${data.title})`,
+      beforeSnapshot: beforeRow,
+      afterSnapshot: {
+        type: data.type,
+        number: data.number,
+        year: data.year,
+        title: data.title,
+        status: data.status,
+        is_public: data.is_public,
+      },
+      actorUserId: user.id,
+    });
+  }
 
   if (data?.id && spec.defaultChecklists.length > 0) {
     await supabase.from("document_checklists").upsert(
@@ -365,20 +404,87 @@ export async function toggleLegislativePortalVisibility(
   return { success: true, data };
 }
 
-export async function deleteLegislativeItem(organizationId: string, itemId: string) {
+export async function listDocumentVersionsAction(organizationId: string, itemId: string) {
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId);
+  if (!auth.ok) return { success: false, error: auth.error, versions: [], history: [] };
+
+  const admin = getAdminSupabase() ?? supabase;
+  const [verRes, histRes] = await Promise.all([
+    admin
+      .from("document_versions")
+      .select("id, version_number, content, created_by, created_at")
+      .eq("organization_id", organizationId)
+      .eq("document_id", itemId)
+      .order("version_number", { ascending: false })
+      .limit(30),
+    admin
+      .from("legislative_history_events")
+      .select("*")
+      .eq("entity_type", "legislative_item")
+      .eq("entity_id", itemId)
+      .order("created_at", { ascending: false })
+      .limit(40),
+  ]);
+
+  return {
+    success: true,
+    versions: verRes.data ?? [],
+    history: histRes.data ?? [],
+  };
+}
+
+export async function deleteLegislativeItem(organizationId: string, itemId: string, reason?: string) {
   const supabase = await createClient();
   const auth = await requireOrgMembership(supabase, organizationId, { adminOnly: true });
   if (!auth.ok) {
     return { success: false, error: auth.error };
   }
-  const { error } = await supabase
+
+  const admin = getAdminSupabase() ?? supabase;
+  const { data: existing } = await admin
     .from("legislative_items")
-    .delete()
+    .select("id, number, year, title, status, chamber_organization_id")
+    .eq("id", itemId)
+    .eq("organization_id", organizationId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!existing) return { success: false, error: "Propositura não encontrada." };
+
+  const nowIso = new Date().toISOString();
+  const deleteReason = reason?.trim() || "Arquivada / removida para lixeira legislativa.";
+  const { error } = await admin
+    .from("legislative_items")
+    .update({
+      deleted_at: nowIso,
+      deleted_by: auth.user.id,
+      delete_reason: deleteReason,
+      updated_by: auth.user.id,
+      is_public: false,
+    })
     .eq("id", itemId)
     .eq("organization_id", organizationId);
 
   if (error) return { success: false, error: error.message };
+
+  const chamberId = existing.chamber_organization_id || (await resolveChamberOrgId(admin, organizationId));
+  await recordLegislativeHistory(admin, {
+    chamberOrganizationId: String(chamberId),
+    organizationId,
+    entityType: "legislative_item",
+    entityId: itemId,
+    entityLabel: `${existing.number}/${existing.year} — ${existing.title}`,
+    action: "soft_deleted",
+    summary: `Propositura movida para o Arquivo/Lixeira: ${existing.number}/${existing.year}`,
+    reason: deleteReason,
+    beforeSnapshot: { status: existing.status },
+    afterSnapshot: { deleted_at: nowIso },
+    actorUserId: auth.user.id,
+  });
+
   revalidatePath("/legislativo");
+  revalidatePath("/legislativo/historico");
   revalidatePath("/portal");
   revalidatePath("/portal/legislativo");
   return { success: true };
@@ -1382,6 +1488,7 @@ export async function createSmartRecipientAction(
       protocol_channel: parsed.data.protocolChannel,
       accepted_signature_level: parsed.data.acceptedSignatureLevel,
       official_source_url: safeSourceUrl,
+      updated_by: auth.user.id,
     })
     .select("*")
     .single();
@@ -1390,12 +1497,26 @@ export async function createSmartRecipientAction(
     return { success: false, error: error?.message || "Erro ao salvar destinatário oficial." };
   }
 
+  const admin = getAdminSupabase() ?? supabase;
+  const chamberId = await resolveChamberOrgId(admin, organizationId);
+  await recordLegislativeHistory(admin, {
+    chamberOrganizationId: chamberId,
+    organizationId,
+    entityType: "recipient",
+    entityId: String(data.id),
+    entityLabel: `${data.name} — ${data.institution}`,
+    action: "created",
+    summary: `Destinatário cadastrado: ${data.name} (${data.institution})`,
+    actorUserId: auth.user.id,
+  });
+
   revalidatePath("/legislativo/destinatarios");
   revalidatePath("/legislativo/protocolos");
+  revalidatePath("/legislativo/historico");
   return { success: true, data };
 }
 
-export async function deleteSmartRecipientAction(organizationId: string, recipientId: string) {
+export async function deleteSmartRecipientAction(organizationId: string, recipientId: string, reason?: string) {
   if (!recipientId || !UUID_REGEX.test(recipientId)) {
     return { success: false, error: "ID de destinatário inválido." };
   }
@@ -1405,14 +1526,47 @@ export async function deleteSmartRecipientAction(organizationId: string, recipie
     return { success: false, error: auth.error };
   }
 
-  const { error } = await supabase
+  const admin = getAdminSupabase() ?? supabase;
+  const { data: existing } = await admin
     .from("smart_recipients")
-    .delete()
+    .select("id, name, institution")
+    .eq("id", recipientId)
+    .eq("organization_id", organizationId)
+    .is("deleted_at", null)
+    .maybeSingle();
+
+  if (!existing) return { success: false, error: "Destinatário não encontrado." };
+
+  const deleteReason = reason?.trim() || "Destinatário arquivado preservando protocolos vinculados.";
+  const { error } = await admin
+    .from("smart_recipients")
+    .update({
+      is_active: false,
+      deleted_at: new Date().toISOString(),
+      deleted_by: auth.user.id,
+      delete_reason: deleteReason,
+      updated_by: auth.user.id,
+    })
     .eq("id", recipientId)
     .eq("organization_id", organizationId);
 
   if (error) return { success: false, error: error.message };
+
+  const chamberId = await resolveChamberOrgId(admin, organizationId);
+  await recordLegislativeHistory(admin, {
+    chamberOrganizationId: chamberId,
+    organizationId,
+    entityType: "recipient",
+    entityId: recipientId,
+    entityLabel: `${existing.name} — ${existing.institution}`,
+    action: "soft_deleted",
+    summary: `Destinatário arquivado/excluído: ${existing.name}`,
+    reason: deleteReason,
+    actorUserId: auth.user.id,
+  });
+
   revalidatePath("/legislativo/destinatarios");
+  revalidatePath("/legislativo/historico");
   return { success: true };
 }
 
@@ -1458,15 +1612,33 @@ export async function createDocumentProtocolAction(
     return { success: false, error: auth.error };
   }
 
+  const modCheck = await requireModuleEnabled(organizationId, "legislative");
+  if (!modCheck.ok) {
+    return { success: false, error: modCheck.error };
+  }
+
   const { data: docExists } = await supabase
     .from("legislative_items")
     .select("id")
     .eq("id", parsed.data.documentId)
     .eq("organization_id", organizationId)
+    .is("deleted_at", null)
     .maybeSingle();
 
   if (!docExists) {
     return { success: false, error: "Propositura não encontrada neste gabinete." };
+  }
+
+  if (parsed.data.recipientId) {
+    const { data: recExists } = await supabase
+      .from("smart_recipients")
+      .select("id")
+      .eq("id", parsed.data.recipientId)
+      .eq("organization_id", organizationId)
+      .maybeSingle();
+    if (!recExists) {
+      return { success: false, error: "Destinatário inválido para esta organização." };
+    }
   }
 
   const nowIso = new Date().toISOString();
@@ -1488,6 +1660,7 @@ export async function createDocumentProtocolAction(
       deadline_type: parsed.data.deadlineType,
       deadline_at: deadlineIso,
       notes: parsed.data.notes || null,
+      updated_by: auth.user.id,
     })
     .select("*")
     .single();
@@ -1496,15 +1669,31 @@ export async function createDocumentProtocolAction(
     return { success: false, error: error?.message || "Erro ao registrar protocolo." };
   }
 
+  const admin = getAdminSupabase() ?? supabase;
+  const chamberId = await resolveChamberOrgId(admin, organizationId);
+  await recordLegislativeHistory(admin, {
+    chamberOrganizationId: chamberId,
+    organizationId,
+    entityType: "protocol",
+    entityId: String(data.id),
+    entityLabel: data.protocol_number || data.channel,
+    action: "created",
+    summary: `Protocolo registrado: ${data.protocol_number || data.channel}`,
+    actorUserId: auth.user.id,
+  });
+
   revalidatePath("/legislativo/protocolos");
+  revalidatePath("/legislativo/prazos");
   revalidatePath("/legislativo");
+  revalidatePath("/legislativo/historico");
   return { success: true, data };
 }
 
 export async function updateDocumentProtocolStatusAction(
   organizationId: string,
   protocolId: string,
-  status: string
+  status: string,
+  notes?: string | null
 ) {
   if (!protocolId || !UUID_REGEX.test(protocolId)) {
     return { success: false, error: "ID de protocolo inválido." };
@@ -1527,9 +1716,12 @@ export async function updateDocumentProtocolStatusAction(
       status: parsed.data,
       ...(parsed.data === "submitted" ? { submitted_at: nowIso } : {}),
       ...(parsed.data === "confirmed" ? { confirmed_at: nowIso } : {}),
+      ...(notes !== undefined ? { notes: notes?.trim() || null } : {}),
+      updated_by: auth.user.id,
     })
     .eq("id", protocolId)
     .eq("organization_id", organizationId)
+    .is("deleted_at", null)
     .select("*")
     .maybeSingle();
 
@@ -1537,7 +1729,23 @@ export async function updateDocumentProtocolStatusAction(
     return { success: false, error: error?.message || "Protocolo não encontrado." };
   }
 
+  const admin = getAdminSupabase() ?? supabase;
+  const chamberId = await resolveChamberOrgId(admin, organizationId);
+  await recordLegislativeHistory(admin, {
+    chamberOrganizationId: chamberId,
+    organizationId,
+    entityType: "protocol",
+    entityId: protocolId,
+    entityLabel: data.protocol_number || data.channel,
+    action: "status_changed",
+    summary: `Status do protocolo alterado para "${parsed.data}".`,
+    reason: notes?.trim() || null,
+    actorUserId: auth.user.id,
+  });
+
   revalidatePath("/legislativo/protocolos");
+  revalidatePath("/legislativo/prazos");
+  revalidatePath("/legislativo/historico");
   return { success: true, data };
 }
 
@@ -1850,15 +2058,32 @@ export async function updateSmartRecipientAction(
       protocol_channel: parsed.data.protocolChannel,
       accepted_signature_level: parsed.data.acceptedSignatureLevel,
       official_source_url: safeSourceUrl,
+      updated_by: auth.user.id,
     })
     .eq("id", recipientId)
     .eq("organization_id", organizationId)
+    .is("deleted_at", null)
     .select("*")
     .maybeSingle();
 
   if (error || !data) return { success: false, error: error?.message || "Destinatário não encontrado." };
+
+  const admin = getAdminSupabase() ?? supabase;
+  const chamberId = await resolveChamberOrgId(admin, organizationId);
+  await recordLegislativeHistory(admin, {
+    chamberOrganizationId: chamberId,
+    organizationId,
+    entityType: "recipient",
+    entityId: recipientId,
+    entityLabel: `${data.name} — ${data.institution}`,
+    action: "updated",
+    summary: `Destinatário atualizado: ${data.name}`,
+    actorUserId: auth.user.id,
+  });
+
   revalidatePath("/legislativo/destinatarios");
   revalidatePath("/legislativo/protocolos");
+  revalidatePath("/legislativo/historico");
   return { success: true, data };
 }
 
@@ -1866,6 +2091,8 @@ export async function updateDocumentProtocolAction(
   organizationId: string,
   protocolId: string,
   input: {
+    documentId?: string;
+    recipientId?: string | null;
     protocolNumber: string;
     channel: string;
     status: string;
@@ -1884,28 +2111,54 @@ export async function updateDocumentProtocolAction(
   const auth = await requireOrgMembership(supabase, organizationId);
   if (!auth.ok) return { success: false, error: auth.error };
 
+  const nowIso = new Date().toISOString();
   const deadlineIso = input.deadlineAt ? new Date(`${input.deadlineAt}T18:00:00`).toISOString() : null;
   const { data, error } = await supabase
     .from("document_protocols")
     .update({
+      ...(input.documentId && UUID_REGEX.test(input.documentId) ? { document_id: input.documentId } : {}),
+      ...(input.recipientId !== undefined
+        ? { recipient_id: input.recipientId && UUID_REGEX.test(input.recipientId) ? input.recipientId : null }
+        : {}),
       protocol_number: input.protocolNumber.trim(),
       channel: input.channel.trim(),
       status: statusParsed.data,
+      ...(statusParsed.data === "submitted" ? { submitted_at: nowIso } : {}),
+      ...(statusParsed.data === "confirmed" ? { confirmed_at: nowIso } : {}),
       deadline_type: input.deadlineType,
       deadline_at: deadlineIso,
       notes: input.notes?.trim() || null,
+      updated_by: auth.user.id,
     })
     .eq("id", protocolId)
     .eq("organization_id", organizationId)
+    .is("deleted_at", null)
     .select("*")
     .maybeSingle();
 
   if (error || !data) return { success: false, error: error?.message || "Protocolo não encontrado." };
+
+  const admin = getAdminSupabase() ?? supabase;
+  const chamberId = await resolveChamberOrgId(admin, organizationId);
+  await recordLegislativeHistory(admin, {
+    chamberOrganizationId: chamberId,
+    organizationId,
+    entityType: "protocol",
+    entityId: protocolId,
+    entityLabel: data.protocol_number || data.channel,
+    action: "updated",
+    summary: `Protocolo atualizado: ${data.protocol_number}`,
+    afterSnapshot: { status: statusParsed.data, deadline_at: deadlineIso },
+    actorUserId: auth.user.id,
+  });
+
   revalidatePath("/legislativo/protocolos");
+  revalidatePath("/legislativo/prazos");
+  revalidatePath("/legislativo/historico");
   return { success: true, data };
 }
 
-export async function deleteDocumentProtocolAction(organizationId: string, protocolId: string) {
+export async function deleteDocumentProtocolAction(organizationId: string, protocolId: string, reason?: string) {
   if (!protocolId || !UUID_REGEX.test(protocolId)) {
     return { success: false, error: "ID inválido." };
   }
@@ -1913,13 +2166,46 @@ export async function deleteDocumentProtocolAction(organizationId: string, proto
   const auth = await requireOrgMembership(supabase, organizationId, { adminOnly: true });
   if (!auth.ok) return { success: false, error: auth.error };
 
-  const { error } = await supabase
+  const admin = getAdminSupabase() ?? supabase;
+  const { data: existing } = await admin
     .from("document_protocols")
-    .delete()
+    .select("id, protocol_number, channel, status")
+    .eq("id", protocolId)
+    .eq("organization_id", organizationId)
+    .is("deleted_at", null)
+    .maybeSingle();
+  if (!existing) return { success: false, error: "Protocolo não encontrado." };
+
+  const deleteReason = reason?.trim() || "Protocolo movido para Arquivo/Lixeira.";
+  const { error } = await admin
+    .from("document_protocols")
+    .update({
+      deleted_at: new Date().toISOString(),
+      deleted_by: auth.user.id,
+      delete_reason: deleteReason,
+      updated_by: auth.user.id,
+    })
     .eq("id", protocolId)
     .eq("organization_id", organizationId);
+
   if (error) return { success: false, error: error.message };
+
+  const chamberId = await resolveChamberOrgId(admin, organizationId);
+  await recordLegislativeHistory(admin, {
+    chamberOrganizationId: chamberId,
+    organizationId,
+    entityType: "protocol",
+    entityId: protocolId,
+    entityLabel: existing.protocol_number || existing.channel,
+    action: "soft_deleted",
+    summary: `Protocolo arquivado/excluído: ${existing.protocol_number || existing.channel}`,
+    reason: deleteReason,
+    actorUserId: auth.user.id,
+  });
+
   revalidatePath("/legislativo/protocolos");
+  revalidatePath("/legislativo/prazos");
+  revalidatePath("/legislativo/historico");
   return { success: true };
 }
 
@@ -2050,6 +2336,7 @@ export async function upsertDemandCategoryAction(
 
 const ParliamentaryAmendmentSchema = z.object({
   id: z.string().uuid().optional(),
+  legislative_item_id: z.string().uuid().optional().nullable(),
   fiscal_year: z.number().int().min(2020).max(2100),
   amendment_number: z.string().trim().min(2).max(60),
   code_digit: z.union([z.literal(6), z.literal(7)]),
@@ -2103,6 +2390,7 @@ export async function listParliamentaryAmendmentsAction(
     .from("parliamentary_amendments")
     .select("*")
     .eq("organization_id", organizationId)
+    .is("deleted_at", null)
     .order("fiscal_year", { ascending: false })
     .order("created_at", { ascending: false });
 
@@ -2135,6 +2423,7 @@ export async function upsertParliamentaryAmendmentAction(
   const payload = {
     organization_id: organizationId,
     workspace_id: workspaceId || null,
+    legislative_item_id: v.legislative_item_id ?? null,
     fiscal_year: v.fiscal_year,
     amendment_number: v.amendment_number,
     code_digit: v.code_digit,
@@ -2152,6 +2441,7 @@ export async function upsertParliamentaryAmendmentAction(
     executive_pl_deadline: v.executive_pl_deadline || null,
     chamber_deliberation_deadline: v.chamber_deliberation_deadline || null,
     notes: v.notes || null,
+    updated_by: auth.user.id,
   };
 
   const { data, error } = v.id
@@ -2160,6 +2450,7 @@ export async function upsertParliamentaryAmendmentAction(
         .update(payload)
         .eq("id", v.id)
         .eq("organization_id", organizationId)
+        .is("deleted_at", null)
         .select("*")
         .single()
     : await supabase
@@ -2169,14 +2460,35 @@ export async function upsertParliamentaryAmendmentAction(
         .single();
 
   if (error) return { success: false, error: error.message };
+
+  const admin = getAdminSupabase() ?? supabase;
+  const chamberId = await resolveChamberOrgId(admin, organizationId);
+  if (data?.id) {
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: chamberId,
+      organizationId,
+      entityType: "amendment",
+      entityId: String(data.id),
+      entityLabel: `Emenda ${data.amendment_number}/${data.fiscal_year}`,
+      action: v.id ? "updated" : "created",
+      summary: v.id
+        ? `Emenda impositiva editada: ${data.amendment_number}/${data.fiscal_year}`
+        : `Emenda impositiva criada: ${data.amendment_number}/${data.fiscal_year}`,
+      afterSnapshot: { allocated_amount: data.allocated_amount, status: data.status, area: data.area },
+      actorUserId: auth.user.id,
+    });
+  }
+
   revalidatePath("/legislativo/emendas");
   revalidatePath("/legislativo/prazos");
+  revalidatePath("/legislativo/historico");
   return { success: true, data };
 }
 
 export async function deleteParliamentaryAmendmentAction(
   organizationId: string,
-  amendmentId: string
+  amendmentId: string,
+  reason?: string
 ) {
   if (!UUID_REGEX.test(amendmentId)) {
     return { success: false, error: "ID da emenda inválido." };
@@ -2185,14 +2497,433 @@ export async function deleteParliamentaryAmendmentAction(
   const auth = await requireOrgMembership(supabase, organizationId, { adminOnly: true });
   if (!auth.ok) return { success: false, error: auth.error };
 
-  const { error } = await supabase
+  const admin = getAdminSupabase() ?? supabase;
+  const { data: existing } = await admin
     .from("parliamentary_amendments")
-    .delete()
+    .select("id, amendment_number, fiscal_year, title")
+    .eq("id", amendmentId)
+    .eq("organization_id", organizationId)
+    .is("deleted_at", null)
+    .maybeSingle();
+  if (!existing) return { success: false, error: "Emenda não encontrada." };
+
+  const deleteReason = reason?.trim() || "Emenda removida para Arquivo/Lixeira.";
+  const { error } = await admin
+    .from("parliamentary_amendments")
+    .update({
+      deleted_at: new Date().toISOString(),
+      deleted_by: auth.user.id,
+      delete_reason: deleteReason,
+      updated_by: auth.user.id,
+    })
     .eq("id", amendmentId)
     .eq("organization_id", organizationId);
 
   if (error) return { success: false, error: error.message };
+
+  const chamberId = await resolveChamberOrgId(admin, organizationId);
+  await recordLegislativeHistory(admin, {
+    chamberOrganizationId: chamberId,
+    organizationId,
+    entityType: "amendment",
+    entityId: amendmentId,
+    entityLabel: `Emenda ${existing.amendment_number}/${existing.fiscal_year}`,
+    action: "soft_deleted",
+    summary: `Emenda impositiva removida: ${existing.amendment_number}/${existing.fiscal_year}`,
+    reason: deleteReason,
+    actorUserId: auth.user.id,
+  });
+
   revalidatePath("/legislativo/emendas");
+  revalidatePath("/legislativo/prazos");
+  revalidatePath("/legislativo/historico");
+  return { success: true };
+}
+
+export async function saveChamberFiscalRclAction(
+  organizationId: string,
+  fiscalYear: number,
+  rclAmount: number
+) {
+  if (!UUID_REGEX.test(organizationId) || !Number.isFinite(rclAmount) || rclAmount < 0) {
+    return { success: false, error: "Parâmetros financeiros inválidos." };
+  }
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId, { adminOnly: true });
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const admin = getAdminSupabase() ?? supabase;
+  const chamberId = await resolveChamberOrgId(admin, organizationId);
+  const { data: cfg } = await admin
+    .from("chamber_governance_configs")
+    .select("fiscal_rcl_by_year")
+    .eq("organization_id", chamberId)
+    .maybeSingle();
+
+  const nextMap = {
+    ...((cfg?.fiscal_rcl_by_year as Record<string, number>) || {}),
+    [String(fiscalYear)]: rclAmount,
+  };
+
+  const { error } = await admin
+    .from("chamber_governance_configs")
+    .update({ fiscal_rcl_by_year: nextMap, updated_by: auth.user.id })
+    .eq("organization_id", chamberId);
+
+  if (error) return { success: false, error: error.message };
+
+  await recordLegislativeHistory(admin, {
+    chamberOrganizationId: chamberId,
+    organizationId,
+    entityType: "governance_config",
+    entityId: chamberId,
+    entityLabel: `RCL ${fiscalYear}`,
+    action: "updated",
+    summary: `RCL base de ${fiscalYear} atualizada para cálculo das emendas impositivas.`,
+    afterSnapshot: { fiscal_year: fiscalYear, rcl_amount: rclAmount },
+    actorUserId: auth.user.id,
+  });
+
+  revalidatePath("/legislativo/emendas");
+  return { success: true, fiscal_rcl_by_year: nextMap };
+}
+
+export async function createManualDeadlineAction(
+  organizationId: string,
+  input: {
+    title: string;
+    documentId?: string | null;
+    protocolNumber: string;
+    channel?: string;
+    deadlineType: "legal" | "regimental" | "administrative" | "internal" | "estimated";
+    deadlineAt: string;
+    notes?: string | null;
+  }
+) {
+  if (!UUID_REGEX.test(organizationId)) return { success: false, error: "Organização inválida." };
+  const cleanTitle = input.title?.trim();
+  const cleanProtocol = input.protocolNumber?.trim();
+  if (!cleanTitle || cleanTitle.length < 3) return { success: false, error: "Informe o título do prazo." };
+  if (!cleanProtocol) return { success: false, error: "Informe o número de referência/protocolo." };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.deadlineAt || "")) {
+    return { success: false, error: "Data limite inválida (use AAAA-MM-DD)." };
+  }
+
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId);
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const modCheck = await requireModuleEnabled(organizationId, "legislative");
+  if (!modCheck.ok) return { success: false, error: modCheck.error };
+
+  const admin = getAdminSupabase() ?? supabase;
+  let documentId = input.documentId && UUID_REGEX.test(input.documentId) ? input.documentId : null;
+
+  if (!documentId) {
+    const year = new Date().getFullYear();
+    const numSuffix = `${Math.floor(100 + Math.random() * 899)}`;
+    const { data: createdItem, error: itemErr } = await admin
+      .from("legislative_items")
+      .insert({
+        organization_id: organizationId,
+        type: "oficio",
+        number: `PRZ-${numSuffix}`,
+        year,
+        title: cleanTitle,
+        summary: input.notes?.trim() || `Controle de prazo: ${cleanTitle}`,
+        content: input.notes?.trim() || cleanTitle,
+        status: "protocol_submitted",
+        author_user_id: auth.user.id,
+        updated_by: auth.user.id,
+      })
+      .select("id")
+      .single();
+    if (itemErr || !createdItem) {
+      return { success: false, error: itemErr?.message || "Erro ao vincular propositura ao prazo." };
+    }
+    documentId = String(createdItem.id);
+  }
+
+  const deadlineIso = new Date(`${input.deadlineAt}T18:00:00`).toISOString();
+  const { data, error } = await admin
+    .from("document_protocols")
+    .insert({
+      organization_id: organizationId,
+      document_id: documentId,
+      protocol_number: cleanProtocol,
+      channel: input.channel?.trim() || "controle_regimental",
+      status: "submitted",
+      submitted_at: new Date().toISOString(),
+      deadline_type: input.deadlineType,
+      deadline_at: deadlineIso,
+      notes: `${cleanTitle}${input.notes?.trim() ? ` — ${input.notes.trim()}` : ""}`,
+      updated_by: auth.user.id,
+    })
+    .select("*")
+    .single();
+
+  if (error || !data) return { success: false, error: error?.message || "Erro ao registrar prazo." };
+
+  const chamberId = await resolveChamberOrgId(admin, organizationId);
+  await recordLegislativeHistory(admin, {
+    chamberOrganizationId: chamberId,
+    organizationId,
+    entityType: "deadline",
+    entityId: String(data.id),
+    entityLabel: `${cleanProtocol} — ${cleanTitle}`,
+    action: "created",
+    summary: `Prazo regimental registrado até ${input.deadlineAt}: ${cleanTitle}.`,
+    afterSnapshot: { deadline_at: deadlineIso, deadline_type: input.deadlineType },
+    actorUserId: auth.user.id,
+  });
+
+  revalidatePath("/legislativo/prazos");
+  revalidatePath("/legislativo/protocolos");
+  revalidatePath("/legislativo/historico");
+  return { success: true, data };
+}
+
+export async function extendDeadlineAction(
+  organizationId: string,
+  input: {
+    source: "protocolo" | "emenda" | "autografo";
+    recordId: string;
+    newDeadlineDate: string;
+    reason: string;
+    amendmentField?: "execution" | "impediment";
+  }
+) {
+  if (!UUID_REGEX.test(organizationId) || !UUID_REGEX.test(input.recordId)) {
+    return { success: false, error: "Identificador inválido." };
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.newDeadlineDate || "")) {
+    return { success: false, error: "Nova data inválida." };
+  }
+  const cleanReason = input.reason?.trim();
+  if (!cleanReason || cleanReason.length < 3) {
+    return { success: false, error: "Informe a justificativa da prorrogação de prazo." };
+  }
+
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId);
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const admin = getAdminSupabase() ?? supabase;
+  const chamberId = await resolveChamberOrgId(admin, organizationId);
+
+  if (input.source === "protocolo") {
+    const newIso = new Date(`${input.newDeadlineDate}T18:00:00`).toISOString();
+    const { data: curr } = await admin
+      .from("document_protocols")
+      .select("id, protocol_number, deadline_at, notes")
+      .eq("id", input.recordId)
+      .eq("organization_id", organizationId)
+      .is("deleted_at", null)
+      .maybeSingle();
+    if (!curr) return { success: false, error: "Protocolo não localizado." };
+
+    const { error } = await admin
+      .from("document_protocols")
+      .update({
+        deadline_at: newIso,
+        notes: curr.notes ? `${curr.notes} | Prorrogado: ${cleanReason}` : `Prorrogado: ${cleanReason}`,
+        updated_by: auth.user.id,
+      })
+      .eq("id", input.recordId)
+      .eq("organization_id", organizationId);
+    if (error) return { success: false, error: error.message };
+
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: chamberId,
+      organizationId,
+      entityType: "deadline",
+      entityId: input.recordId,
+      entityLabel: String(curr.protocol_number || "Protocolo"),
+      action: "updated",
+      summary: `Prazo do protocolo ${curr.protocol_number} prorrogado para ${input.newDeadlineDate}.`,
+      reason: cleanReason,
+      beforeSnapshot: { deadline_at: curr.deadline_at },
+      afterSnapshot: { deadline_at: newIso },
+      actorUserId: auth.user.id,
+    });
+  } else if (input.source === "emenda") {
+    const col = input.amendmentField === "impediment" ? "technical_impediment_deadline" : "execution_deadline";
+    const { data: curr } = await admin
+      .from("parliamentary_amendments")
+      .select("id, amendment_number, fiscal_year, execution_deadline, technical_impediment_deadline")
+      .eq("id", input.recordId)
+      .eq("organization_id", organizationId)
+      .is("deleted_at", null)
+      .maybeSingle();
+    if (!curr) return { success: false, error: "Emenda não localizada." };
+
+    const { error } = await admin
+      .from("parliamentary_amendments")
+      .update({
+        [col]: input.newDeadlineDate,
+        updated_by: auth.user.id,
+      })
+      .eq("id", input.recordId)
+      .eq("organization_id", organizationId);
+    if (error) return { success: false, error: error.message };
+
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: chamberId,
+      organizationId,
+      entityType: "deadline",
+      entityId: input.recordId,
+      entityLabel: `Emenda ${curr.amendment_number}/${curr.fiscal_year}`,
+      action: "updated",
+      summary: `Prazo da Emenda ${curr.amendment_number}/${curr.fiscal_year} ajustado para ${input.newDeadlineDate}.`,
+      reason: cleanReason,
+      actorUserId: auth.user.id,
+    });
+  } else {
+    const { data: curr } = await admin
+      .from("chamber_book_entries")
+      .select("id, title, executive_deadline")
+      .eq("id", input.recordId)
+      .eq("chamber_organization_id", chamberId)
+      .is("deleted_at", null)
+      .maybeSingle();
+    if (!curr) return { success: false, error: "Autógrafo não localizado." };
+
+    const { error } = await admin
+      .from("chamber_book_entries")
+      .update({
+        executive_deadline: input.newDeadlineDate,
+        updated_by: auth.user.id,
+      })
+      .eq("id", input.recordId)
+      .eq("chamber_organization_id", chamberId);
+    if (error) return { success: false, error: error.message };
+
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: chamberId,
+      organizationId: chamberId,
+      entityType: "deadline",
+      entityId: input.recordId,
+      entityLabel: String(curr.title),
+      action: "updated",
+      summary: `Prazo Executivo do autógrafo "${curr.title}" atualizado para ${input.newDeadlineDate}.`,
+      reason: cleanReason,
+      beforeSnapshot: { executive_deadline: curr.executive_deadline },
+      afterSnapshot: { executive_deadline: input.newDeadlineDate },
+      actorUserId: auth.user.id,
+    });
+  }
+
+  revalidatePath("/legislativo/prazos");
+  revalidatePath("/legislativo/protocolos");
+  revalidatePath("/legislativo/emendas");
+  revalidatePath("/legislativo/livros");
+  revalidatePath("/legislativo/historico");
+  return { success: true };
+}
+
+export async function completeDeadlineAction(
+  organizationId: string,
+  input: {
+    source: "protocolo" | "emenda" | "autografo";
+    recordId: string;
+    note?: string;
+  }
+) {
+  if (!UUID_REGEX.test(organizationId) || !UUID_REGEX.test(input.recordId)) {
+    return { success: false, error: "Identificador inválido." };
+  }
+  const supabase = await createClient();
+  const auth = await requireOrgMembership(supabase, organizationId);
+  if (!auth.ok) return { success: false, error: auth.error };
+
+  const admin = getAdminSupabase() ?? supabase;
+  const chamberId = await resolveChamberOrgId(admin, organizationId);
+  const nowIso = new Date().toISOString();
+
+  if (input.source === "protocolo") {
+    const { data: curr, error } = await admin
+      .from("document_protocols")
+      .update({
+        status: "confirmed",
+        confirmed_at: nowIso,
+        ...(input.note?.trim() ? { notes: input.note.trim() } : {}),
+        updated_by: auth.user.id,
+      })
+      .eq("id", input.recordId)
+      .eq("organization_id", organizationId)
+      .is("deleted_at", null)
+      .select("id, protocol_number")
+      .maybeSingle();
+    if (error || !curr) return { success: false, error: error?.message || "Protocolo não encontrado." };
+
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: chamberId,
+      organizationId,
+      entityType: "deadline",
+      entityId: input.recordId,
+      entityLabel: String(curr.protocol_number || "Protocolo"),
+      action: "status_changed",
+      summary: `Prazo do protocolo ${curr.protocol_number} concluído (confirmado).`,
+      reason: input.note?.trim() || null,
+      actorUserId: auth.user.id,
+    });
+  } else if (input.source === "emenda") {
+    const { data: curr, error } = await admin
+      .from("parliamentary_amendments")
+      .update({
+        execution_status: "executed",
+        updated_by: auth.user.id,
+      })
+      .eq("id", input.recordId)
+      .eq("organization_id", organizationId)
+      .is("deleted_at", null)
+      .select("id, amendment_number, fiscal_year")
+      .maybeSingle();
+    if (error || !curr) return { success: false, error: error?.message || "Emenda não encontrada." };
+
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: chamberId,
+      organizationId,
+      entityType: "deadline",
+      entityId: input.recordId,
+      entityLabel: `Emenda ${curr.amendment_number}/${curr.fiscal_year}`,
+      action: "status_changed",
+      summary: `Prazo/execução da Emenda ${curr.amendment_number}/${curr.fiscal_year} concluído.`,
+      reason: input.note?.trim() || null,
+      actorUserId: auth.user.id,
+    });
+  } else {
+    const { data: curr, error } = await admin
+      .from("chamber_book_entries")
+      .update({
+        status: "promulgated",
+        updated_by: auth.user.id,
+      })
+      .eq("id", input.recordId)
+      .eq("chamber_organization_id", chamberId)
+      .is("deleted_at", null)
+      .select("id, title")
+      .maybeSingle();
+    if (error || !curr) return { success: false, error: error?.message || "Autógrafo não encontrado." };
+
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: chamberId,
+      organizationId: chamberId,
+      entityType: "deadline",
+      entityId: input.recordId,
+      entityLabel: String(curr.title),
+      action: "status_changed",
+      summary: `Prazo do autógrafo "${curr.title}" encerrado/promulgado.`,
+      reason: input.note?.trim() || null,
+      actorUserId: auth.user.id,
+    });
+  }
+
+  revalidatePath("/legislativo/prazos");
+  revalidatePath("/legislativo/protocolos");
+  revalidatePath("/legislativo/emendas");
+  revalidatePath("/legislativo/livros");
+  revalidatePath("/legislativo/historico");
   return { success: true };
 }
 

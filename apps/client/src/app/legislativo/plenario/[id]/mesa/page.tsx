@@ -11,11 +11,19 @@ import {
   castPlenaryVoteAction,
   controlPlenaryVotingAction,
   deletePlenaryAgendaItemAction,
+  deletePlenaryDisplayPresetAction,
+  deletePlenarySpeakerAction,
+  editPlenaryAgendaItemAction,
+  editPlenarySessionAction,
+  editPlenarySpeakerAction,
   getCurrentNetworkIpAction,
   getPlenarySessionBundleAction,
   listPlenarySessionsAction,
   managePlenarySpeakerAction,
   markPlenaryAttendanceAction,
+  rectifyAgendaVotingResultAction,
+  reorderPlenaryAgendaItemsAction,
+  savePlenaryDisplayPresetAction,
   updatePlenarySessionStateAction,
 } from "../../../../../lib/actions/plenary";
 import {
@@ -32,18 +40,22 @@ import {
 import { PlenaryCountdown } from "../../../../../components/plenary/plenary-countdown";
 import { MesaElectionPanel } from "../../../../../components/plenary/mesa-election-panel";
 import { MesaNormProjector } from "../../../../../components/plenary/mesa-norm-projector";
+import { SessionMemoryTab } from "../../../../../components/plenary/session-memory-tab";
 import type {
   ChamberCouncilor,
   ChamberGovernanceConfig,
   ChamberLegislature,
   ChamberMesaTerm,
+  LegislativeHistoryEvent,
   NormNode,
   PlenaryAgendaItem,
   PlenaryAgendaItemKind,
   PlenaryAttendance,
   PlenaryAttendanceStatus,
   PlenaryBroadcastSourceType,
+  PlenaryDiscussionNote,
   PlenaryDisplayMode,
+  PlenaryDisplayPreset,
   PlenaryMesaCandidate,
   PlenaryPanelBottomMode,
   PlenaryPanelLayout,
@@ -75,28 +87,37 @@ import {
 } from "@gabinete360/ui";
 import {
   AlertTriangle,
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   BookOpen,
   CheckCircle2,
   Clock,
   Crown,
+  Edit3,
+  Eraser,
   ExternalLink,
+  FileCheck2,
   Gavel,
+  History,
   Lock,
+  MessageSquarePlus,
   Mic,
   Monitor,
   Pause,
   Play,
   Plus,
   RotateCcw,
+  Save,
   Trash2,
   Tv2,
   Video,
   Users,
   Vote,
+  XCircle,
 } from "lucide-react";
 
-type MesaTab = "pauta" | "tribuna" | "eleicao" | "normas";
+type MesaTab = "pauta" | "memoria" | "tribuna" | "eleicao" | "normas";
 
 interface AvailableLegislativeOption {
   id: string;
@@ -137,7 +158,11 @@ export default function PlenaryMesaConsolePage() {
   const [mesaCandidates, setMesaCandidates] = useState<PlenaryMesaCandidate[]>([]);
   const [mesaTerms, setMesaTerms] = useState<ChamberMesaTerm[]>([]);
   const [projectedNormNode, setProjectedNormNode] = useState<NormNode | null>(null);
+  const [discussionNotes, setDiscussionNotes] = useState<PlenaryDiscussionNote[]>([]);
+  const [displayPresets, setDisplayPresets] = useState<PlenaryDisplayPreset[]>([]);
+  const [historyEvents, setHistoryEvents] = useState<LegislativeHistoryEvent[]>([]);
   const [availableItems, setAvailableItems] = useState<AvailableLegislativeOption[]>([]);
+  const [initialAgendaIdForMemory, setInitialAgendaIdForMemory] = useState<string | null>(null);
 
   const [isAddItemOpen, setIsAddItemOpen] = useState(false);
   const [selectedExistingId, setSelectedExistingId] = useState("");
@@ -158,18 +183,66 @@ export default function PlenaryMesaConsolePage() {
     proposedText: "",
   });
 
+  const [editingAgendaItem, setEditingAgendaItem] = useState<PlenaryAgendaItem | null>(null);
+  const [editAgendaForm, setEditAgendaForm] = useState({
+    itemKind: "propositura" as PlenaryAgendaItemKind,
+    codeLabel: "",
+    title: "",
+    summary: "",
+    authorName: "",
+    quorumRule: "maioria_simples" as QuorumRule,
+    votingMode: "nominal" as PlenaryVotingMode,
+    turnNumber: "1" as "1" | "2",
+    originalText: "",
+    proposedText: "",
+    discussionSummary: "",
+    approvedAmendmentsSummary: "",
+    deliberationOutcomeText: "",
+  });
+  const [deleteAgendaTarget, setDeleteAgendaTarget] = useState<PlenaryAgendaItem | null>(null);
+  const [deleteAgendaReason, setDeleteAgendaReason] = useState("");
+  const [rectifyTarget, setRectifyTarget] = useState<PlenaryAgendaItem | null>(null);
+  const [rectifyReason, setRectifyReason] = useState("");
+
   const [speakerForm, setSpeakerForm] = useState({
     councilorId: "",
     speakerName: "",
     speechKind: "grande_expediente" as PlenarySpeechKind,
+    allocatedMinutes: "10",
     topic: "",
   });
+  const [editingSpeaker, setEditingSpeaker] = useState<PlenarySpeaker | null>(null);
+  const [editSpeakerForm, setEditSpeakerForm] = useState({
+    speakerName: "",
+    speechKind: "grande_expediente" as PlenarySpeechKind,
+    allocatedMinutes: "10",
+    topic: "",
+    speechSummary: "",
+    highlights: "",
+  });
+  const [deleteSpeakerTarget, setDeleteSpeakerTarget] = useState<PlenarySpeaker | null>(null);
+  const [deleteSpeakerReason, setDeleteSpeakerReason] = useState("");
 
   const [ledForm, setLedForm] = useState({
     broadcastSourceType: "none" as PlenaryBroadcastSourceType,
     broadcastUrl: "",
     tickerCustomText: "",
     bottomPanelMode: "pauta" as PlenaryPanelBottomMode,
+  });
+  const [selectedPresetId, setSelectedPresetId] = useState("");
+  const [isPresetModalOpen, setIsPresetModalOpen] = useState(false);
+  const [presetForm, setPresetForm] = useState({
+    id: "",
+    name: "",
+    description: "",
+    isDefault: false,
+  });
+
+  const [isEditSessionOpen, setIsEditSessionOpen] = useState(false);
+  const [editSessionForm, setEditSessionForm] = useState({
+    title: "",
+    scheduledFor: "",
+    notes: "",
   });
 
   const loadBundle = useCallback(async () => {
@@ -200,6 +273,9 @@ export default function PlenaryMesaConsolePage() {
     setMesaCandidates(res.mesaCandidates ?? []);
     setMesaTerms(res.mesaTerms ?? []);
     setProjectedNormNode(res.projectedNormNode ?? null);
+    setDiscussionNotes(res.discussionNotes ?? []);
+    setDisplayPresets(res.displayPresets ?? []);
+    setHistoryEvents(res.historyEvents ?? []);
     if (res.session.session_type === "eleicao_mesa" || res.session.session_type === "preparatoria_posse") {
       setActiveTab((prev) => (prev === "pauta" ? "eleicao" : prev));
     }
@@ -258,6 +334,11 @@ export default function PlenaryMesaConsolePage() {
         { event: "*", schema: "public", table: "plenary_speakers", filter: `session_id=eq.${sessionId}` },
         () => void loadBundle()
       )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "plenary_discussion_notes", filter: `session_id=eq.${sessionId}` },
+        () => void loadBundle()
+      )
       .subscribe();
 
     return () => {
@@ -277,7 +358,10 @@ export default function PlenaryMesaConsolePage() {
   );
 
   const activeItem = useMemo(
-    () => agendaItems.find((a) => a.id === session?.active_agenda_item_id) ?? agendaItems[0] ?? null,
+    () =>
+      session?.active_agenda_item_id
+        ? agendaItems.find((a) => a.id === session.active_agenda_item_id) ?? null
+        : null,
     [agendaItems, session?.active_agenda_item_id]
   );
 
@@ -474,17 +558,261 @@ export default function PlenaryMesaConsolePage() {
     setError(null);
     try {
       const cou = councilors.find((c) => c.id === speakerForm.councilorId);
+      const mins = Math.max(1, Math.min(60, Number(speakerForm.allocatedMinutes) || 10));
       const res = await managePlenarySpeakerAction(session.id, "queue", {
         councilorId: speakerForm.councilorId || undefined,
         speakerName: speakerForm.speakerName || cou?.parliamentary_name || "",
         speechKind: speakerForm.speechKind,
+        allocatedSeconds: mins * 60,
         topic: speakerForm.topic,
       });
       if (!res.success) {
         setError(res.error || "Erro ao inscrever orador.");
         return;
       }
-      setSpeakerForm({ councilorId: "", speakerName: "", speechKind: "grande_expediente", topic: "" });
+      setSpeakerForm({
+        councilorId: "",
+        speakerName: "",
+        speechKind: "grande_expediente",
+        allocatedMinutes: "10",
+        topic: "",
+      });
+      await loadBundle();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOpenEditSession = () => {
+    if (!session) return;
+    const dt = new Date(session.scheduled_for);
+    const localIso = Number.isNaN(dt.getTime())
+      ? new Date().toISOString().slice(0, 16)
+      : new Date(dt.getTime() - dt.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+    setEditSessionForm({
+      title: session.title,
+      scheduledFor: localIso,
+      notes: session.notes || "",
+    });
+    setIsEditSessionOpen(true);
+  };
+
+  const handleSaveEditSession = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!session) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await editPlenarySessionAction(session.id, {
+        title: editSessionForm.title,
+        scheduledFor: new Date(editSessionForm.scheduledFor).toISOString(),
+        notes: editSessionForm.notes,
+      });
+      if (!res.success) {
+        setError(res.error || "Erro ao atualizar sessão.");
+        return;
+      }
+      setIsEditSessionOpen(false);
+      setFeedback("Dados da sessão atualizados!");
+      await loadBundle();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleOpenEditAgenda = (it: PlenaryAgendaItem) => {
+    setEditingAgendaItem(it);
+    setEditAgendaForm({
+      itemKind: it.item_kind,
+      codeLabel: it.code_label,
+      title: it.title,
+      summary: it.summary,
+      authorName: it.author_name || "",
+      quorumRule: it.quorum_rule,
+      votingMode: it.voting_mode,
+      turnNumber: it.turn_number === 2 ? "2" : "1",
+      originalText: it.original_text || "",
+      proposedText: it.proposed_text || "",
+      discussionSummary: it.discussion_summary || "",
+      approvedAmendmentsSummary: it.approved_amendments_summary || "",
+      deliberationOutcomeText: it.deliberation_outcome_text || "",
+    });
+  };
+
+  const handleSaveEditAgenda = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingAgendaItem) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await editPlenaryAgendaItemAction(editingAgendaItem.id, {
+        itemKind: editAgendaForm.itemKind,
+        codeLabel: editAgendaForm.codeLabel,
+        title: editAgendaForm.title,
+        summary: editAgendaForm.summary,
+        authorName: editAgendaForm.authorName,
+        quorumRule: editAgendaForm.quorumRule,
+        votingMode: editAgendaForm.votingMode,
+        turnNumber: editAgendaForm.turnNumber === "2" ? 2 : 1,
+        originalText: editAgendaForm.originalText,
+        proposedText: editAgendaForm.proposedText,
+        discussionSummary: editAgendaForm.discussionSummary,
+        approvedAmendmentsSummary: editAgendaForm.approvedAmendmentsSummary,
+        deliberationOutcomeText: editAgendaForm.deliberationOutcomeText,
+      });
+      if (!res.success) {
+        setError(res.error || "Erro ao editar matéria.");
+        return;
+      }
+      setEditingAgendaItem(null);
+      setFeedback(`Matéria ${editAgendaForm.codeLabel} atualizada com trilha de auditoria!`);
+      await loadBundle();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleMoveAgenda = async (index: number, direction: -1 | 1) => {
+    if (!session) return;
+    const targetIdx = index + direction;
+    if (targetIdx < 0 || targetIdx >= agendaItems.length) return;
+    const reordered = [...agendaItems];
+    const [moved] = reordered.splice(index, 1);
+    if (!moved) return;
+    reordered.splice(targetIdx, 0, moved);
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await reorderPlenaryAgendaItemsAction(
+        session.id,
+        reordered.map((x) => x.id)
+      );
+      if (!res.success) {
+        setError(res.error || "Erro ao reordenar pauta.");
+        return;
+      }
+      await loadBundle();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmDeleteAgenda = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deleteAgendaTarget) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await deletePlenaryAgendaItemAction(deleteAgendaTarget.id, deleteAgendaReason);
+      if (!res.success) {
+        setError(res.error || "Não foi possível remover a matéria da pauta.");
+        return;
+      }
+      setDeleteAgendaTarget(null);
+      setDeleteAgendaReason("");
+      setFeedback("Matéria removida para Lixeira/Histórico com preservação de auditoria.");
+      await loadBundle();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmRectify = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rectifyTarget) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await rectifyAgendaVotingResultAction(rectifyTarget.id, rectifyReason);
+      if (!res.success) {
+        setError(res.error || "Erro ao retificar votação.");
+        return;
+      }
+      setRectifyTarget(null);
+      setRectifyReason("");
+      setFeedback("Deliberação reaberta formalmente para nova votação e decisão retificada registrada no histórico!");
+      await loadBundle();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveEditSpeaker = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingSpeaker) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const mins = Math.max(1, Math.min(60, Number(editSpeakerForm.allocatedMinutes) || 10));
+      const res = await editPlenarySpeakerAction(editingSpeaker.id, {
+        speakerName: editSpeakerForm.speakerName,
+        speechKind: editSpeakerForm.speechKind,
+        allocatedSeconds: mins * 60,
+        topic: editSpeakerForm.topic,
+        speechSummary: editSpeakerForm.speechSummary,
+        highlights: editSpeakerForm.highlights,
+      });
+      if (!res.success) {
+        setError(res.error || "Erro ao salvar edição da tribuna.");
+        return;
+      }
+      setEditingSpeaker(null);
+      setFeedback(`Registro de ${editSpeakerForm.speakerName} atualizado na Tribuna!`);
+      await loadBundle();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmDeleteSpeaker = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!deleteSpeakerTarget) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await deletePlenarySpeakerAction(deleteSpeakerTarget.id, deleteSpeakerReason);
+      if (!res.success) {
+        setError(res.error || "Erro ao remover inscrição da Tribuna.");
+        return;
+      }
+      setDeleteSpeakerTarget(null);
+      setDeleteSpeakerReason("");
+      setFeedback("Inscrição removida da Tribuna.");
+      await loadBundle();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSaveDisplayPreset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!session) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await savePlenaryDisplayPresetAction(session.id, {
+        id: presetForm.id || undefined,
+        name: presetForm.name,
+        description: presetForm.description,
+        panelLayout: session.panel_layout === "led_almg" ? "led_almg" : "classico",
+        panelConfig: {
+          ...normalizePanelConfig(session.panel_config),
+          broadcast_source_type: ledForm.broadcastSourceType,
+          broadcast_url:
+            ledForm.broadcastSourceType === "youtube" || ledForm.broadcastSourceType === "stream_url"
+              ? ledForm.broadcastUrl.trim() || null
+              : null,
+          ticker_custom_text: ledForm.tickerCustomText.trim() || null,
+          bottom_panel_mode: ledForm.bottomPanelMode,
+        },
+        isDefault: presetForm.isDefault,
+      });
+      if (!res.success) {
+        setError(res.error || "Erro ao salvar preset do telão.");
+        return;
+      }
+      setIsPresetModalOpen(false);
+      setFeedback(`Preset "${presetForm.name}" salvo para reutilização em futuras sessões!`);
       await loadBundle();
     } finally {
       setBusy(false);
@@ -521,26 +849,46 @@ export default function PlenaryMesaConsolePage() {
               <ArrowLeft className="h-4 w-4 mr-1" /> Sessões
             </Button>
           </Link>
-          <Link
-            href={`/painel/${chamberSlug}/principal?sessionId=${session.id}&token=${session.display_access_token}`}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Button variant="secondary" size="sm">
+          <Button type="button" variant="ghost" size="sm" onClick={handleOpenEditSession}>
+            <Edit3 className="h-4 w-4 mr-1" /> Editar Sessão
+          </Button>
+          <Link href={`/legislativo/historico?sessionId=${session.id}`}>
+            <Button variant="ghost" size="sm">
+              <History className="h-4 w-4 mr-1" /> Histórico
+            </Button>
+          </Link>
+          {chamberSlug ? (
+            <Link
+              href={`/painel/${chamberSlug}/principal?sessionId=${session.id}&token=${session.display_access_token}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <Button variant="secondary" size="sm">
+                <Tv2 className="h-4 w-4 mr-1" /> Telão Principal
+                <ExternalLink className="h-3 w-3 ml-1" />
+              </Button>
+            </Link>
+          ) : (
+            <Button variant="secondary" size="sm" disabled>
               <Tv2 className="h-4 w-4 mr-1" /> Telão Principal
-              <ExternalLink className="h-3 w-3 ml-1" />
             </Button>
-          </Link>
-          <Link
-            href={`/painel/${chamberSlug}/suporte?sessionId=${session.id}&token=${session.display_access_token}`}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Button variant="secondary" size="sm">
+          )}
+          {chamberSlug ? (
+            <Link
+              href={`/painel/${chamberSlug}/suporte?sessionId=${session.id}&token=${session.display_access_token}`}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <Button variant="secondary" size="sm">
+                <Monitor className="h-4 w-4 mr-1" /> Telão Suporte
+                <ExternalLink className="h-3 w-3 ml-1" />
+              </Button>
+            </Link>
+          ) : (
+            <Button variant="secondary" size="sm" disabled>
               <Monitor className="h-4 w-4 mr-1" /> Telão Suporte
-              <ExternalLink className="h-3 w-3 ml-1" />
             </Button>
-          </Link>
+          )}
           <Link href={`/plenario/votar?sessionId=${session.id}`}>
             <Button variant="primary" size="sm">
               <Vote className="h-4 w-4 mr-1" /> Terminal de Voto
@@ -666,6 +1014,22 @@ export default function PlenaryMesaConsolePage() {
               >
                 +30m ({session.extension_minutes}m)
               </Button>
+              {session.active_agenda_item_id && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy}
+                  onClick={() =>
+                    void runSessionPatch(
+                      { activeAgendaItemId: null, projectedNormNodeId: null, displayMode: "pauta" },
+                      "Foco da matéria removido dos Telões e do Terminal."
+                    )
+                  }
+                >
+                  <Eraser className="h-3.5 w-3.5 mr-1" /> Limpar Foco
+                </Button>
+              )}
             </div>
             {/* Presença / Telão & Autenticação */}
             <div className="md:col-span-2 lg:col-span-5 border-t border-line pt-3 mt-1 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -917,7 +1281,52 @@ export default function PlenaryMesaConsolePage() {
                     value={ledForm.tickerCustomText}
                     onChange={(e) => setLedForm({ ...ledForm, tickerCustomText: e.target.value })}
                   />
-                  <div className="sm:col-span-2 flex justify-end">
+                  <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        disabled={busy}
+                        onClick={() => {
+                          setLedForm({
+                            broadcastSourceType: "none",
+                            broadcastUrl: "",
+                            tickerCustomText: "",
+                            bottomPanelMode: "pauta",
+                          });
+                          void runSessionPatch(
+                            {
+                              activeAgendaItemId: null,
+                              projectedNormNodeId: null,
+                              displayMode: "pauta",
+                              panelConfig: {
+                                presence_color_theme: "almg_cyan",
+                                broadcast_source_type: "none",
+                                broadcast_url: null,
+                                ticker_custom_text: null,
+                                bottom_panel_mode: "pauta",
+                              },
+                            },
+                            "Painel LED e foco dos Telões resetados para o padrão oficial!"
+                          );
+                        }}
+                      >
+                        <RotateCcw className="h-3.5 w-3.5 mr-1" /> Resetar LED
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={busy}
+                        onClick={() => {
+                          setPresetForm({ id: "", name: "", description: "", isDefault: false });
+                          setIsPresetModalOpen(true);
+                        }}
+                      >
+                        <Save className="h-3.5 w-3.5 mr-1" /> Salvar Preset
+                      </Button>
+                    </div>
                     <Button
                       type="button"
                       size="sm"
@@ -946,6 +1355,93 @@ export default function PlenaryMesaConsolePage() {
                   </div>
                 </div>
               </div>
+
+              {displayPresets.length > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-muted/40 p-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-ink">Presets Salvos do Telão:</span>
+                    <Select
+                      value={selectedPresetId}
+                      onChange={(e) => setSelectedPresetId(e.target.value)}
+                      className="w-56"
+                    >
+                      <option value="">Selecionar preset...</option>
+                      {displayPresets.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} {p.is_default ? "(Padrão)" : ""}
+                        </option>
+                      ))}
+                    </Select>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={busy || !selectedPresetId}
+                      onClick={() => {
+                        const preset = displayPresets.find((p) => p.id === selectedPresetId);
+                        if (!preset) return;
+                        void runSessionPatch(
+                          {
+                            panelLayout: preset.panel_layout,
+                            panelConfig: preset.panel_config,
+                          },
+                          `Preset "${preset.name}" aplicado aos Telões ao vivo!`
+                        );
+                      }}
+                    >
+                      Aplicar Preset
+                    </Button>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {selectedPresetId && (
+                      <>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy}
+                          onClick={() => {
+                            const preset = displayPresets.find((p) => p.id === selectedPresetId);
+                            if (!preset) return;
+                            setPresetForm({
+                              id: preset.id,
+                              name: preset.name,
+                              description: preset.description || "",
+                              isDefault: preset.is_default,
+                            });
+                            setIsPresetModalOpen(true);
+                          }}
+                        >
+                          <Edit3 className="h-3.5 w-3.5 mr-1" /> Editar
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy}
+                          onClick={async () => {
+                            if (!selectedPresetId) return;
+                            setBusy(true);
+                            try {
+                              const r = await deletePlenaryDisplayPresetAction(session.id, selectedPresetId);
+                              if (!r.success) setError(r.error || "Erro ao excluir preset.");
+                              else {
+                                setSelectedPresetId("");
+                                setFeedback("Preset de Telão removido.");
+                                await loadBundle();
+                              }
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-red" />
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           </CardContent>
         </Card>
@@ -958,6 +1454,13 @@ export default function PlenaryMesaConsolePage() {
             onClick={() => setActiveTab("pauta")}
           >
             <Gavel className="h-4 w-4 mr-1.5" /> Pauta, Quórum & Votação ({agendaItems.length})
+          </Button>
+          <Button
+            size="sm"
+            variant={activeTab === "memoria" ? "primary" : "ghost"}
+            onClick={() => setActiveTab("memoria")}
+          >
+            <FileCheck2 className="h-4 w-4 mr-1.5" /> Memória, Discussões &amp; Histórico ({discussionNotes.length})
           </Button>
           <Button
             size="sm"
@@ -1027,23 +1530,31 @@ export default function PlenaryMesaConsolePage() {
                           <div className="text-[10px] text-muted">{c.party || "S/P"}</div>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
-                          {(["presente", "impedido", "ausente"] as PlenaryAttendanceStatus[]).map((opt) => (
+                          {(["presente", "licenciado", "impedido", "ausente"] as PlenaryAttendanceStatus[]).map((opt) => (
                             <button
                               key={opt}
                               type="button"
                               disabled={busy}
                               onClick={() => void handleAttendanceToggle(c.id, opt)}
-                              className={`px-2 py-1 rounded text-[10px] font-semibold border transition ${
+                              className={`px-1.5 py-1 rounded text-[10px] font-semibold border transition ${
                                 st === opt
                                   ? opt === "presente"
                                     ? "bg-[#176B52] text-white border-[#176B52]"
-                                    : opt === "impedido"
-                                      ? "bg-[#7C3AED] text-white border-[#7C3AED]"
-                                      : "bg-surface-muted text-ink border-line"
+                                    : opt === "licenciado"
+                                      ? "bg-amber-600 text-white border-amber-600"
+                                      : opt === "impedido"
+                                        ? "bg-[#7C3AED] text-white border-[#7C3AED]"
+                                        : "bg-surface-muted text-ink border-line"
                                   : "border-line text-muted hover:text-ink"
                               }`}
                             >
-                              {opt === "presente" ? "Pres" : opt === "impedido" ? "Imp" : "Aus"}
+                              {opt === "presente"
+                                ? "Pres"
+                                : opt === "licenciado"
+                                  ? "Lic"
+                                  : opt === "impedido"
+                                    ? "Imp"
+                                    : "Aus"}
                             </button>
                           ))}
                         </div>
@@ -1071,9 +1582,12 @@ export default function PlenaryMesaConsolePage() {
                       Adicione proposituras, emendas vinculadas ou requerimentos para abrir a Ordem do Dia.
                     </div>
                   ) : (
-                    agendaItems.map((item) => {
+                    agendaItems.map((item, idx) => {
                       const isFocused = activeItem?.id === item.id;
                       const isSecret = item.voting_mode === "secreta";
+                      const isDeliberated = ["voting_open", "awaiting_tiebreak", "approved", "rejected"].includes(
+                        item.voting_status
+                      );
                       return (
                         <div
                           key={item.id}
@@ -1084,7 +1598,7 @@ export default function PlenaryMesaConsolePage() {
                           }`}
                         >
                           <div className="flex flex-wrap items-start justify-between gap-2">
-                            <div className="space-y-1">
+                            <div className="space-y-1 min-w-0 flex-1">
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <Badge variant="neutral">#{item.order_index}</Badge>
                                 <Badge variant="blue">{PLENARY_AGENDA_KIND_LABELS[item.item_kind]}</Badge>
@@ -1105,26 +1619,74 @@ export default function PlenaryMesaConsolePage() {
                                 {item.voting_status === "rejected" && (
                                   <Badge variant="red">Rejeitado</Badge>
                                 )}
+                                {item.voting_status === "withdrawn" && (
+                                  <Badge variant="neutral">Retirada de Pauta</Badge>
+                                )}
+                                {item.voting_status === "deferred_vista" && (
+                                  <Badge variant="amber">Vistas (2d)</Badge>
+                                )}
                               </div>
                               <div className="text-sm font-bold text-ink">
                                 {item.code_label} — {item.title}
                               </div>
                               <p className="text-muted">{item.summary}</p>
+                              {item.discussion_summary && (
+                                <p className="text-[11px] text-ink bg-paper/70 px-2 py-1 rounded border border-line/60">
+                                  <strong>Debate registrado:</strong> {item.discussion_summary}
+                                </p>
+                              )}
                               {item.result_notes && (
                                 <p className="text-[11px] text-[#34D399] font-medium">{item.result_notes}</p>
                               )}
                             </div>
 
-                            {item.voting_status === "pending" && (
+                            <div className="flex items-center gap-1 shrink-0">
                               <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                disabled={busy || idx === 0}
+                                title="Mover para cima na Ordem do Dia"
+                                onClick={() => void handleMoveAgenda(idx, -1)}
+                              >
+                                <ArrowUp className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                disabled={busy || idx === agendaItems.length - 1}
+                                title="Mover para baixo na Ordem do Dia"
+                                onClick={() => void handleMoveAgenda(idx, 1)}
+                              >
+                                <ArrowDown className="h-3.5 w-3.5" />
+                              </Button>
+                              <Button
+                                type="button"
                                 variant="ghost"
                                 size="sm"
                                 disabled={busy}
-                                onClick={() => void deletePlenaryAgendaItemAction(item.id).then(loadBundle)}
+                                title="Editar matéria ou anotações deliberativas"
+                                onClick={() => handleOpenEditAgenda(item)}
                               >
-                                <Trash2 className="h-3.5 w-3.5 text-red" />
+                                <Edit3 className="h-3.5 w-3.5" />
                               </Button>
-                            )}
+                              {!isDeliberated && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={busy}
+                                  title="Remover matéria para Lixeira/Histórico"
+                                  onClick={() => {
+                                    setDeleteAgendaTarget(item);
+                                    setDeleteAgendaReason("");
+                                  }}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5 text-red" />
+                                </Button>
+                              )}
+                            </div>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-line/60">
@@ -1134,12 +1696,16 @@ export default function PlenaryMesaConsolePage() {
                               disabled={busy}
                               onClick={() =>
                                 void runSessionPatch({
-                                  activeAgendaItemId: item.id,
-                                  displayMode: item.voting_status === "voting_open" ? "votacao" : "pauta",
+                                  activeAgendaItemId: isFocused ? null : item.id,
+                                  displayMode: isFocused
+                                    ? "pauta"
+                                    : item.voting_status === "voting_open"
+                                      ? "votacao"
+                                      : "pauta",
                                 })
                               }
                             >
-                              {isFocused ? "Em Foco nos Telões" : "Focar nos Telões"}
+                              {isFocused ? "Em Foco (Clique p/ Limpar)" : "Focar nos Telões"}
                             </Button>
                             <Button
                               size="sm"
@@ -1149,16 +1715,29 @@ export default function PlenaryMesaConsolePage() {
                             >
                               Discussão
                             </Button>
-                            {item.voting_status !== "voting_open" && item.voting_status !== "approved" && item.voting_status !== "rejected" && (
-                              <Button
-                                size="sm"
-                                variant="primary"
-                                disabled={busy}
-                                onClick={() => void handleVotingControl(item.id, "open_voting")}
-                              >
-                                Abrir Votação
-                              </Button>
-                            )}
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              disabled={busy}
+                              onClick={() => {
+                                setInitialAgendaIdForMemory(item.id);
+                                setActiveTab("memoria");
+                              }}
+                            >
+                              <MessageSquarePlus className="h-3.5 w-3.5 mr-1" /> Anotar Debate
+                            </Button>
+                            {item.voting_status !== "voting_open" &&
+                              item.voting_status !== "approved" &&
+                              item.voting_status !== "rejected" && (
+                                <Button
+                                  size="sm"
+                                  variant="primary"
+                                  disabled={busy}
+                                  onClick={() => void handleVotingControl(item.id, "open_voting")}
+                                >
+                                  Abrir Votação
+                                </Button>
+                              )}
                             {(item.voting_status === "voting_open" || item.voting_status === "awaiting_tiebreak") && (
                               <Button
                                 size="sm"
@@ -1179,14 +1758,41 @@ export default function PlenaryMesaConsolePage() {
                                 Verificação Nominal (RI Art. 234)
                               </Button>
                             )}
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              disabled={busy}
-                              onClick={() => void handleVotingControl(item.id, "defer_vista")}
-                            >
-                              Vista (2d)
-                            </Button>
+                            {item.voting_status !== "approved" &&
+                              item.voting_status !== "rejected" &&
+                              item.voting_status !== "withdrawn" && (
+                                <>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={busy}
+                                    onClick={() => void handleVotingControl(item.id, "defer_vista")}
+                                  >
+                                    Vista (2d)
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    disabled={busy}
+                                    onClick={() => void handleVotingControl(item.id, "withdraw")}
+                                  >
+                                    <XCircle className="h-3.5 w-3.5 mr-1" /> Retirar de Pauta
+                                  </Button>
+                                </>
+                              )}
+                            {(item.voting_status === "approved" || item.voting_status === "rejected") && (
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                disabled={busy}
+                                onClick={() => {
+                                  setRectifyTarget(item);
+                                  setRectifyReason("");
+                                }}
+                              >
+                                <RotateCcw className="h-3.5 w-3.5 mr-1" /> Retificar Votação
+                              </Button>
+                            )}
                           </div>
                         </div>
                       );
@@ -1385,62 +1991,88 @@ export default function PlenaryMesaConsolePage() {
                 </CardTitle>
               </CardHeader>
               <CardContent className="space-y-4 text-xs">
-                <form onSubmit={handleQueueSpeaker} className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
-                  <Select
-                    label="Vereador"
-                    value={speakerForm.councilorId}
-                    onChange={(e) => {
-                      const cou = councilors.find((c) => c.id === e.target.value);
-                      setSpeakerForm({
-                        ...speakerForm,
-                        councilorId: e.target.value,
-                        speakerName: cou?.parliamentary_name || speakerForm.speakerName,
-                      });
-                    }}
-                  >
-                    <option value="">Outro / Convidado</option>
-                    {councilors.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.parliamentary_name}
-                      </option>
-                    ))}
-                  </Select>
-                  <Input
-                    label="Nome em Tela *"
-                    value={speakerForm.speakerName}
-                    onChange={(e) => setSpeakerForm({ ...speakerForm, speakerName: e.target.value })}
-                    required
-                  />
-                  <Select
-                    label="Modalidade"
-                    value={speakerForm.speechKind}
-                    onChange={(e) =>
-                      setSpeakerForm({ ...speakerForm, speechKind: e.target.value as PlenarySpeechKind })
-                    }
-                    options={Object.entries(PLENARY_SPEECH_PRESETS).map(([k, p]) => ({
-                      value: k,
-                      label: p.label,
-                    }))}
-                  />
-                  <Button type="submit" variant="primary" size="sm" disabled={busy}>
-                    <Plus className="h-4 w-4 mr-1" /> Inscrever
-                  </Button>
+                <form onSubmit={handleQueueSpeaker} className="space-y-2 rounded-xl border border-line bg-surface-muted/30 p-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
+                    <Select
+                      label="Vereador"
+                      value={speakerForm.councilorId}
+                      onChange={(e) => {
+                        const cou = councilors.find((c) => c.id === e.target.value);
+                        setSpeakerForm({
+                          ...speakerForm,
+                          councilorId: e.target.value,
+                          speakerName: cou?.parliamentary_name || speakerForm.speakerName,
+                        });
+                      }}
+                    >
+                      <option value="">Outro / Convidado</option>
+                      {councilors.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.parliamentary_name}
+                        </option>
+                      ))}
+                    </Select>
+                    <Input
+                      label="Nome em Tela *"
+                      value={speakerForm.speakerName}
+                      onChange={(e) => setSpeakerForm({ ...speakerForm, speakerName: e.target.value })}
+                      required
+                    />
+                    <Select
+                      label="Modalidade"
+                      value={speakerForm.speechKind}
+                      onChange={(e) => {
+                        const k = e.target.value as PlenarySpeechKind;
+                        const presetSec = PLENARY_SPEECH_PRESETS[k]?.seconds ?? 600;
+                        setSpeakerForm({
+                          ...speakerForm,
+                          speechKind: k,
+                          allocatedMinutes: String(Math.max(1, Math.round(presetSec / 60))),
+                        });
+                      }}
+                      options={Object.entries(PLENARY_SPEECH_PRESETS).map(([k, p]) => ({
+                        value: k,
+                        label: p.label,
+                      }))}
+                    />
+                    <Input
+                      label="Tempo (min)"
+                      type="number"
+                      min={1}
+                      max={60}
+                      value={speakerForm.allocatedMinutes}
+                      onChange={(e) => setSpeakerForm({ ...speakerForm, allocatedMinutes: e.target.value })}
+                    />
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2 items-end">
+                    <div className="flex-1 w-full">
+                      <Input
+                        label="Assunto / Tema do Pronunciamento (Opcional)"
+                        placeholder="Ex.: Requerimento de pavimentação e atendimento na saúde"
+                        value={speakerForm.topic}
+                        onChange={(e) => setSpeakerForm({ ...speakerForm, topic: e.target.value })}
+                      />
+                    </div>
+                    <Button type="submit" variant="primary" size="sm" disabled={busy}>
+                      <Plus className="h-4 w-4 mr-1" /> Inscrever Orador
+                    </Button>
+                  </div>
                 </form>
 
                 <div className="space-y-2">
                   {speakers.map((sp) => (
                     <div
                       key={sp.id}
-                      className={`rounded-lg border p-3 flex items-center justify-between gap-2 ${
+                      className={`rounded-lg border p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
                         sp.status === "speaking"
                           ? "border-[#176B52] bg-[#176B52]/10"
                           : "border-line bg-surface-muted/30"
                       }`}
                     >
-                      <div>
-                        <div className="font-semibold text-ink flex items-center gap-2">
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="font-semibold text-ink flex flex-wrap items-center gap-2">
                           <span>#{sp.order_index} · {sp.speaker_name}</span>
-                          <Badge variant={sp.status === "speaking" ? "green" : "neutral"}>
+                          <Badge variant={sp.status === "speaking" ? "green" : sp.status === "cancelled" ? "red" : "neutral"}>
                             {sp.status === "speaking"
                               ? "Na Tribuna"
                               : sp.status === "queued"
@@ -1452,9 +2084,15 @@ export default function PlenaryMesaConsolePage() {
                         </div>
                         <div className="text-[11px] text-muted">
                           {PLENARY_SPEECH_PRESETS[sp.speech_kind]?.label} ({Math.round(sp.allocated_seconds / 60)} min)
+                          {sp.topic ? ` · Tema: ${sp.topic}` : ""}
                         </div>
+                        {sp.speech_summary && (
+                          <div className="text-[11px] text-ink bg-paper/70 px-2 py-1 rounded border border-line/60 mt-1">
+                            <strong>Resumo da fala:</strong> {sp.speech_summary}
+                          </div>
+                        )}
                       </div>
-                      <div className="flex gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
                         {sp.status === "queued" && (
                           <Button
                             size="sm"
@@ -1483,6 +2121,52 @@ export default function PlenaryMesaConsolePage() {
                             Encerrar Fala
                           </Button>
                         )}
+                        {(sp.status === "queued" || sp.status === "speaking") && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={busy}
+                            title="Cancelar inscrição de orador"
+                            onClick={() =>
+                              void managePlenarySpeakerAction(session.id, "cancel", { speakerId: sp.id }).then(
+                                loadBundle
+                              )
+                            }
+                          >
+                            <XCircle className="h-3.5 w-3.5 text-amber-500" />
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy}
+                          title="Editar dados ou registrar resumo da fala"
+                          onClick={() => {
+                            setEditingSpeaker(sp);
+                            setEditSpeakerForm({
+                              speakerName: sp.speaker_name,
+                              speechKind: sp.speech_kind,
+                              allocatedMinutes: String(Math.max(1, Math.round(sp.allocated_seconds / 60))),
+                              topic: sp.topic || "",
+                              speechSummary: sp.speech_summary || "",
+                              highlights: sp.highlights || "",
+                            });
+                          }}
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={busy}
+                          title="Remover inscrição da fila"
+                          onClick={() => {
+                            setDeleteSpeakerTarget(sp);
+                            setDeleteSpeakerReason("");
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-red" />
+                        </Button>
                       </div>
                     </div>
                   ))}
@@ -1490,6 +2174,24 @@ export default function PlenaryMesaConsolePage() {
               </CardContent>
             </Card>
           </div>
+        )}
+
+        {/* ABA NOVA: MEMÓRIA, DISCUSSÕES & HISTÓRICO DA SESSÃO */}
+        {activeTab === "memoria" && chamber && (
+          <SessionMemoryTab
+            session={session}
+            chamberId={chamber.id}
+            agendaItems={agendaItems}
+            councilors={councilors}
+            speakers={speakers}
+            discussionNotes={discussionNotes}
+            historyEvents={historyEvents}
+            initialAgendaItemIdForNote={initialAgendaIdForMemory}
+            onConsumeInitialAgendaItem={() => setInitialAgendaIdForMemory(null)}
+            onRefresh={loadBundle}
+            onFeedback={(msg) => setFeedback(msg)}
+            onError={(msg) => setError(msg)}
+          />
         )}
 
         {/* ABA 3: ELEIÇÃO DA MESA DIRETORA & POSSE */}
@@ -1709,6 +2411,391 @@ export default function PlenaryMesaConsolePage() {
             <Button type="submit" variant="primary" disabled={busy}>
               <AlertTriangle className="hidden" />
               {busy ? "Salvando..." : "Inserir na Ordem do Dia"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Editar Sessão */}
+      <Modal
+        isOpen={isEditSessionOpen}
+        onClose={() => setIsEditSessionOpen(false)}
+        title="Editar Metadados da Sessão Plenária"
+      >
+        <form onSubmit={handleSaveEditSession} className="space-y-3 text-xs">
+          <Input
+            label="Título Oficial *"
+            value={editSessionForm.title}
+            onChange={(e) => setEditSessionForm({ ...editSessionForm, title: e.target.value })}
+            required
+          />
+          <Input
+            label="Data e Horário Previsto *"
+            type="datetime-local"
+            value={editSessionForm.scheduledFor}
+            onChange={(e) => setEditSessionForm({ ...editSessionForm, scheduledFor: e.target.value })}
+            required
+          />
+          <Textarea
+            label="Observações / Pauta Preliminar"
+            rows={3}
+            value={editSessionForm.notes}
+            onChange={(e) => setEditSessionForm({ ...editSessionForm, notes: e.target.value })}
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setIsEditSessionOpen(false)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary" disabled={busy}>
+              Salvar Sessão
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Editar Matéria da Pauta */}
+      <Modal
+        isOpen={Boolean(editingAgendaItem)}
+        onClose={() => setEditingAgendaItem(null)}
+        title={`Editar Matéria — ${editingAgendaItem?.code_label || ""}`}
+        description={
+          editingAgendaItem &&
+          ["voting_open", "awaiting_tiebreak", "approved", "rejected"].includes(editingAgendaItem.voting_status)
+            ? "Matéria já deliberada/aberta: regras de quórum estão bloqueadas para integridade, mas resumo, debates e resultado podem ser anotados."
+            : "Atualize os campos regimentais, comparativo ou registros deliberativos da matéria."
+        }
+      >
+        <form onSubmit={handleSaveEditAgenda} className="space-y-3 text-xs">
+          {(() => {
+            const locked = Boolean(
+              editingAgendaItem &&
+                ["voting_open", "awaiting_tiebreak", "approved", "rejected"].includes(
+                  editingAgendaItem.voting_status
+                )
+            );
+            return (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <Select
+                    label="Natureza"
+                    value={editAgendaForm.itemKind}
+                    disabled={locked}
+                    onChange={(e) =>
+                      setEditAgendaForm({ ...editAgendaForm, itemKind: e.target.value as PlenaryAgendaItemKind })
+                    }
+                    options={Object.entries(PLENARY_AGENDA_KIND_LABELS).map(([k, v]) => ({
+                      value: k,
+                      label: v,
+                    }))}
+                  />
+                  <Input
+                    label="Código / Número *"
+                    value={editAgendaForm.codeLabel}
+                    disabled={locked}
+                    onChange={(e) => setEditAgendaForm({ ...editAgendaForm, codeLabel: e.target.value })}
+                    required
+                  />
+                  <Select
+                    label="Turno"
+                    value={editAgendaForm.turnNumber}
+                    disabled={locked}
+                    onChange={(e) =>
+                      setEditAgendaForm({ ...editAgendaForm, turnNumber: e.target.value as "1" | "2" })
+                    }
+                    options={[
+                      { value: "1", label: "1º Turno" },
+                      { value: "2", label: "2º Turno" },
+                    ]}
+                  />
+                </div>
+                <Input
+                  label="Título / Ementa *"
+                  value={editAgendaForm.title}
+                  disabled={locked}
+                  onChange={(e) => setEditAgendaForm({ ...editAgendaForm, title: e.target.value })}
+                  required
+                />
+                <Textarea
+                  label="Resumo para Telões"
+                  rows={2}
+                  value={editAgendaForm.summary}
+                  onChange={(e) => setEditAgendaForm({ ...editAgendaForm, summary: e.target.value })}
+                />
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <Input
+                    label="Autoria"
+                    value={editAgendaForm.authorName}
+                    disabled={locked}
+                    onChange={(e) => setEditAgendaForm({ ...editAgendaForm, authorName: e.target.value })}
+                  />
+                  <Select
+                    label="Quórum Regimental"
+                    value={editAgendaForm.quorumRule}
+                    disabled={locked}
+                    onChange={(e) =>
+                      setEditAgendaForm({ ...editAgendaForm, quorumRule: e.target.value as QuorumRule })
+                    }
+                    options={[
+                      { value: "maioria_simples", label: formatDynamicQuorumLabel("maioria_simples", totalSeats) },
+                      { value: "maioria_absoluta", label: formatDynamicQuorumLabel("maioria_absoluta", totalSeats) },
+                      { value: "dois_tercos", label: formatDynamicQuorumLabel("dois_tercos", totalSeats) },
+                    ]}
+                  />
+                  <Select
+                    label="Modo de Votação"
+                    value={editAgendaForm.votingMode}
+                    disabled={locked}
+                    onChange={(e) =>
+                      setEditAgendaForm({ ...editAgendaForm, votingMode: e.target.value as PlenaryVotingMode })
+                    }
+                    options={[
+                      { value: "nominal", label: "Nominal / Eletrônica" },
+                      { value: "simbolica", label: "Simbólica" },
+                      { value: "secreta", label: "Escrutínio Secreto" },
+                    ]}
+                  />
+                </div>
+                {!locked && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <Textarea
+                      label="Texto Original"
+                      rows={2}
+                      value={editAgendaForm.originalText}
+                      onChange={(e) =>
+                        setEditAgendaForm({ ...editAgendaForm, originalText: e.target.value })
+                      }
+                    />
+                    <Textarea
+                      label="Redação Proposta"
+                      rows={2}
+                      value={editAgendaForm.proposedText}
+                      onChange={(e) =>
+                        setEditAgendaForm({ ...editAgendaForm, proposedText: e.target.value })
+                      }
+                    />
+                  </div>
+                )}
+                <Textarea
+                  label="Síntese do que foi Discutido em Plenário"
+                  rows={2}
+                  value={editAgendaForm.discussionSummary}
+                  onChange={(e) =>
+                    setEditAgendaForm({ ...editAgendaForm, discussionSummary: e.target.value })
+                  }
+                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <Textarea
+                    label="Emendas / Subemendas Aprovadas"
+                    rows={2}
+                    value={editAgendaForm.approvedAmendmentsSummary}
+                    onChange={(e) =>
+                      setEditAgendaForm({
+                        ...editAgendaForm,
+                        approvedAmendmentsSummary: e.target.value,
+                      })
+                    }
+                  />
+                  <Textarea
+                    label="Despacho / Deliberação Final"
+                    rows={2}
+                    value={editAgendaForm.deliberationOutcomeText}
+                    onChange={(e) =>
+                      setEditAgendaForm({
+                        ...editAgendaForm,
+                        deliberationOutcomeText: e.target.value,
+                      })
+                    }
+                  />
+                </div>
+              </>
+            );
+          })()}
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setEditingAgendaItem(null)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary" disabled={busy}>
+              Salvar Matéria
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Excluir Matéria da Pauta */}
+      <Modal
+        isOpen={Boolean(deleteAgendaTarget)}
+        onClose={() => setDeleteAgendaTarget(null)}
+        title={`Remover da Pauta — ${deleteAgendaTarget?.code_label || ""}`}
+        description="A matéria será movida para a Lixeira auditável com preservação completa do histórico."
+      >
+        <form onSubmit={handleConfirmDeleteAgenda} className="space-y-3 text-xs">
+          <Input
+            label="Justificativa / Motivo"
+            placeholder="Ex.: Retirado a pedido do autor antes da votação"
+            value={deleteAgendaReason}
+            onChange={(e) => setDeleteAgendaReason(e.target.value)}
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setDeleteAgendaTarget(null)}>
+              Voltar
+            </Button>
+            <Button type="submit" variant="danger" disabled={busy}>
+              Confirmar Remoção
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Retificar Votação */}
+      <Modal
+        isOpen={Boolean(rectifyTarget)}
+        onClose={() => setRectifyTarget(null)}
+        title={`Retificar / Anular Votação — ${rectifyTarget?.code_label || ""}`}
+        description="A decisão anterior ficará preservada no snapshot imutável do histórico; a matéria volta para 'Em Discussão' para nova chamada."
+      >
+        <form onSubmit={handleConfirmRectify} className="space-y-3 text-xs">
+          <Textarea
+            label="Fundamentação Regimental Obrigatória (mín. 5 caracteres) *"
+            placeholder="Ex.: Questão de ordem acolhida por erro material no lançamento de quórum (RI Art. 234)."
+            rows={3}
+            value={rectifyReason}
+            onChange={(e) => setRectifyReason(e.target.value)}
+            required
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setRectifyTarget(null)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="danger" disabled={busy || rectifyReason.trim().length < 5}>
+              Confirmar Retificação e Reabrir
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Editar Orador / Síntese de Tribuna */}
+      <Modal
+        isOpen={Boolean(editingSpeaker)}
+        onClose={() => setEditingSpeaker(null)}
+        title={`Editar Registro da Tribuna — ${editingSpeaker?.speaker_name || ""}`}
+      >
+        <form onSubmit={handleSaveEditSpeaker} className="space-y-3 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <Input
+              label="Nome em Tela *"
+              value={editSpeakerForm.speakerName}
+              onChange={(e) => setEditSpeakerForm({ ...editSpeakerForm, speakerName: e.target.value })}
+              required
+            />
+            <Select
+              label="Modalidade"
+              value={editSpeakerForm.speechKind}
+              onChange={(e) =>
+                setEditSpeakerForm({ ...editSpeakerForm, speechKind: e.target.value as PlenarySpeechKind })
+              }
+              options={Object.entries(PLENARY_SPEECH_PRESETS).map(([k, p]) => ({
+                value: k,
+                label: p.label,
+              }))}
+            />
+            <Input
+              label="Tempo Alocado (min)"
+              type="number"
+              min={1}
+              max={60}
+              value={editSpeakerForm.allocatedMinutes}
+              onChange={(e) =>
+                setEditSpeakerForm({ ...editSpeakerForm, allocatedMinutes: e.target.value })
+              }
+            />
+          </div>
+          <Input
+            label="Tema / Assunto"
+            value={editSpeakerForm.topic}
+            onChange={(e) => setEditSpeakerForm({ ...editSpeakerForm, topic: e.target.value })}
+          />
+          <Textarea
+            label="Síntese Oficial do Pronunciamento (para Ata e Histórico)"
+            rows={3}
+            value={editSpeakerForm.speechSummary}
+            onChange={(e) => setEditSpeakerForm({ ...editSpeakerForm, speechSummary: e.target.value })}
+          />
+          <Textarea
+            label="Destaques / Compromissos Firmados"
+            rows={2}
+            value={editSpeakerForm.highlights}
+            onChange={(e) => setEditSpeakerForm({ ...editSpeakerForm, highlights: e.target.value })}
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setEditingSpeaker(null)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary" disabled={busy}>
+              Salvar Pronunciamento
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Excluir Orador */}
+      <Modal
+        isOpen={Boolean(deleteSpeakerTarget)}
+        onClose={() => setDeleteSpeakerTarget(null)}
+        title={`Remover Orador — ${deleteSpeakerTarget?.speaker_name || ""}`}
+      >
+        <form onSubmit={handleConfirmDeleteSpeaker} className="space-y-3 text-xs">
+          <Input
+            label="Motivo da Remoção (opcional)"
+            placeholder="Ex.: Desistência do uso da palavra"
+            value={deleteSpeakerReason}
+            onChange={(e) => setDeleteSpeakerReason(e.target.value)}
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setDeleteSpeakerTarget(null)}>
+              Voltar
+            </Button>
+            <Button type="submit" variant="danger" disabled={busy}>
+              Confirmar Remoção
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Salvar / Editar Preset do Telão LED */}
+      <Modal
+        isOpen={isPresetModalOpen}
+        onClose={() => setIsPresetModalOpen(false)}
+        title={presetForm.id ? "Editar Preset do Telão" : "Salvar Configuração Atual como Preset do Telão"}
+        description="Preserva layout (Painel LED/Clássico), cores de presença, fonte de transmissão, tarja e bloco inferior para reutilizar ao criar próximas sessões."
+      >
+        <form onSubmit={handleSaveDisplayPreset} className="space-y-3 text-xs">
+          <Input
+            label="Nome do Preset *"
+            placeholder="Ex.: Painel LED Sessão Ordinária + TV Câmara"
+            value={presetForm.name}
+            onChange={(e) => setPresetForm({ ...presetForm, name: e.target.value })}
+            required
+          />
+          <Input
+            label="Descrição (opcional)"
+            value={presetForm.description}
+            onChange={(e) => setPresetForm({ ...presetForm, description: e.target.value })}
+          />
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={presetForm.isDefault}
+              onChange={(e) => setPresetForm({ ...presetForm, isDefault: e.target.checked })}
+              className="accent-[#176B52]"
+            />
+            <span>Definir como preset padrão ao abrir novas sessões</span>
+          </label>
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setIsPresetModalOpen(false)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary" disabled={busy}>
+              Salvar Preset
             </Button>
           </div>
         </form>

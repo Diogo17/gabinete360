@@ -564,7 +564,7 @@ export function MesaElectionPanel({
                               <div className="text-[11px] text-red mt-1">{cand.ineligibility_reason}</div>
                             )}
                           </div>
-                          {(!roleAgenda || roleAgenda.voting_status === "pending") && (
+                          {(!roleAgenda || roleAgenda.voting_status === "pending" || roleAgenda.voting_status === "in_discussion") && (
                             <Button
                               variant="ghost"
                               size="sm"

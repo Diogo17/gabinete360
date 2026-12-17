@@ -82,6 +82,9 @@ export default function DestinatariosPage() {
   const [acceptedSignatureLevel, setAcceptedSignatureLevel] = useState("advanced_native");
   const [officialSourceUrl, setOfficialSourceUrl] = useState("");
 
+  const [deleteTarget, setDeleteTarget] = useState<SmartRecipientRow | null>(null);
+  const [deleteReason, setDeleteReason] = useState("");
+
   const loadRecipients = useCallback(async () => {
     if (isOrgLoading) return;
     if (!organization?.id) {
@@ -96,6 +99,7 @@ export default function DestinatariosPage() {
       .from("smart_recipients")
       .select("*")
       .eq("organization_id", organization.id)
+      .is("deleted_at", null)
       .order("created_at", { ascending: false });
 
     if (error) {
@@ -150,15 +154,17 @@ export default function DestinatariosPage() {
     }
   }
 
-  async function handleDelete(id: string, recipientName: string) {
-    if (!organization?.id) return;
-    if (!confirm(`Confirmar exclusão do destinatário "${recipientName}"?`)) return;
-    const res = await deleteSmartRecipientAction(organization.id, id);
+  async function handleConfirmDelete(e: React.FormEvent) {
+    e.preventDefault();
+    if (!organization?.id || !deleteTarget) return;
+    const res = await deleteSmartRecipientAction(organization.id, deleteTarget.id, deleteReason);
     if (!res.success) {
-      setFormError(res.error || "Não foi possível remover o destinatário.");
+      setFormError(res.error || "Não foi possível arquivar/remover o destinatário.");
       return;
     }
-    setRecipients((prev) => prev.filter((item) => item.id !== id));
+    setRecipients((prev) => prev.filter((item) => item.id !== deleteTarget.id));
+    setDeleteTarget(null);
+    setDeleteReason("");
   }
 
   function openEdit(r: SmartRecipientRow) {
@@ -405,7 +411,10 @@ export default function DestinatariosPage() {
                           type="button"
                           variant="ghost"
                           size="sm"
-                          onClick={() => handleDelete(r.id, r.name)}
+                          onClick={() => {
+                            setDeleteTarget(r);
+                            setDeleteReason("");
+                          }}
                           className="text-red-700 hover:bg-red-50"
                         >
                           <Trash2 className="h-3.5 w-3.5 mr-1" /> Remover
@@ -484,6 +493,31 @@ export default function DestinatariosPage() {
             </Button>
             <Button variant="primary" type="submit" disabled={savingEdit}>
               {savingEdit ? "Salvando..." : "Salvar Alterações"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Confirmar Exclusão/Arquivamento de Destinatário */}
+      <Modal
+        isOpen={!!deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+        title={`Arquivar Destinatário — ${deleteTarget?.name ?? ""}`}
+        description="O destinatário será movido para a Lixeira preservando protocolos históricos vinculados."
+      >
+        <form onSubmit={handleConfirmDelete} className="space-y-3 text-xs">
+          <Input
+            label="Motivo do arquivamento (opcional)"
+            placeholder="Ex.: Órgão substituído ou e-mail desativado"
+            value={deleteReason}
+            onChange={(e) => setDeleteReason(e.target.value)}
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button variant="ghost" type="button" onClick={() => setDeleteTarget(null)}>
+              Voltar
+            </Button>
+            <Button variant="danger" type="submit">
+              Confirmar Remoção
             </Button>
           </div>
         </form>

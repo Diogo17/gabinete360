@@ -1,10 +1,15 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ClientShell } from "@/components/client-shell";
 import { useOrganization } from "@/lib/tenant/context";
 import { createClient } from "@/lib/supabase/client";
+import {
+  completeDeadlineAction,
+  createManualDeadlineAction,
+  extendDeadlineAction,
+} from "@/lib/actions/cabinet-management";
 import {
   Badge,
   Button,
@@ -12,12 +17,17 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
+  Input,
+  Modal,
+  Select,
+  Textarea,
 } from "@gabinete360/ui";
 import {
   AlertTriangle,
   CalendarClock,
   CheckCircle,
   Clock,
+  Plus,
   Scale,
   Sparkles,
 } from "lucide-react";
@@ -62,7 +72,9 @@ const DEFAULT_DEADLINE_RULES: RegimentalRuleCard[] = [
 
 interface TrackedDeadlineItem {
   id: string;
-  source: "protocolo" | "emenda";
+  recordId: string;
+  source: "protocolo" | "emenda" | "autografo";
+  amendmentField?: "execution" | "impediment";
   code: string;
   title: string;
   deadlineType: string;
@@ -78,114 +90,232 @@ export default function PrazosRegimentaisPage() {
   const [deadlineRules, setDeadlineRules] = useState<RegimentalRuleCard[]>(DEFAULT_DEADLINE_RULES);
   const [chamberGuideLabel, setChamberGuideLabel] = useState<string>("Câmara Municipal (LOM & Regimento Interno)");
   const [page, setPage] = useState(1);
-  const [totalCount, setTotalCount] = useState(0);
   const PAGE_SIZE = 25;
   const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [actionMsg, setActionMsg] = useState<string | null>(null);
+  const [actionErr, setActionErr] = useState<string | null>(null);
 
-  useEffect(() => {
+  const [newModalOpen, setNewModalOpen] = useState(false);
+  const [newForm, setNewForm] = useState({
+    title: "",
+    protocolNumber: "",
+    deadlineType: "regimental" as "legal" | "regimental" | "administrative" | "internal" | "estimated",
+    deadlineAt: "",
+    notes: "",
+  });
+
+  const [extendTarget, setExtendTarget] = useState<TrackedDeadlineItem | null>(null);
+  const [extendDate, setExtendDate] = useState("");
+  const [extendReason, setExtendReason] = useState("");
+
+  const loadDeadlines = useCallback(async () => {
     if (!organization?.id) return;
-    let active = true;
     const supabase = createClient();
-    const from = (page - 1) * PAGE_SIZE;
-    const to = from + PAGE_SIZE - 1;
+    setLoading(true);
+    setActionErr(null);
 
-    (async () => {
-      setLoading(true);
-      const [protocolsRes, amendmentsRes, govRes] = await Promise.all([
-        supabase
-          .from("document_protocols")
-          .select("id, protocol_number, channel, status, deadline_at, deadline_type, notes, document_id", { count: "exact" })
-          .eq("organization_id", organization.id)
-          .not("deadline_at", "is", null)
-          .order("deadline_at", { ascending: true })
-          .range(from, to),
-        supabase
-          .from("parliamentary_amendments")
-          .select(
-            "id, amendment_number, title, status, executive_justification_deadline, reallocation_deadline, executive_pl_deadline, chamber_deliberation_deadline",
-            { count: "exact" }
-          )
-          .eq("organization_id", organization.id)
-          .order("updated_at", { ascending: false })
-          .range(from, to),
-        supabase.rpc("get_chamber_governance_context", { p_org_id: organization.id }),
-      ]);
+    const govRes = await supabase.rpc("get_chamber_governance_context", { p_org_id: organization.id });
+    const gov = govRes.data as any;
+    const chamberId = gov?.chamber?.id as string | undefined;
 
-      if (!active) return;
-      const gov = govRes.data as any;
-      if (gov?.chamber?.name) {
-        const lom = gov?.governance_config?.lom_citation_label || "LOM";
-        const ri = gov?.governance_config?.ri_citation_label || "RI";
-        setChamberGuideLabel(`${gov.chamber.name} (${lom} & ${ri})`);
-      }
-      if (Array.isArray(gov?.governance_config?.deadline_rules) && gov.governance_config.deadline_rules.length > 0) {
-        setDeadlineRules(
-          gov.governance_config.deadline_rules.map((r: any) => ({
-            ruleRef: String(r.basis || "Norma Local"),
-            title: String(r.label || "Prazo Regimental"),
-            deadlineLabel: `${r.days || 15} dias`,
-            description: String(r.description || `Prazo parametrizado na configuração desta Câmara (${r.days || 15} dias).`),
-          }))
-        );
-      } else {
-        setDeadlineRules(DEFAULT_DEADLINE_RULES);
-      }
-      setTotalCount((protocolsRes.count ?? 0) + (amendmentsRes.count ?? 0));
+    const [protocolsRes, amendmentsRes, booksRes] = await Promise.all([
+      supabase
+        .from("document_protocols")
+        .select("id, protocol_number, channel, status, deadline_at, deadline_type, notes, document_id")
+        .eq("organization_id", organization.id)
+        .is("deleted_at", null)
+        .not("deadline_at", "is", null)
+        .not("status", "in", '("confirmed","archived")')
+        .order("deadline_at", { ascending: true })
+        .limit(120),
+      supabase
+        .from("parliamentary_amendments")
+        .select(
+          "id, amendment_number, title, status, executive_justification_deadline, reallocation_deadline, executive_pl_deadline, chamber_deliberation_deadline"
+        )
+        .eq("organization_id", organization.id)
+        .is("deleted_at", null)
+        .not("status", "in", '("liquidada","cancelada")')
+        .order("updated_at", { ascending: false })
+        .limit(120),
+      chamberId
+        ? supabase
+            .from("chamber_book_entries")
+            .select("id, entry_number, entry_year, title, executive_deadline, status")
+            .eq("chamber_organization_id", chamberId)
+            .eq("book_code", "book_4_autografos_sancao")
+            .eq("status", "signed")
+            .is("deleted_at", null)
+            .not("executive_deadline", "is", null)
+            .order("executive_deadline", { ascending: true })
+            .limit(80)
+        : Promise.resolve({ data: [] as any[] }),
+    ]);
 
-      const todayMs = new Date().setHours(0, 0, 0, 0);
-      const mapped: TrackedDeadlineItem[] = [];
+    if (gov?.chamber?.name) {
+      const lom = gov?.governance_config?.lom_citation_label || "LOM";
+      const ri = gov?.governance_config?.ri_citation_label || "RI";
+      setChamberGuideLabel(`${gov.chamber.name} (${lom} & ${ri})`);
+    }
+    if (Array.isArray(gov?.governance_config?.deadline_rules) && gov.governance_config.deadline_rules.length > 0) {
+      setDeadlineRules(
+        gov.governance_config.deadline_rules.map((r: any) => ({
+          ruleRef: String(r.basis || "Norma Local"),
+          title: String(r.label || "Prazo Regimental"),
+          deadlineLabel: `${r.days || 15} dias`,
+          description: String(r.description || `Prazo parametrizado na configuração desta Câmara (${r.days || 15} dias).`),
+        }))
+      );
+    } else {
+      setDeadlineRules(DEFAULT_DEADLINE_RULES);
+    }
 
-      for (const p of protocolsRes.data ?? []) {
-        if (!p.deadline_at) continue;
-        const targetMs = new Date(p.deadline_at).setHours(0, 0, 0, 0);
+    const todayMs = new Date().setHours(0, 0, 0, 0);
+    const mapped: TrackedDeadlineItem[] = [];
+
+    for (const p of protocolsRes.data ?? []) {
+      if (!p.deadline_at) continue;
+      const targetMs = new Date(p.deadline_at).setHours(0, 0, 0, 0);
+      const daysRemaining = Math.round((targetMs - todayMs) / 86400000);
+      mapped.push({
+        id: `prot-${p.id}`,
+        recordId: String(p.id),
+        source: "protocolo",
+        code: p.protocol_number || "Protocolo",
+        title: p.notes || `Tramitação via ${p.channel || "protocolo"}`,
+        deadlineType: p.deadline_type || "Prazo LOM/RI",
+        deadlineAt: p.deadline_at,
+        daysRemaining,
+        status: p.status,
+        href: "/legislativo/protocolos",
+      });
+    }
+
+    for (const am of amendmentsRes.data ?? []) {
+      const candidates: Array<{ label: string; date: string | null; field: "execution" | "impediment" }> = [
+        { label: "Justificativa Impedimento (30d)", date: am.executive_justification_deadline, field: "impediment" },
+        { label: "Indicação Remanejamento (30d)", date: am.reallocation_deadline, field: "impediment" },
+        { label: "Envio PL Executivo (30d)", date: am.executive_pl_deadline, field: "execution" },
+        { label: "Deliberação Câmara (45d)", date: am.chamber_deliberation_deadline, field: "execution" },
+      ];
+      for (const c of candidates) {
+        if (!c.date) continue;
+        const targetMs = new Date(c.date).setHours(0, 0, 0, 0);
         const daysRemaining = Math.round((targetMs - todayMs) / 86400000);
         mapped.push({
-          id: `prot-${p.id}`,
-          source: "protocolo",
-          code: p.protocol_number || "Protocolo",
-          title: p.notes || `Tramitação via ${p.channel || "protocolo"}`,
-          deadlineType: p.deadline_type || "Prazo LOM/RI",
-          deadlineAt: p.deadline_at,
+          id: `am-${am.id}-${c.label}`,
+          recordId: String(am.id),
+          source: "emenda",
+          amendmentField: c.field,
+          code: am.amendment_number,
+          title: am.title,
+          deadlineType: c.label,
+          deadlineAt: c.date,
           daysRemaining,
-          status: p.status,
-          href: "/legislativo/protocolos",
+          status: am.status,
+          href: "/legislativo/emendas",
         });
       }
+    }
 
-      for (const am of amendmentsRes.data ?? []) {
-        const candidates: Array<{ label: string; date: string | null }> = [
-          { label: "Justificativa Impedimento (30d)", date: am.executive_justification_deadline },
-          { label: "Indicação Remanejamento (30d)", date: am.reallocation_deadline },
-          { label: "Envio PL Executivo (30d)", date: am.executive_pl_deadline },
-          { label: "Deliberação Câmara (45d)", date: am.chamber_deliberation_deadline },
-        ];
-        for (const c of candidates) {
-          if (!c.date) continue;
-          const targetMs = new Date(c.date).setHours(0, 0, 0, 0);
-          const daysRemaining = Math.round((targetMs - todayMs) / 86400000);
-          mapped.push({
-            id: `am-${am.id}-${c.label}`,
-            source: "emenda",
-            code: am.amendment_number,
-            title: am.title,
-            deadlineType: c.label,
-            deadlineAt: c.date,
-            daysRemaining,
-            status: am.status,
-            href: "/legislativo/emendas",
-          });
-        }
+    for (const bk of booksRes.data ?? []) {
+      if (!bk.executive_deadline) continue;
+      const targetMs = new Date(bk.executive_deadline).setHours(0, 0, 0, 0);
+      const daysRemaining = Math.round((targetMs - todayMs) / 86400000);
+      mapped.push({
+        id: `bk-${bk.id}`,
+        recordId: String(bk.id),
+        source: "autografo",
+        code: `AUTÓGRAFO ${bk.entry_number}/${bk.entry_year}`,
+        title: bk.title,
+        deadlineType: "Sanção/Veto Executivo (LOM Art. 52)",
+        deadlineAt: bk.executive_deadline,
+        daysRemaining,
+        status: bk.status,
+        href: "/legislativo/livros",
+      });
+    }
+
+    mapped.sort((a, b) => a.daysRemaining - b.daysRemaining);
+    setItems(mapped);
+    setLoading(false);
+  }, [organization?.id]);
+
+  useEffect(() => {
+    void loadDeadlines();
+  }, [loadDeadlines]);
+
+  const totalCount = items.length;
+  const pagedItems = items.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
+  const handleCreateManual = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!organization?.id) return;
+    setBusy(true);
+    setActionErr(null);
+    try {
+      const res = await createManualDeadlineAction(organization.id, newForm);
+      if (!res.success) {
+        setActionErr(res.error || "Não foi possível registrar prazo.");
+        return;
       }
+      setNewModalOpen(false);
+      setNewForm({ title: "", protocolNumber: "", deadlineType: "regimental", deadlineAt: "", notes: "" });
+      setActionMsg("Prazo regimental criado e adicionado ao monitoramento!");
+      await loadDeadlines();
+    } finally {
+      setBusy(false);
+    }
+  };
 
-      mapped.sort((a, b) => a.daysRemaining - b.daysRemaining);
-      setItems(mapped);
-      setLoading(false);
-    })();
+  const handleConfirmExtend = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!organization?.id || !extendTarget) return;
+    setBusy(true);
+    setActionErr(null);
+    try {
+      const res = await extendDeadlineAction(organization.id, {
+        source: extendTarget.source,
+        recordId: extendTarget.recordId,
+        newDeadlineDate: extendDate,
+        reason: extendReason,
+        amendmentField: extendTarget.amendmentField,
+      });
+      if (!res.success) {
+        setActionErr(res.error || "Não foi possível prorrogar prazo.");
+        return;
+      }
+      setExtendTarget(null);
+      setExtendDate("");
+      setExtendReason("");
+      setActionMsg("Prazo prorrogado com registro na linha do tempo!");
+      await loadDeadlines();
+    } finally {
+      setBusy(false);
+    }
+  };
 
-    return () => {
-      active = false;
-    };
-  }, [organization?.id, page]);
+  const handleCompleteDeadline = async (item: TrackedDeadlineItem) => {
+    if (!organization?.id) return;
+    setBusy(true);
+    setActionErr(null);
+    try {
+      const res = await completeDeadlineAction(organization.id, {
+        source: item.source,
+        recordId: item.recordId,
+        note: `Prazo concluído via Painel de Prazos (${item.code}).`,
+      });
+      if (!res.success) {
+        setActionErr(res.error || "Não foi possível concluir prazo.");
+        return;
+      }
+      setActionMsg(`Prazo ${item.code} concluído e registrado no histórico!`);
+      await loadDeadlines();
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const overdueCount = items.filter((i) => i.daysRemaining < 0).length;
   const urgentCount = items.filter((i) => i.daysRemaining >= 0 && i.daysRemaining <= 5).length;
@@ -198,14 +328,17 @@ export default function PrazosRegimentaisPage() {
         { label: "Prazos LOM & Regimento", current: true },
       ]}
       topbarActions={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="primary" size="sm" onClick={() => setNewModalOpen(true)}>
+            <Plus className="h-3.5 w-3.5 mr-1" /> Novo Prazo Regimental
+          </Button>
           <Link href="/legislativo/emendas">
             <Button variant="outline" size="sm">
               Emendas Impositivas
             </Button>
           </Link>
           <Link href="/ia?tab=document_generator&documentType=pedido_informacao">
-            <Button variant="primary" size="sm">
+            <Button variant="secondary" size="sm">
               <Sparkles className="h-3.5 w-3.5 mr-1" /> Cobrar com IA (LOM 15d)
             </Button>
           </Link>
@@ -213,6 +346,14 @@ export default function PrazosRegimentaisPage() {
       }
     >
       <div className="space-y-6">
+        {actionErr && (
+          <div className="p-3 rounded-lg border border-red/30 bg-red/5 text-xs text-red">{actionErr}</div>
+        )}
+        {actionMsg && (
+          <div className="p-3 rounded-lg border border-[#176B52]/40 bg-[#176B52]/10 text-xs text-[#34D399]">
+            {actionMsg}
+          </div>
+        )}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <Card className="p-4 border-line flex items-center justify-between">
             <div>
@@ -262,7 +403,7 @@ export default function PrazosRegimentaisPage() {
               </div>
             ) : (
               <div className="divide-y divide-line">
-                {items.map((item) => (
+                {pagedItems.map((item) => (
                   <div
                     key={item.id}
                     className="py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
@@ -286,18 +427,40 @@ export default function PrazosRegimentaisPage() {
                         Vencimento: {new Date(item.deadlineAt).toLocaleDateString("pt-BR")}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => {
+                          setExtendTarget(item);
+                          setExtendDate(String(item.deadlineAt).slice(0, 10));
+                          setExtendReason("");
+                        }}
+                      >
+                        Prorrogar
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => void handleCompleteDeadline(item)}
+                      >
+                        <CheckCircle className="h-3.5 w-3.5 mr-1 text-green" /> Concluir
+                      </Button>
                       <Link
                         href={`/ia?tab=document_generator&documentType=pedido_informacao&topic=${encodeURIComponent(
                           `Cobrança de resposta/cumprimento de prazo legal referente a ${item.code} (${item.title})`
                         )}`}
                       >
-                        <Button variant="outline" size="sm">
+                        <Button variant="ghost" size="sm">
                           <Sparkles className="h-3.5 w-3.5 mr-1 text-green" /> Reiteração IA
                         </Button>
                       </Link>
                       <Link href={item.href}>
-                        <Button variant="secondary" size="sm">
+                        <Button variant="ghost" size="sm">
                           Abrir
                         </Button>
                       </Link>
@@ -346,6 +509,103 @@ export default function PrazosRegimentaisPage() {
           </CardContent>
         </Card>
       </div>
+
+      {/* Modal Criar Prazo Regimental Manual */}
+      <Modal
+        isOpen={newModalOpen}
+        onClose={() => setNewModalOpen(false)}
+        title="Registrar Novo Prazo Regimental"
+      >
+        <form onSubmit={handleCreateManual} className="space-y-3 text-xs">
+          <Input
+            label="Título / Descrição do Prazo *"
+            placeholder="Ex.: Resposta do Executivo ao Pedido de Informação nº 14/2026"
+            value={newForm.title}
+            onChange={(e) => setNewForm({ ...newForm, title: e.target.value })}
+            required
+          />
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <Input
+              label="Código / Protocolo *"
+              placeholder="Ex.: OF-014/2026"
+              value={newForm.protocolNumber}
+              onChange={(e) => setNewForm({ ...newForm, protocolNumber: e.target.value })}
+              required
+            />
+            <Select
+              label="Natureza"
+              value={newForm.deadlineType}
+              onChange={(e) =>
+                setNewForm({
+                  ...newForm,
+                  deadlineType: e.target.value as "legal" | "regimental" | "administrative" | "internal" | "estimated",
+                })
+              }
+              options={[
+                { value: "regimental", label: "Regimental (RI)" },
+                { value: "legal", label: "Legal (LOM)" },
+                { value: "administrative", label: "Administrativo" },
+                { value: "internal", label: "Interno" },
+                { value: "estimated", label: "Estimado" },
+              ]}
+            />
+            <Input
+              label="Data Limite *"
+              type="date"
+              value={newForm.deadlineAt}
+              onChange={(e) => setNewForm({ ...newForm, deadlineAt: e.target.value })}
+              required
+            />
+          </div>
+          <Textarea
+            label="Observações (opcional)"
+            rows={2}
+            value={newForm.notes}
+            onChange={(e) => setNewForm({ ...newForm, notes: e.target.value })}
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setNewModalOpen(false)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary" disabled={busy}>
+              Salvar Prazo
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Prorrogar Prazo */}
+      <Modal
+        isOpen={Boolean(extendTarget)}
+        onClose={() => setExtendTarget(null)}
+        title={`Prorrogar Prazo — ${extendTarget?.code || ""}`}
+      >
+        <form onSubmit={handleConfirmExtend} className="space-y-3 text-xs">
+          <Input
+            label="Nova Data Limite *"
+            type="date"
+            value={extendDate}
+            onChange={(e) => setExtendDate(e.target.value)}
+            required
+          />
+          <Textarea
+            label="Justificativa Regimental da Prorrogação (obrigatória) *"
+            rows={3}
+            placeholder="Ex.: Prorrogação deferida em Plenário conforme Art. 219 do Regimento Interno."
+            value={extendReason}
+            onChange={(e) => setExtendReason(e.target.value)}
+            required
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setExtendTarget(null)}>
+              Voltar
+            </Button>
+            <Button type="submit" variant="primary" disabled={busy || extendReason.trim().length < 3}>
+              Confirmar Prorrogação
+            </Button>
+          </div>
+        </form>
+      </Modal>
     </ClientShell>
   );
 }

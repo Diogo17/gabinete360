@@ -8,6 +8,7 @@ import { createClient } from "@/lib/supabase/client";
 import {
   deleteParliamentaryAmendmentAction,
   listParliamentaryAmendmentsAction,
+  saveChamberFiscalRclAction,
   upsertParliamentaryAmendmentAction,
 } from "@/lib/actions/cabinet-management";
 import {
@@ -28,6 +29,7 @@ import {
   HeartPulse,
   PiggyBank,
   Plus,
+  Save,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -65,6 +67,7 @@ interface AmendmentRow {
   reallocation_deadline: string | null;
   executive_pl_deadline: string | null;
   chamber_deliberation_deadline: string | null;
+  legislative_item_id?: string | null;
   notes: string | null;
 }
 
@@ -123,21 +126,40 @@ export default function EmendasImpositivasPage() {
   const [chamberDeliberationDeadline, setChamberDeliberationDeadline] = useState("");
   const [chamberSeats, setChamberSeats] = useState<number>(15);
   const [notes, setNotes] = useState("");
+  const [legislativeItemId, setLegislativeItemId] = useState("");
+  const [legItems, setLegItems] = useState<Array<{ id: string; number: string; year: number; title: string }>>([]);
   const [saving, setSaving] = useState(false);
+  const [savingRcl, setSavingRcl] = useState(false);
+  const [rclFeedback, setRclFeedback] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{ id: string; num: string } | null>(null);
+  const [deleteReason, setDeleteReason] = useState("");
 
   const loadData = useCallback(async () => {
     if (!organization?.id) return;
     setLoading(true);
     setError(null);
     const supabase = createClient();
-    const [res, govCtxRes] = await Promise.all([
+    const [res, govCtxRes, legRes] = await Promise.all([
       listParliamentaryAmendmentsAction(organization.id, fiscalYear),
       supabase.rpc("get_chamber_governance_context", { p_org_id: organization.id }),
+      supabase
+        .from("legislative_items")
+        .select("id, number, year, title")
+        .eq("organization_id", organization.id)
+        .is("deleted_at", null)
+        .order("created_at", { ascending: false })
+        .limit(60),
     ]);
-    const totalSeats = Number((govCtxRes.data as any)?.legislature?.total_seats);
+    const gov = govCtxRes.data as any;
+    const totalSeats = Number(gov?.legislature?.total_seats);
     if (Number.isFinite(totalSeats) && totalSeats > 0) {
       setChamberSeats(totalSeats);
     }
+    const persistedRcl = gov?.governance_config?.fiscal_rcl_by_year?.[String(fiscalYear)];
+    if (persistedRcl !== undefined && persistedRcl !== null) {
+      setRclInput(String(persistedRcl));
+    }
+    setLegItems((legRes.data ?? []) as Array<{ id: string; number: string; year: number; title: string }>);
     if (!res.success) {
       setError(res.error || "Erro ao carregar emendas impositivas.");
     } else {
@@ -179,6 +201,7 @@ export default function EmendasImpositivasPage() {
     setReallocationDeadline("");
     setExecPlDeadline("");
     setChamberDeliberationDeadline("");
+    setLegislativeItemId("");
     setNotes("");
     setModalOpen(true);
   };
@@ -199,6 +222,7 @@ export default function EmendasImpositivasPage() {
     setReallocationDeadline(r.reallocation_deadline ? r.reallocation_deadline.slice(0, 10) : "");
     setExecPlDeadline(r.executive_pl_deadline ? r.executive_pl_deadline.slice(0, 10) : "");
     setChamberDeliberationDeadline(r.chamber_deliberation_deadline ? r.chamber_deliberation_deadline.slice(0, 10) : "");
+    setLegislativeItemId(r.legislative_item_id || "");
     setNotes(r.notes || "");
     setModalOpen(true);
   };
@@ -226,6 +250,7 @@ export default function EmendasImpositivasPage() {
       reallocation_deadline: reallocationDeadline || undefined,
       executive_pl_deadline: execPlDeadline || undefined,
       chamber_deliberation_deadline: chamberDeliberationDeadline || undefined,
+      legislative_item_id: legislativeItemId || null,
       notes,
     });
     setSaving(false);
@@ -237,15 +262,31 @@ export default function EmendasImpositivasPage() {
     await loadData();
   };
 
-  const handleDelete = async (id: string, num: string) => {
-    if (!organization?.id || !isLeader) return;
-    if (!confirm(`Confirmar remoção da emenda ${num}?`)) return;
-    const res = await deleteParliamentaryAmendmentAction(organization.id, id);
+  const handleConfirmDelete = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!organization?.id || !isLeader || !deleteTarget) return;
+    const res = await deleteParliamentaryAmendmentAction(organization.id, deleteTarget.id, deleteReason);
     if (!res.success) {
       setError(res.error || "Não foi possível remover a emenda.");
       return;
     }
+    setDeleteTarget(null);
+    setDeleteReason("");
     await loadData();
+  };
+
+  const handleSaveRcl = async () => {
+    if (!organization?.id) return;
+    setSavingRcl(true);
+    setRclFeedback(null);
+    setError(null);
+    const res = await saveChamberFiscalRclAction(organization.id, fiscalYear, rclVal);
+    setSavingRcl(false);
+    if (!res.success) {
+      setError(res.error || "Erro ao salvar RCL.");
+      return;
+    }
+    setRclFeedback(`RCL ${fiscalYear} salva na governança da Câmara!`);
   };
 
   return (
@@ -299,15 +340,27 @@ export default function EmendasImpositivasPage() {
           <Card className="p-4 border-line space-y-1">
             <div className="text-xs text-muted">Cota Individual Estimada (2% RCL ÷ {chamberSeats})</div>
             <div className="text-xl font-bold text-ink">{fmtCurrency(perCouncilorLimit)}</div>
-            <div className="flex items-center gap-1.5 pt-1 text-[11px]">
-              <span className="text-muted">RCL base (R$):</span>
+            <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
+              <span className="text-muted">RCL (R$):</span>
               <input
                 type="number"
                 value={rclInput}
                 onChange={(e) => setRclInput(e.target.value)}
                 className="w-28 border border-line rounded px-1.5 py-0.5 text-[11px] bg-white"
               />
+              {isLeader && (
+                <button
+                  type="button"
+                  disabled={savingRcl}
+                  onClick={() => void handleSaveRcl()}
+                  title="Salvar RCL persistida na governança da Câmara"
+                  className="inline-flex items-center gap-1 rounded border border-green/40 bg-mint/30 px-1.5 py-0.5 text-[10px] font-semibold text-green hover:bg-mint/60 cursor-pointer"
+                >
+                  <Save className="h-3 w-3" /> Salvar RCL
+                </button>
+              )}
             </div>
+            {rclFeedback && <div className="text-[10px] text-green font-semibold">{rclFeedback}</div>}
           </Card>
 
           <Card className="p-4 border-line space-y-1">
@@ -473,7 +526,10 @@ export default function EmendasImpositivasPage() {
                           variant="ghost"
                           size="sm"
                           className="text-red-700"
-                          onClick={() => handleDelete(r.id, r.amendment_number)}
+                          onClick={() => {
+                            setDeleteTarget({ id: r.id, num: r.amendment_number });
+                            setDeleteReason("");
+                          }}
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </Button>
@@ -524,6 +580,24 @@ export default function EmendasImpositivasPage() {
               required
             />
           </div>
+
+          {legItems.length > 0 && (
+            <div>
+              <label className="font-semibold block mb-1">Vincular à Propositura / Projeto da LOA (Opcional)</label>
+              <select
+                value={legislativeItemId}
+                onChange={(e) => setLegislativeItemId(e.target.value)}
+                className="w-full h-9 rounded border border-line bg-white px-2 text-xs text-ink"
+              >
+                <option value="">Sem vínculo específico...</option>
+                {legItems.map((it) => (
+                  <option key={it.id} value={it.id}>
+                    {it.number}/{it.year} — {it.title}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -662,6 +736,30 @@ export default function EmendasImpositivasPage() {
             </Button>
             <Button type="submit" variant="primary" size="sm" disabled={saving}>
               {saving ? "Salvando..." : "Salvar Emenda"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(deleteTarget)}
+        onClose={() => setDeleteTarget(null)}
+        title={`Remover Emenda ${deleteTarget?.num || ""}`}
+        description="A emenda será movida para o Arquivo/Lixeira preservando a auditoria orçamentária."
+      >
+        <form onSubmit={handleConfirmDelete} className="space-y-3 text-xs">
+          <Input
+            label="Motivo (opcional)"
+            placeholder="Ex.: Substituída por remanejamento ou duplicada"
+            value={deleteReason}
+            onChange={(e) => setDeleteReason(e.target.value)}
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button type="button" variant="ghost" size="sm" onClick={() => setDeleteTarget(null)}>
+              Voltar
+            </Button>
+            <Button type="submit" variant="danger" size="sm">
+              Mover para Lixeira
             </Button>
           </div>
         </form>

@@ -192,6 +192,7 @@ export async function GET(req: NextRequest) {
       .from("document_ingestions")
       .select("*", { count: "exact" })
       .eq("organization_id", organizationId)
+      .is("deleted_at", null)
       .order("created_at", { ascending: false })
       .range(from, to);
 

@@ -8,9 +8,14 @@ import { NormMarkupRenderer } from "../../components/norm-markup-renderer";
 import {
   archiveNormDocumentAction,
   createNormArticleNodeAction,
+  deleteNormNodeSafeAction,
+  getNormSourcePdfUrlAction,
   getNormTreeAction,
   listNormDocumentsAction,
   registerNormNodeAmendmentAction,
+  restoreNormDocumentAction,
+  updateNormDocumentMetadataAction,
+  upsertNormStructureNodeAction,
 } from "../../lib/actions/living-norms";
 import { computeWordDiffTokens } from "../../lib/legislative/version-compare";
 import type {
@@ -18,6 +23,7 @@ import type {
   NormCode,
   NormDocument,
   NormNode,
+  NormNodeType,
 } from "@gabinete360/types";
 import {
   Badge,
@@ -35,14 +41,18 @@ import {
 } from "@gabinete360/ui";
 import {
   Archive,
+  ArchiveRestore,
   BookOpen,
   CalendarClock,
   Edit3,
+  FileText,
   History,
   ListTree,
   Plus,
+  RotateCcw,
   Search,
   Sparkles,
+  Trash2,
   Upload,
 } from "lucide-react";
 
@@ -101,6 +111,8 @@ function NormasVivasContent() {
   const paramNodeId = searchParams.get("node");
 
   const [documents, setDocuments] = useState<NormDocument[]>([]);
+  const [archivedDocuments, setArchivedDocuments] = useState<NormDocument[]>([]);
+  const [showArchived, setShowArchived] = useState(false);
   const [activeDocId, setActiveDocId] = useState<string>("");
   const [activeDoc, setActiveDoc] = useState<NormDocument | null>(null);
   const [nodes, setNodes] = useState<NormNode[]>([]);
@@ -142,6 +154,23 @@ function NormasVivasContent() {
 
   const [chamberLabel, setChamberLabel] = useState("Câmara Municipal");
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [editDocModalOpen, setEditDocModalOpen] = useState(false);
+  const [editDocForm, setEditDocForm] = useState({
+    normCode: "LOM" as NormCode,
+    normNumber: "",
+    normYear: "",
+    title: "",
+    subtitle: "",
+    publicationDate: "",
+  });
+  const [structModalOpen, setStructModalOpen] = useState(false);
+  const [structForm, setStructForm] = useState({
+    nodeId: "",
+    parentId: "",
+    nodeType: "capitulo" as Exclude<NormNodeType, "artigo" | "paragrafo" | "inciso" | "alinea">,
+    codeLabel: "",
+    heading: "",
+  });
   const [importingNorm, setImportingNorm] = useState(false);
   const [importFile, setImportFile] = useState<File | null>(null);
   const [importForm, setImportForm] = useState({
@@ -165,6 +194,7 @@ function NormasVivasContent() {
     }
     const docs = res.documents ?? [];
     setDocuments(docs);
+    setArchivedDocuments(res.archivedDocuments ?? []);
     setCanManageNorms(Boolean(res.canManageNorms));
     if (res.chamberName) setChamberLabel(res.chamberName);
     const chosenId =
@@ -409,14 +439,33 @@ function NormasVivasContent() {
             </Button>
           )}
           {activeDocId && canManageNorms && (
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              onClick={() => setNewNodeOpen(true)}
-            >
-              <Plus className="h-3.5 w-3.5 mr-1" /> Incluir Artigo
-            </Button>
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  setStructForm({
+                    nodeId: "",
+                    parentId: "",
+                    nodeType: "capitulo",
+                    codeLabel: "",
+                    heading: "",
+                  });
+                  setStructModalOpen(true);
+                }}
+              >
+                <ListTree className="h-3.5 w-3.5 mr-1" /> + Bloco / Capítulo
+              </Button>
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                onClick={() => setNewNodeOpen(true)}
+              >
+                <Plus className="h-3.5 w-3.5 mr-1" /> Incluir Artigo
+              </Button>
+            </>
           )}
         </div>
       }
@@ -479,18 +528,90 @@ function NormasVivasContent() {
                       Última atualização: <strong className="text-ink">{activeDoc.last_consolidated_label}</strong>
                     </span>
                   )}
-                  {canManageNorms && (
+                  {activeDoc.source_pdf_path && (
                     <button
                       type="button"
-                      onClick={() => void handleArchiveActiveDoc()}
-                      className="inline-flex items-center gap-1 rounded border border-line px-2 py-0.5 text-[11px] text-muted hover:text-red hover:border-red/40 cursor-pointer"
+                      onClick={async () => {
+                        const r = await getNormSourcePdfUrlAction(activeDoc.id);
+                        if (r.success && r.signedUrl) window.open(r.signedUrl, "_blank", "noopener,noreferrer");
+                        else setError(r.error || "PDF fonte indisponível.");
+                      }}
+                      className="inline-flex items-center gap-1 rounded border border-line px-2 py-0.5 text-[11px] text-green hover:bg-mint/30 cursor-pointer"
                     >
-                      <Archive className="h-3 w-3" /> Arquivar Norma
+                      <FileText className="h-3 w-3" /> PDF Original
+                    </button>
+                  )}
+                  {canManageNorms && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditDocForm({
+                            normCode: activeDoc.norm_code,
+                            normNumber: activeDoc.norm_number,
+                            normYear: String(activeDoc.norm_year),
+                            title: activeDoc.title,
+                            subtitle: activeDoc.subtitle || "",
+                            publicationDate: activeDoc.publication_date || "",
+                          });
+                          setEditDocModalOpen(true);
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-line px-2 py-0.5 text-[11px] text-ink hover:bg-mint/30 cursor-pointer"
+                      >
+                        <Edit3 className="h-3 w-3" /> Editar Metadados
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handleArchiveActiveDoc()}
+                        className="inline-flex items-center gap-1 rounded border border-line px-2 py-0.5 text-[11px] text-muted hover:text-red hover:border-red/40 cursor-pointer"
+                      >
+                        <Archive className="h-3 w-3" /> Arquivar Norma
+                      </button>
+                    </>
+                  )}
+                  {canManageNorms && archivedDocuments.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowArchived((s) => !s)}
+                      className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-700 cursor-pointer"
+                    >
+                      <ArchiveRestore className="h-3 w-3" /> Arquivadas ({archivedDocuments.length})
                     </button>
                   )}
                 </div>
               )}
             </div>
+
+            {showArchived && archivedDocuments.length > 0 && (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-500/5 p-3 space-y-2 text-xs">
+                <div className="font-bold text-ink">Normas Arquivadas ({archivedDocuments.length}) — Clique em Restaurar para reativar a vigência</div>
+                <div className="space-y-1.5">
+                  {archivedDocuments.map((ad) => (
+                    <div key={ad.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-line bg-card p-2">
+                      <div>
+                        <strong>{ad.norm_code} nº {ad.norm_number}/{ad.norm_year}</strong> — {ad.title}
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={async () => {
+                          const r = await restoreNormDocumentAction(ad.id);
+                          if (!r.success) setError(r.error || "Erro ao restaurar norma.");
+                          else {
+                            setSuccess(`Norma "${ad.title}" restaurada com sucesso.`);
+                            setShowArchived(false);
+                            await loadDocuments();
+                          }
+                        }}
+                      >
+                        <RotateCcw className="h-3.5 w-3.5 mr-1" /> Restaurar Norma
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 pt-2 border-t border-line items-center min-w-0">
               <div className="lg:col-span-5 relative min-w-0">
@@ -642,7 +763,7 @@ function NormasVivasContent() {
                       <div
                         key={n.id}
                         id={`norm-node-${n.id}`}
-                        className={`rounded-lg border px-4 py-2.5 ${
+                        className={`rounded-lg border px-4 py-2.5 flex items-start justify-between gap-2 ${
                           n.node_type === "titulo"
                             ? "bg-green/10 border-green/30 mt-4"
                             : n.node_type === "capitulo"
@@ -650,9 +771,49 @@ function NormasVivasContent() {
                               : "bg-paper/40 border-line/70"
                         }`}
                       >
-                        <div className="font-heading font-bold text-xs text-ink">{n.code_label}</div>
-                        {n.heading && (
-                          <div className="text-[11px] font-semibold text-muted">{n.heading}</div>
+                        <div>
+                          <div className="font-heading font-bold text-xs text-ink">{n.code_label}</div>
+                          {n.heading && (
+                            <div className="text-[11px] font-semibold text-muted">{n.heading}</div>
+                          )}
+                        </div>
+                        {canManageNorms && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              title="Editar título/capítulo"
+                              onClick={() => {
+                                setStructForm({
+                                  nodeId: n.id,
+                                  parentId: n.parent_id || "",
+                                  nodeType: (["titulo", "capitulo", "secao"].includes(n.node_type)
+                                    ? n.node_type
+                                    : "capitulo") as Exclude<NormNodeType, "artigo" | "paragrafo" | "inciso" | "alinea">,
+                                  codeLabel: n.code_label,
+                                  heading: n.heading || "",
+                                });
+                                setStructModalOpen(true);
+                              }}
+                              className="p-1 text-muted hover:text-green cursor-pointer"
+                            >
+                              <Edit3 className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Remover bloco estrutural (apenas se vazio)"
+                              onClick={async () => {
+                                const r = await deleteNormNodeSafeAction(n.id);
+                                if (!r.success) setError(r.error || "Erro ao excluir bloco.");
+                                else {
+                                  setSuccess(`Bloco "${n.code_label}" removido.`);
+                                  await loadTree(activeDocId);
+                                }
+                              }}
+                              className="p-1 text-muted hover:text-red cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
                         )}
                       </div>
                     );
@@ -698,24 +859,45 @@ function NormasVivasContent() {
                               <History className="h-3 w-3 mr-1" /> Histórico ({n.versions?.length || 1})
                             </Button>
                             {canManageNorms && (
-                              <Button
-                                type="button"
-                                variant="outline"
-                                size="sm"
-                                className="h-7 text-[11px] border-green/40 text-green"
-                                onClick={() => {
-                                  setAmendTarget(n);
-                                  setAmendForm({
-                                    changeKind: "redacao_dada",
-                                    amendingNormTitle: "",
-                                    effectiveDate: new Date().toISOString().slice(0, 10),
-                                    changeSummary: "",
-                                    newText: n.clean_text || "",
-                                  });
-                                }}
-                              >
-                                <Edit3 className="h-3 w-3 mr-1" /> Alterar / Revogar
-                              </Button>
+                              <>
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-7 text-[11px] border-green/40 text-green"
+                                  onClick={() => {
+                                    setAmendTarget(n);
+                                    setAmendForm({
+                                      changeKind: "redacao_dada",
+                                      amendingNormTitle: "",
+                                      effectiveDate: new Date().toISOString().slice(0, 10),
+                                      changeSummary: "",
+                                      newText: n.clean_text || "",
+                                    });
+                                  }}
+                                >
+                                  <Edit3 className="h-3 w-3 mr-1" /> Alterar / Revogar
+                                </Button>
+                                {(n.versions?.length ?? 1) <= 1 && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    className="h-7 px-1.5 text-red"
+                                    title="Remover artigo sem histórico de emendas"
+                                    onClick={async () => {
+                                      const r = await deleteNormNodeSafeAction(n.id);
+                                      if (!r.success) setError(r.error || "Não foi possível remover o artigo.");
+                                      else {
+                                        setSuccess(`Dispositivo "${n.code_label}" removido.`);
+                                        await loadTree(activeDocId);
+                                      }
+                                    }}
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </Button>
+                                )}
+                              </>
                             )}
                           </div>
                         </div>
@@ -1101,6 +1283,176 @@ function NormasVivasContent() {
             </Button>
             <Button type="submit" variant="primary" disabled={importingNorm}>
               {importingNorm ? "Processando e Indexando..." : "Importar & Consolidar Norma"}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Editar Metadados da Norma Viva */}
+      <Modal
+        isOpen={editDocModalOpen}
+        onClose={() => setEditDocModalOpen(false)}
+        title="Editar Metadados do Documento Normativo"
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!activeDoc) return;
+            setError(null);
+            const r = await updateNormDocumentMetadataAction(activeDoc.id, {
+              normCode: editDocForm.normCode,
+              normNumber: editDocForm.normNumber,
+              normYear: Number(editDocForm.normYear) || activeDoc.norm_year,
+              title: editDocForm.title,
+              subtitle: editDocForm.subtitle,
+              publicationDate: editDocForm.publicationDate || null,
+            });
+            if (!r.success) {
+              setError(r.error || "Erro ao editar metadados da norma.");
+              return;
+            }
+            setEditDocModalOpen(false);
+            setSuccess("Metadados da norma atualizados!");
+            await loadDocuments();
+            await loadTree(activeDoc.id);
+          }}
+          className="space-y-3 text-xs"
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <Select
+              label="Código"
+              value={editDocForm.normCode}
+              onChange={(e) => setEditDocForm({ ...editDocForm, normCode: e.target.value as NormCode })}
+              options={[
+                { value: "LOM", label: "LOM" },
+                { value: "RI", label: "RI" },
+                { value: "LEI_ORD", label: "Lei Ordinária" },
+                { value: "LEI_COMP", label: "Lei Complementar" },
+              ]}
+            />
+            <Input
+              label="Número"
+              value={editDocForm.normNumber}
+              onChange={(e) => setEditDocForm({ ...editDocForm, normNumber: e.target.value })}
+            />
+            <Input
+              label="Ano"
+              type="number"
+              value={editDocForm.normYear}
+              onChange={(e) => setEditDocForm({ ...editDocForm, normYear: e.target.value })}
+            />
+          </div>
+          <Input
+            label="Título Oficial *"
+            value={editDocForm.title}
+            onChange={(e) => setEditDocForm({ ...editDocForm, title: e.target.value })}
+            required
+          />
+          <Input
+            label="Subtítulo / Ementa"
+            value={editDocForm.subtitle}
+            onChange={(e) => setEditDocForm({ ...editDocForm, subtitle: e.target.value })}
+          />
+          <Input
+            label="Data de Publicação"
+            type="date"
+            value={editDocForm.publicationDate}
+            onChange={(e) => setEditDocForm({ ...editDocForm, publicationDate: e.target.value })}
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setEditDocModalOpen(false)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary">
+              Salvar Metadados
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal: Adicionar ou Editar Título / Capítulo / Seção */}
+      <Modal
+        isOpen={structModalOpen}
+        onClose={() => setStructModalOpen(false)}
+        title={structForm.nodeId ? "Editar Bloco Estrutural" : "Adicionar Título, Capítulo ou Seção"}
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!activeDocId) return;
+            setError(null);
+            const r = await upsertNormStructureNodeAction({
+              normDocumentId: activeDocId,
+              nodeId: structForm.nodeId || null,
+              parentId: structForm.parentId || null,
+              nodeType: structForm.nodeType,
+              codeLabel: structForm.codeLabel,
+              heading: structForm.heading,
+            });
+            if (!r.success) {
+              setError(r.error || "Erro ao salvar estrutura normativa.");
+              return;
+            }
+            setStructModalOpen(false);
+            setSuccess("Estrutura normativa atualizada!");
+            await loadTree(activeDocId);
+          }}
+          className="space-y-3 text-xs"
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <Select
+              label="Tipo de Bloco *"
+              value={structForm.nodeType}
+              onChange={(e) =>
+                setStructForm({
+                  ...structForm,
+                  nodeType: e.target.value as Exclude<
+                    NormNodeType,
+                    "artigo" | "paragrafo" | "inciso" | "alinea"
+                  >,
+                })
+              }
+              options={[
+                { value: "titulo", label: "Título" },
+                { value: "capitulo", label: "Capítulo" },
+                { value: "secao", label: "Seção" },
+              ]}
+            />
+            <Select
+              label="Bloco Superior (Opcional)"
+              value={structForm.parentId}
+              onChange={(e) => setStructForm({ ...structForm, parentId: e.target.value })}
+            >
+              <option value="">Raiz da Norma</option>
+              {structuralNodes
+                .filter((sn) => sn.id !== structForm.nodeId)
+                .map((sn) => (
+                  <option key={sn.id} value={sn.id}>
+                    {sn.code_label} — {sn.heading}
+                  </option>
+                ))}
+            </Select>
+          </div>
+          <Input
+            label="Identificador / Código *"
+            placeholder="Ex.: CAPÍTULO III"
+            value={structForm.codeLabel}
+            onChange={(e) => setStructForm({ ...structForm, codeLabel: e.target.value })}
+            required
+          />
+          <Input
+            label="Título / Epígrafe *"
+            placeholder="Ex.: DA MESA DIRETORA E SUAS ATRIBUIÇÕES"
+            value={structForm.heading}
+            onChange={(e) => setStructForm({ ...structForm, heading: e.target.value })}
+            required
+          />
+          <div className="flex justify-end gap-2 pt-2 border-t border-line">
+            <Button type="button" variant="ghost" onClick={() => setStructModalOpen(false)}>
+              Cancelar
+            </Button>
+            <Button type="submit" variant="primary">
+              Salvar Estrutura
             </Button>
           </div>
         </form>
