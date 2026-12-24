@@ -570,4 +570,88 @@ assert.equal(
   "SEC-036 regression: LED panel HTTPS validation, secret lock precedence, or scoped camera policy missing"
 );
 
-console.log("✔ Security regression checks passed (SEC-001..SEC-036)");
+// SEC-037: Append-only legislative history, book immutability triggers, and trigger EXECUTE revocations
+const legHistoryMig = read(
+  "supabase/migrations/20261218180000_legislative_crud_discussions_and_history.sql"
+);
+const revokeTriggerMig = read(
+  "supabase/migrations/20261218182000_revoke_trigger_function_execute_grants.sql"
+);
+assert.equal(
+  legHistoryMig.includes("ALTER TABLE public.legislative_history_events ENABLE ROW LEVEL SECURITY") &&
+    legHistoryMig.includes("REVOKE ALL ON public.legislative_history_events FROM anon, authenticated") &&
+    legHistoryMig.includes("GRANT SELECT, INSERT ON public.legislative_history_events TO authenticated") &&
+    legHistoryMig.includes("CREATE TRIGGER trg_legislative_history_immutable") &&
+    legHistoryMig.includes("CREATE TRIGGER trg_norm_node_versions_immutable") &&
+    legHistoryMig.includes("CREATE TRIGGER trg_document_versions_immutable") &&
+    legHistoryMig.includes("CREATE TRIGGER trg_protect_signed_book_entry") &&
+    revokeTriggerMig.includes("REVOKE EXECUTE ON FUNCTION public.prevent_history_table_mutation() FROM PUBLIC, anon, authenticated") &&
+    revokeTriggerMig.includes("REVOKE EXECUTE ON FUNCTION public.prevent_immutable_history_mutation() FROM PUBLIC, anon, authenticated") &&
+    revokeTriggerMig.includes("REVOKE EXECUTE ON FUNCTION public.protect_signed_book_entry_mutation() FROM PUBLIC, anon, authenticated"),
+  true,
+  "SEC-037 regression: immutable history RLS/triggers or trigger EXECUTE revocations missing"
+);
+
+// SEC-038: Archived norms readable only by authorized norm editors, and DELETE on legislative tables requires admin role
+assert.equal(
+  legHistoryMig.includes("(is_active = true AND public.can_read_norm_document(organization_id))") &&
+    legHistoryMig.includes("OR public.can_write_norm_document(organization_id)") &&
+    legHistoryMig.includes("CREATE POLICY legislative_items_member_delete") &&
+    legHistoryMig.includes("CREATE POLICY smart_recipients_delete") &&
+    legHistoryMig.includes("CREATE POLICY document_protocols_delete") &&
+    legHistoryMig.includes("CREATE POLICY parliamentary_amendments_delete") &&
+    legHistoryMig.includes("CREATE POLICY document_ingestions_delete") &&
+    legHistoryMig.includes("public.can_admin_legislative_org("),
+  true,
+  "SEC-038 regression: archived norms RLS isolation or admin-only DELETE policies missing"
+);
+
+// SEC-039: deletePdfIngestionAction must authenticate, require admin role, and preserve Storage files for committed items
+const pdfIngestionActions = read("apps/client/src/lib/actions/pdf-ingestion.ts");
+assert.equal(
+  pdfIngestionActions.includes("supabase.auth.getUser()") &&
+    pdfIngestionActions.includes("can_admin_legislative_org") &&
+    pdfIngestionActions.includes("hasActiveLinkedItem") &&
+    pdfIngestionActions.includes('deleted_at: new Date().toISOString()'),
+  true,
+  "SEC-039 regression: deletePdfIngestionAction missing auth, admin check, or Storage preservation guard"
+);
+
+// SEC-040: Advisor removal & trash restore must validate chamber/org boundaries and legislative admin authorization
+const chamberGovActions = read("apps/client/src/lib/actions/chamber-governance.ts");
+const legHistoryActions = read("apps/client/src/lib/actions/legislative-history.ts");
+assert.equal(
+  chamberGovActions.includes("belongsToChamber") &&
+    chamberGovActions.includes('.eq("organization_id", membershipRow.organization_id)') &&
+    legHistoryActions.includes("can_admin_legislative_org") &&
+    legHistoryActions.includes("recordLegislativeHistory("),
+  true,
+  "SEC-040 regression: cross-chamber advisor deletion guard or trash restore admin guard missing"
+);
+
+// SEC-041: Plenary attendance validation, blank vote schema, and symbolic verification history snapshot
+const plenaryActions = read("apps/client/src/lib/actions/plenary.ts");
+const schemasSrc = read("apps/client/src/lib/validation/schemas.ts");
+assert.equal(
+  plenaryActions.includes("const parsedAtt = plenaryAttendanceInputSchema.safeParse(input)") &&
+    schemasSrc.includes('candidateId: z.union([UUID_STRING, z.literal("branco")])') &&
+    plenaryActions.includes('action: "vote_reset"') &&
+    plenaryActions.includes("previous_votes: prevVotes ?? []"),
+  true,
+  "SEC-041 regression: plenary attendance schema, blank vote schema, or symbolic_verify snapshot missing"
+);
+
+// SEC-042: Display API respects cleared active_agenda_item_id, masks secret ballots, and Plenario links require resolved slug
+const plenaryDisplayApi = read("apps/client/src/app/api/public/plenary-display/route.ts");
+const plenarioHub = read("apps/client/src/app/legislativo/plenario/page.tsx");
+assert.equal(
+  plenaryDisplayApi.includes("sessionRow.active_agenda_item_id") &&
+    !plenaryDisplayApi.includes("?? agendaItems[0]") &&
+    plenaryDisplayApi.includes('activeItem.voting_mode === "secreta"') &&
+    plenaryDisplayApi.includes('activeItem.voting_status === "voting_open"') &&
+    plenarioHub.includes("effectiveChamberSlug ? ("),
+  true,
+  "SEC-042 regression: plenary-display active item clearing, secret ballot masking, or slug link guard missing"
+);
+
+console.log("✔ Security regression checks passed (SEC-001..SEC-042)");
