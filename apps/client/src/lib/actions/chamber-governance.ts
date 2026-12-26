@@ -525,6 +525,12 @@ export async function registerChamberCouncilorAction(
       const existingUserId = await findAuthUserIdByEmail(adminClient, cleanEmail);
       if (existingUserId) {
         resolvedUserId = existingUserId;
+        if (loginActive) {
+          await adminClient.auth.admin.updateUserById(existingUserId, {
+            password: input.password!.trim(),
+            email_confirm: true,
+          });
+        }
       } else if (loginActive) {
         const created = await adminClient.auth.admin.createUser({
           email: cleanEmail,
@@ -573,7 +579,7 @@ export async function registerChamberCouncilorAction(
 
         const { data: existingChamberMem } = await adminClient
           .from("memberships")
-          .select("id, role")
+          .select("id, role, status")
           .eq("organization_id", chamberId)
           .eq("user_id", resolvedUserId)
           .maybeSingle();
@@ -583,13 +589,16 @@ export async function registerChamberCouncilorAction(
           existingChamberMem?.role === "parliamentarian" ||
           existingChamberMem?.role === "owner";
 
+        const nextChamberStatus =
+          loginActive || existingChamberMem?.status === "active" ? "active" : "invited";
+
         await adminClient.from("memberships").upsert(
           {
             organization_id: chamberId,
             user_id: resolvedUserId,
             role: preserveHigherRole ? existingChamberMem!.role : "councilor",
-            status: loginActive ? "active" : "invited",
-            joined_at: new Date().toISOString(),
+            status: nextChamberStatus,
+            joined_at: nextChamberStatus === "active" ? new Date().toISOString() : null,
           },
           { onConflict: "organization_id,user_id" }
         );
@@ -772,13 +781,21 @@ export async function registerChamberCouncilorAction(
         );
       }
     } else if (resolvedCabinetId && resolvedUserId) {
+      const { data: existingCabMem } = await adminClient
+        .from("memberships")
+        .select("status")
+        .eq("organization_id", resolvedCabinetId)
+        .eq("user_id", resolvedUserId)
+        .maybeSingle();
+      const nextCabStatus =
+        loginActive || existingCabMem?.status === "active" ? "active" : "invited";
       await adminClient.from("memberships").upsert(
         {
           organization_id: resolvedCabinetId,
           user_id: resolvedUserId,
           role: "parliamentarian",
-          status: loginActive ? "active" : "invited",
-          joined_at: new Date().toISOString(),
+          status: nextCabStatus,
+          joined_at: nextCabStatus === "active" ? new Date().toISOString() : null,
         },
         { onConflict: "organization_id,user_id" }
       );
@@ -888,6 +905,8 @@ export async function updateChamberCouncilorAction(
     bio?: string | null;
     socialLinks?: Record<string, string> | null;
     newPassword?: string | null;
+    loginEmail?: string | null;
+    cabinetOrganizationId?: string | null;
   }
 ) {
   if (!UUID_REGEX.test(organizationId) || !UUID_REGEX.test(councilorId)) {
@@ -978,6 +997,122 @@ export async function updateChamberCouncilorAction(
   if (input.officeRoom !== undefined) updatePayload.office_room = input.officeRoom?.trim() || null;
   if (input.bio !== undefined) updatePayload.bio = input.bio?.trim() || null;
   if (input.socialLinks !== undefined) updatePayload.social_links = input.socialLinks || {};
+
+  // Vinculação opcional de gabinete existente após o cadastro
+  let resolvedCabinetOrgId = current.cabinet_organization_id as string | null;
+  if (input.cabinetOrganizationId !== undefined) {
+    if (input.cabinetOrganizationId === null) {
+      resolvedCabinetOrgId = null;
+      updatePayload.cabinet_organization_id = null;
+    } else {
+      const { data: childCab } = await adminClient
+        .from("organizations")
+        .select("id")
+        .eq("id", input.cabinetOrganizationId)
+        .eq("parent_chamber_org_id", ctx.chamber.id)
+        .maybeSingle();
+      if (!childCab?.id) {
+        return { success: false, error: "O gabinete selecionado não pertence a esta Câmara Municipal." };
+      }
+      resolvedCabinetOrgId = childCab.id;
+      updatePayload.cabinet_organization_id = childCab.id;
+    }
+  }
+
+  // Vinculação opcional de login/e-mail para vereador cadastrado sem usuário Auth
+  let resolvedUserId = current.user_id as string | null;
+  const cleanLoginEmail = input.loginEmail?.trim().toLowerCase() || "";
+  if (cleanLoginEmail) {
+    const existingAuthId = await findAuthUserIdByEmail(adminClient, cleanLoginEmail);
+    const hasPw = Boolean(input.newPassword && input.newPassword.trim().length >= 8);
+    if (existingAuthId) {
+      resolvedUserId = existingAuthId;
+      if (hasPw) {
+        await adminClient.auth.admin.updateUserById(existingAuthId, {
+          password: input.newPassword!.trim(),
+          email_confirm: true,
+        });
+      }
+    } else if (hasPw) {
+      const created = await adminClient.auth.admin.createUser({
+        email: cleanLoginEmail,
+        password: input.newPassword!.trim(),
+        email_confirm: true,
+        user_metadata: {
+          display_name: input.parliamentaryName ?? current.parliamentary_name,
+          institutional_role: "Vereador",
+        },
+      });
+      if (created.error || !created.data?.user?.id) {
+        return { success: false, error: created.error?.message || "Erro ao criar login do vereador." };
+      }
+      resolvedUserId = created.data.user.id;
+    } else {
+      const invited = await adminClient.auth.admin.inviteUserByEmail(cleanLoginEmail, {
+        data: {
+          display_name: input.parliamentaryName ?? current.parliamentary_name,
+          institutional_role: "Vereador",
+        },
+      });
+      if (invited.error || !invited.data?.user?.id) {
+        return { success: false, error: invited.error?.message || "Erro ao convidar vereador." };
+      }
+      resolvedUserId = invited.data.user.id;
+    }
+    updatePayload.user_id = resolvedUserId;
+    if (!current.institutional_email && input.institutionalEmail === undefined) {
+      updatePayload.institutional_email = cleanLoginEmail;
+    }
+  }
+
+  if (resolvedUserId && cleanLoginEmail) {
+    const { data: existingChamberMem } = await adminClient
+      .from("memberships")
+      .select("id, role, status")
+      .eq("organization_id", ctx.chamber.id)
+      .eq("user_id", resolvedUserId)
+      .maybeSingle();
+    const hasPw = Boolean(input.newPassword && input.newPassword.trim().length >= 8);
+    const nextStatus =
+      hasPw || existingChamberMem?.status === "active" ? "active" : "invited";
+    const keepHigher =
+      existingChamberMem?.role === "president" ||
+      existingChamberMem?.role === "parliamentarian" ||
+      existingChamberMem?.role === "owner";
+
+    await adminClient.from("memberships").upsert(
+      {
+        organization_id: ctx.chamber.id,
+        user_id: resolvedUserId,
+        role: keepHigher ? existingChamberMem!.role : "councilor",
+        status: nextStatus,
+        joined_at: nextStatus === "active" ? new Date().toISOString() : null,
+      },
+      { onConflict: "organization_id,user_id" }
+    );
+  }
+
+  if (resolvedUserId && resolvedCabinetOrgId) {
+    const { data: existingCabMem } = await adminClient
+      .from("memberships")
+      .select("status")
+      .eq("organization_id", resolvedCabinetOrgId)
+      .eq("user_id", resolvedUserId)
+      .maybeSingle();
+    const hasPw = Boolean(input.newPassword && input.newPassword.trim().length >= 8);
+    const nextCabStatus =
+      hasPw || existingCabMem?.status === "active" ? "active" : "invited";
+    await adminClient.from("memberships").upsert(
+      {
+        organization_id: resolvedCabinetOrgId,
+        user_id: resolvedUserId,
+        role: "parliamentarian",
+        status: nextCabStatus,
+        joined_at: nextCabStatus === "active" ? new Date().toISOString() : null,
+      },
+      { onConflict: "organization_id,user_id" }
+    );
+  }
 
   if (input.cpf) {
     updatePayload.cpf_masked = maskCpfLgpd(input.cpf);
@@ -1233,6 +1368,11 @@ export async function assignCouncilorAdvisorAction(
       }
       targetUserId = invited.data.user.id;
     }
+  } else if (hasPass) {
+    await adminClient.auth.admin.updateUserById(targetUserId, {
+      password: input.password!.trim(),
+      email_confirm: true,
+    });
   }
 
   await adminClient.from("profiles").upsert({
@@ -1246,13 +1386,21 @@ export async function assignCouncilorAdvisorAction(
   const assignedRole =
     input.targetOrganizationId === chamberId ? "councilor_advisor" : "advisor";
 
+  const { data: existingAdvMem } = await adminClient
+    .from("memberships")
+    .select("status")
+    .eq("organization_id", input.targetOrganizationId)
+    .eq("user_id", targetUserId)
+    .maybeSingle();
+  const nextAdvStatus = hasPass || existingAdvMem?.status === "active" ? "active" : "invited";
+
   const { error: memErr } = await adminClient.from("memberships").upsert(
     {
       organization_id: input.targetOrganizationId,
       user_id: targetUserId,
       role: assignedRole,
-      status: hasPass ? "active" : "invited",
-      joined_at: new Date().toISOString(),
+      status: nextAdvStatus,
+      joined_at: nextAdvStatus === "active" ? new Date().toISOString() : null,
     },
     { onConflict: "organization_id,user_id" }
   );

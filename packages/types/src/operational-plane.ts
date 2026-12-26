@@ -920,6 +920,8 @@ export interface PlenaryElectionConfig {
   include_vice_2?: boolean;
   enabled_roles?: ChamberMesaRole[];
   pre_posse_checks?: Record<string, PlenaryPrePosseCheck>;
+  roll_call_open?: boolean;
+  roll_call_started_at?: ISODateString | null;
 }
 
 export interface PlenaryCommissionOpinion {
@@ -989,7 +991,7 @@ export interface PlenaryAttendance {
   status: PlenaryAttendanceStatus;
   arrival_phase?: 'chamada_inicial' | 'pequeno_expediente' | 'ordem_do_dia' | 'apos_tolerancia' | null;
   checked_in_at?: ISODateString | null;
-  checked_in_via?: 'terminal' | 'mesa' | 'pin' | null;
+  checked_in_via?: 'terminal' | 'mesa' | 'pin' | 'portal' | null;
   live_pin_verified_at?: ISODateString | null;
   verified_pin_snapshot?: string | null;
   verified_ip?: string | null;
@@ -1304,4 +1306,17 @@ export interface NormConsolidationProposal {
   published_at?: ISODateString | null;
   created_at: ISODateString;
   updated_at: ISODateString;
+}
+
+export interface ChamberCouncilorPresence {
+  id: UUID;
+  chamber_organization_id: UUID;
+  councilor_id: UUID;
+  user_id: UUID;
+  active_organization_id?: UUID | null;
+  active_surface?: string | null;
+  device_label?: string | null;
+  last_seen_at: ISODateString;
+  created_at?: ISODateString;
+  updated_at?: ISODateString;
 }

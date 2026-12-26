@@ -34,23 +34,26 @@ const DB_TYPE_TO_TEMPLATE: Record<string, string> = {
   bill_complementary: "projeto_de_lei_complementar",
   resolution: "projeto_de_resolucao",
   amendment: "proposta_emenda_lom",
+  pelom: "proposta_emenda_lom",
   decree: "decreto_legislativo",
   requirement: "requerimento",
+  info_request: "pedido_informacao",
   indication: "indicacao",
   motion: "mocao",
+  official_letter: "oficio",
 };
 
 const DOC_TYPE_TO_DB: Record<string, DbLegislativeType> = {
   projeto_de_lei: "bill_project",
-  projeto_de_lei_complementar: "bill_project",
+  projeto_de_lei_complementar: "bill_complementary",
   projeto_de_resolucao: "resolution",
-  proposta_emenda_lom: "amendment",
+  proposta_emenda_lom: "pelom",
   decreto_legislativo: "decree",
   requerimento: "requirement",
-  pedido_informacao: "requirement",
+  pedido_informacao: "info_request",
   indicacao: "indication",
   mocao: "motion",
-  oficio: "indication",
+  oficio: "official_letter",
 };
 
 interface ChamberNormItem {

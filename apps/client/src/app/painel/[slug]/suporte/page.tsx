@@ -20,7 +20,11 @@ function TelaoSuporteContent() {
   const sessionId = searchParams.get("sessionId") || undefined;
   const token = searchParams.get("token") || undefined;
 
-  const { loading, data, nowClock, submitPin } = usePlenaryDisplay({ slug, sessionId, token });
+  const { loading, data, nowClock, serverClockOffsetMs, submitPin } = usePlenaryDisplay({
+    slug,
+    sessionId,
+    token,
+  });
 
   const session = data?.session;
   const agendaItems = useMemo(() => data?.agendaItems ?? [], [data?.agendaItems]);
@@ -173,26 +177,14 @@ function TelaoSuporteContent() {
             )}
           </div>
 
-          {/* Coluna Lateral Técnica: PIN Presencial, Cronômetro, Emendas, Incidentais e LOM/RI Ao Vivo */}
+          {/* Coluna Lateral Técnica: Cronômetro, Emendas, Incidentais e LOM/RI Ao Vivo */}
           <div className="xl:col-span-4 space-y-5 min-w-0">
-            {data.livePresencePin && (
-              <div className="rounded-2xl border-2 border-[#C6A23D]/70 bg-gradient-to-br from-[#0D1628] to-[#1A2438] p-4 space-y-2">
-                <div className="text-[11px] font-bold uppercase tracking-wider text-[#FBBF24] flex items-center gap-1.5">
-                  <KeyRound className="h-4 w-4" /> Autenticação Presencial · Celular / Tablet
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <div className="text-xs text-slate-300">Código ao vivo em Plenário:</div>
-                    <div className="text-[11px] text-slate-400">
-                      Acesse <strong>/plenario/votar</strong> para validar presença e voto.
-                    </div>
-                  </div>
-                  <div className="font-mono text-2xl sm:text-3xl font-extrabold tracking-[0.2em] text-white bg-[#060B16] border border-[#C6A23D]/50 rounded-xl px-4 py-2 shrink-0">
-                    {data.livePresencePin}
-                  </div>
-                </div>
-              </div>
-            )}
+            <div className="rounded-xl border border-[#34D399]/30 bg-[#0D1628] px-4 py-2.5 flex items-center justify-between text-xs">
+              <span className="text-slate-400 uppercase font-bold tracking-wider">Modo em Tela</span>
+              <span className="px-2.5 py-0.5 rounded-full bg-[#176B52]/25 text-[#34D399] font-extrabold uppercase">
+                {session.display_mode.replace("_", " ")}
+              </span>
+            </div>
 
             {/* Mini Cronômetro Sincronizado */}
             <div className="rounded-2xl border border-slate-700/80 bg-[#0D1628] p-4 flex items-center justify-between">
@@ -209,6 +201,7 @@ function TelaoSuporteContent() {
                 elapsedSeconds={session.timer_elapsed_seconds}
                 isRunning={session.timer_running}
                 startedAt={session.timer_started_at}
+                serverClockOffsetMs={serverClockOffsetMs}
                 size="lg"
               />
             </div>
@@ -267,7 +260,7 @@ function TelaoSuporteContent() {
               <div className="text-xs font-bold uppercase tracking-wider text-[#34D399] flex items-center gap-2">
                 <BookOpen className="h-4 w-4" /> Norma LOM / RI Espelhada Ao Vivo
               </div>
-              {projectedNormNode ? (
+              {session.display_mode === "norma" && projectedNormNode ? (
                 <div className="space-y-2">
                   <div className="text-xs font-bold text-white">
                     {projectedNormNode.code_label}

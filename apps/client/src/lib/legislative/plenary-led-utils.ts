@@ -122,6 +122,8 @@ export function resolveBroadcastEmbedUrl(rawUrl: string | null | undefined): {
         videoId = u.searchParams.get("v") || "";
       } else if (u.pathname.startsWith("/live/")) {
         videoId = u.pathname.replace("/live/", "").split("/")[0] || "";
+      } else if (u.pathname.startsWith("/shorts/")) {
+        videoId = u.pathname.replace("/shorts/", "").split("/")[0] || "";
       } else if (u.pathname.startsWith("/embed/")) {
         videoId = u.pathname.replace("/embed/", "").split("/")[0] || "";
       }

@@ -7,6 +7,7 @@ import {
   deletePlenaryDiscussionNoteAction,
   editPlenaryAgendaItemAction,
   editPlenaryDiscussionNoteAction,
+  generateSessionReportAction,
   saveSessionMemorySummaryAction,
 } from "../../lib/actions/plenary";
 import { generateSessionMinutesToBookAction } from "../../lib/actions/official-books";
@@ -35,11 +36,13 @@ import {
   BookOpen,
   CheckCircle2,
   Clock,
+  Download,
   Edit3,
   FileCheck2,
   History,
   MessageSquarePlus,
   Plus,
+  RefreshCw,
   Save,
   Trash2,
 } from "lucide-react";
@@ -306,11 +309,64 @@ export function SessionMemoryTab({
                   <History className="h-3.5 w-3.5 mr-1" /> Repositório Histórico
                 </Button>
               </Link>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  try {
+                    const res = await generateSessionReportAction(session.id);
+                    if (!res.success || !res.report) {
+                      onError(res.error || "Erro ao gerar relatório consolidado.");
+                      return;
+                    }
+                    onFeedback(
+                      `Relatório oficial da sessão consolidado (SHA-256 ${res.report.reportHash.slice(0, 12).toUpperCase()}).`
+                    );
+                    await onRefresh();
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                <RefreshCw className="h-3.5 w-3.5 mr-1" /> Consolidar Relatório
+              </Button>
+              <a
+                href={`/api/legislative/sessions/${session.id}/report?format=pdf&regenerate=1`}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <Button type="button" size="sm" variant="secondary">
+                  <Download className="h-3.5 w-3.5 mr-1" /> Relatório PDF
+                </Button>
+              </a>
+              <a
+                href={`/api/legislative/sessions/${session.id}/report?format=json&regenerate=1`}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <Button type="button" size="sm" variant="ghost">
+                  JSON
+                </Button>
+              </a>
               <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => void handleGenerateAta()}>
                 <BookOpen className="h-3.5 w-3.5 mr-1" /> Lavrar Ata c/ Discussões (Livro 1)
               </Button>
             </div>
           </div>
+          {session.final_report_json && Boolean((session.final_report_json as Record<string, unknown>).reportHash) && (
+            <div className="mt-2 rounded-lg border border-[#176B52]/30 bg-[#176B52]/5 px-3 py-1.5 text-[11px] flex flex-wrap items-center justify-between gap-2">
+              <span className="text-ink font-medium">
+                Último relatório consolidado em{" "}
+                {new Date(String((session.final_report_json as Record<string, unknown>).generatedAt || session.updated_at)).toLocaleString("pt-BR")}
+              </span>
+              <span className="font-mono text-muted">
+                SHA-256: {String((session.final_report_json as Record<string, unknown>).reportHash).slice(0, 16).toUpperCase()}...
+              </span>
+            </div>
+          )}
         </CardHeader>
         <CardContent>
           <form onSubmit={handleSaveSummary} className="space-y-3 text-xs">

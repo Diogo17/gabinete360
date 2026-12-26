@@ -1,11 +1,15 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { ClientShell } from "../../../../../components/client-shell";
 import { useOrganization } from "../../../../../lib/tenant/context";
 import { createClient } from "../../../../../lib/supabase/client";
+import {
+  emitPlenaryLocalSync,
+  subscribePlenaryLocalSync,
+} from "../../../../../lib/legislative/plenary-broadcast";
 import {
   addPlenaryAgendaItemAction,
   castPlenaryVoteAction,
@@ -24,6 +28,7 @@ import {
   rectifyAgendaVotingResultAction,
   reorderPlenaryAgendaItemsAction,
   savePlenaryDisplayPresetAction,
+  togglePlenaryRollCallAction,
   updatePlenarySessionStateAction,
 } from "../../../../../lib/actions/plenary";
 import {
@@ -43,6 +48,7 @@ import { MesaNormProjector } from "../../../../../components/plenary/mesa-norm-p
 import { SessionMemoryTab } from "../../../../../components/plenary/session-memory-tab";
 import type {
   ChamberCouncilor,
+  ChamberCouncilorPresence,
   ChamberGovernanceConfig,
   ChamberLegislature,
   ChamberMesaTerm,
@@ -160,6 +166,9 @@ export default function PlenaryMesaConsolePage() {
   const [projectedNormNode, setProjectedNormNode] = useState<NormNode | null>(null);
   const [discussionNotes, setDiscussionNotes] = useState<PlenaryDiscussionNote[]>([]);
   const [displayPresets, setDisplayPresets] = useState<PlenaryDisplayPreset[]>([]);
+  const [onlinePresences, setOnlinePresences] = useState<ChamberCouncilorPresence[]>([]);
+  const [realtimeOnlineIds, setRealtimeOnlineIds] = useState<Set<string>>(() => new Set());
+  const [presenceTick, setPresenceTick] = useState(0);
   const [historyEvents, setHistoryEvents] = useState<LegislativeHistoryEvent[]>([]);
   const [availableItems, setAvailableItems] = useState<AvailableLegislativeOption[]>([]);
   const [initialAgendaIdForMemory, setInitialAgendaIdForMemory] = useState<string | null>(null);
@@ -228,7 +237,10 @@ export default function PlenaryMesaConsolePage() {
     broadcastUrl: "",
     tickerCustomText: "",
     bottomPanelMode: "pauta" as PlenaryPanelBottomMode,
+    showPartyColumn: true,
   });
+  const ledFormDirtyRef = useRef(false);
+  const initialTabAppliedRef = useRef(false);
   const [selectedPresetId, setSelectedPresetId] = useState("");
   const [isPresetModalOpen, setIsPresetModalOpen] = useState(false);
   const [presetForm, setPresetForm] = useState({
@@ -236,6 +248,8 @@ export default function PlenaryMesaConsolePage() {
     name: "",
     description: "",
     isDefault: false,
+    panelLayout: "led_almg" as PlenaryPanelLayout,
+    panelConfig: {} as Record<string, unknown>,
   });
 
   const [isEditSessionOpen, setIsEditSessionOpen] = useState(false);
@@ -255,12 +269,15 @@ export default function PlenaryMesaConsolePage() {
     }
     setSession(res.session);
     const normPanel = normalizePanelConfig(res.session.panel_config);
-    setLedForm({
-      broadcastSourceType: normPanel.broadcast_source_type,
-      broadcastUrl: normPanel.broadcast_url || "",
-      tickerCustomText: normPanel.ticker_custom_text || "",
-      bottomPanelMode: normPanel.bottom_panel_mode,
-    });
+    if (!ledFormDirtyRef.current) {
+      setLedForm({
+        broadcastSourceType: normPanel.broadcast_source_type,
+        broadcastUrl: normPanel.broadcast_url || "",
+        tickerCustomText: normPanel.ticker_custom_text || "",
+        bottomPanelMode: normPanel.bottom_panel_mode,
+        showPartyColumn: normPanel.show_party_column,
+      });
+    }
     setChamber(res.chamber ?? null);
     setLegislature(res.legislature ?? null);
     setGovernanceConfig(res.governanceConfig ?? null);
@@ -275,9 +292,13 @@ export default function PlenaryMesaConsolePage() {
     setProjectedNormNode(res.projectedNormNode ?? null);
     setDiscussionNotes(res.discussionNotes ?? []);
     setDisplayPresets(res.displayPresets ?? []);
+    setOnlinePresences(res.onlinePresences ?? []);
     setHistoryEvents(res.historyEvents ?? []);
-    if (res.session.session_type === "eleicao_mesa" || res.session.session_type === "preparatoria_posse") {
-      setActiveTab((prev) => (prev === "pauta" ? "eleicao" : prev));
+    if (!initialTabAppliedRef.current) {
+      initialTabAppliedRef.current = true;
+      if (res.session.session_type === "eleicao_mesa" || res.session.session_type === "preparatoria_posse") {
+        setActiveTab("eleicao");
+      }
     }
     setLoading(false);
   }, [sessionId]);
@@ -339,12 +360,106 @@ export default function PlenaryMesaConsolePage() {
         { event: "*", schema: "public", table: "plenary_discussion_notes", filter: `session_id=eq.${sessionId}` },
         () => void loadBundle()
       )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "plenary_mesa_candidates", filter: `session_id=eq.${sessionId}` },
+        () => void loadBundle()
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "plenary_display_presets" },
+        () => void loadBundle()
+      )
       .subscribe();
 
+    const unsubLocal = subscribePlenaryLocalSync({ sessionId }, () => {
+      void loadBundle();
+    });
+
     return () => {
+      unsubLocal();
       void supabase.removeChannel(channel);
     };
   }, [sessionId, loadBundle]);
+
+  // Presença online no portal dos vereadores (exibida exclusivamente na Mesa/Controle)
+  useEffect(() => {
+    const chamberId = chamber?.id;
+    if (!chamberId) return;
+    const supabase = createClient();
+    const syncPresenceIds = (ch: ReturnType<typeof supabase.channel>) => {
+      const state = ch.presenceState() as Record<string, Array<{ councilor_ids?: string[] }>>;
+      const ids = new Set<string>();
+      for (const entries of Object.values(state)) {
+        for (const entry of entries) {
+          if (Array.isArray(entry.councilor_ids)) {
+            for (const cid of entry.councilor_ids) ids.add(cid);
+          }
+        }
+      }
+      setRealtimeOnlineIds(ids);
+    };
+
+    const presenceChannel = supabase
+      .channel(`chamber-online:${chamberId}`)
+      .on("presence", { event: "sync" }, () => syncPresenceIds(presenceChannel))
+      .on("presence", { event: "join" }, () => syncPresenceIds(presenceChannel))
+      .on("presence", { event: "leave" }, () => syncPresenceIds(presenceChannel))
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "chamber_councilor_presence",
+          filter: `chamber_organization_id=eq.${chamberId}`,
+        },
+        (payload) => {
+          const row = (payload.new || payload.old) as ChamberCouncilorPresence | undefined;
+          if (!row?.councilor_id) return;
+          setOnlinePresences((prev) => {
+            if (payload.eventType === "DELETE") {
+              return prev.filter((p) => p.councilor_id !== row.councilor_id);
+            }
+            const rest = prev.filter((p) => p.councilor_id !== row.councilor_id);
+            return [...rest, payload.new as ChamberCouncilorPresence];
+          });
+        }
+      )
+      .subscribe();
+
+    const tickTimer = setInterval(() => setPresenceTick((t) => t + 1), 30000);
+    return () => {
+      clearInterval(tickTimer);
+      void supabase.removeChannel(presenceChannel);
+    };
+  }, [chamber?.id]);
+
+  const onlinePresenceByCouncilor = useMemo(() => {
+    void presenceTick;
+    const now = Date.now();
+    const map = new Map<string, { online: boolean; surface?: string | null; device?: string | null }>();
+    for (const p of onlinePresences) {
+      const fresh = now - new Date(p.last_seen_at).getTime() <= 120_000;
+      if (fresh || realtimeOnlineIds.has(p.councilor_id)) {
+        map.set(p.councilor_id, {
+          online: true,
+          surface: p.active_surface,
+          device: p.device_label,
+        });
+      }
+    }
+    for (const cid of realtimeOnlineIds) {
+      if (!map.has(cid)) {
+        map.set(cid, { online: true, surface: "/dashboard", device: "Portal" });
+      }
+    }
+    return map;
+  }, [onlinePresences, realtimeOnlineIds, presenceTick]);
+
+  const onlineCouncilorsCount = useMemo(
+    () => councilors.filter((c) => onlinePresenceByCouncilor.has(c.id)).length,
+    [councilors, onlinePresenceByCouncilor]
+  );
 
   const totalSeats = legislature?.total_seats || 15;
   const thresholds = getQuorumThresholds(totalSeats);
@@ -400,6 +515,7 @@ export default function PlenaryMesaConsolePage() {
         return;
       }
       if (msg) setFeedback(msg);
+      emitPlenaryLocalSync(session.id, "session_patch", session.chamber_organization_id);
       await loadBundle();
     } finally {
       setBusy(false);
@@ -417,6 +533,29 @@ export default function PlenaryMesaConsolePage() {
         via: "mesa",
       });
       if (!res.success) setError(res.error || "Erro ao atualizar presença.");
+      else emitPlenaryLocalSync(session.id, "attendance_toggle", session.chamber_organization_id);
+      await loadBundle();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleRollCall = async (openRollCall: boolean) => {
+    if (!session) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await togglePlenaryRollCallAction(session.id, openRollCall);
+      if (!res.success) {
+        setError(res.error || "Erro ao controlar chamada de quórum.");
+        return;
+      }
+      setFeedback(
+        openRollCall
+          ? "Chamada de Quórum aberta! Os vereadores conectados já visualizam o pedido de validação no acesso deles."
+          : "Chamada de Quórum encerrada pela Mesa Diretora."
+      );
+      emitPlenaryLocalSync(session.id, "roll_call_toggled", session.chamber_organization_id);
       await loadBundle();
     } finally {
       setBusy(false);
@@ -790,21 +929,29 @@ export default function PlenaryMesaConsolePage() {
     setBusy(true);
     setError(null);
     try {
+      const isEditingExisting = Boolean(presetForm.id);
       const res = await savePlenaryDisplayPresetAction(session.id, {
         id: presetForm.id || undefined,
         name: presetForm.name,
         description: presetForm.description,
-        panelLayout: session.panel_layout === "led_almg" ? "led_almg" : "classico",
-        panelConfig: {
-          ...normalizePanelConfig(session.panel_config),
-          broadcast_source_type: ledForm.broadcastSourceType,
-          broadcast_url:
-            ledForm.broadcastSourceType === "youtube" || ledForm.broadcastSourceType === "stream_url"
-              ? ledForm.broadcastUrl.trim() || null
-              : null,
-          ticker_custom_text: ledForm.tickerCustomText.trim() || null,
-          bottom_panel_mode: ledForm.bottomPanelMode,
-        },
+        panelLayout: isEditingExisting
+          ? presetForm.panelLayout
+          : session.panel_layout === "led_almg"
+            ? "led_almg"
+            : "classico",
+        panelConfig: isEditingExisting
+          ? normalizePanelConfig(presetForm.panelConfig as Record<string, unknown>)
+          : {
+              ...normalizePanelConfig(session.panel_config),
+              broadcast_source_type: ledForm.broadcastSourceType,
+              broadcast_url:
+                ledForm.broadcastSourceType === "youtube" || ledForm.broadcastSourceType === "stream_url"
+                  ? ledForm.broadcastUrl.trim() || null
+                  : null,
+              ticker_custom_text: ledForm.tickerCustomText.trim() || null,
+              bottom_panel_mode: ledForm.bottomPanelMode,
+              show_party_column: ledForm.showPartyColumn,
+            },
         isDefault: presetForm.isDefault,
       });
       if (!res.success) {
@@ -813,6 +960,7 @@ export default function PlenaryMesaConsolePage() {
       }
       setIsPresetModalOpen(false);
       setFeedback(`Preset "${presetForm.name}" salvo para reutilização em futuras sessões!`);
+      emitPlenaryLocalSync(session.id, "preset_saved", session.chamber_organization_id);
       await loadBundle();
     } finally {
       setBusy(false);
@@ -857,6 +1005,15 @@ export default function PlenaryMesaConsolePage() {
               <History className="h-4 w-4 mr-1" /> Histórico
             </Button>
           </Link>
+          <a
+            href={`/api/legislative/sessions/${session.id}/report?format=pdf&regenerate=1`}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <Button variant="ghost" size="sm">
+              <FileCheck2 className="h-4 w-4 mr-1" /> Relatório PDF
+            </Button>
+          </a>
           {chamberSlug ? (
             <Link
               href={`/painel/${chamberSlug}/principal?sessionId=${session.id}&token=${session.display_access_token}`}
@@ -958,9 +1115,14 @@ export default function PlenaryMesaConsolePage() {
               label="Modo dos Telões"
               value={session.display_mode}
               disabled={busy}
-              onChange={(e) =>
-                void runSessionPatch({ displayMode: e.target.value as PlenaryDisplayMode })
-              }
+              onChange={(e) => {
+                const mode = e.target.value as PlenaryDisplayMode;
+                void runSessionPatch(
+                  mode === "secreta"
+                    ? { displayMode: mode, isSecretSession: true }
+                    : { displayMode: mode }
+                );
+              }}
               options={[
                 { value: "pauta", label: "Pauta / Matéria em Tela" },
                 { value: "votacao", label: `Placar de Votação (${totalSeats} Cadeiras)` },
@@ -1055,6 +1217,17 @@ export default function PlenaryMesaConsolePage() {
                 <Button
                   type="button"
                   size="sm"
+                  variant={session.election_config?.roll_call_open ? "danger" : "primary"}
+                  disabled={busy || session.status === "closed" || session.status === "cancelled"}
+                  onClick={() => void handleToggleRollCall(!session.election_config?.roll_call_open)}
+                >
+                  {session.election_config?.roll_call_open
+                    ? "Fechar Chamada de Quórum"
+                    : "Abrir Chamada de Quórum"}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
                   variant={session.require_live_pin_to_vote !== false ? "primary" : "outline"}
                   disabled={busy}
                   onClick={() =>
@@ -1062,13 +1235,13 @@ export default function PlenaryMesaConsolePage() {
                       { requireLivePinToVote: session.require_live_pin_to_vote === false },
                       session.require_live_pin_to_vote === false
                         ? "Autenticação presencial por PIN do Telão exigida para votar pelo celular."
-                        : "Exigência de PIN rotativo relaxada (validação por chamada aberta)."
+                        : "Modo Remoto/Híbrido ativado: vereadores validam em 1 clique no portal sem PIN."
                     )
                   }
                 >
                   {session.require_live_pin_to_vote !== false
-                    ? "Voto Celular: Exige PIN Ao Vivo"
-                    : "Voto Celular: Chamada Livre"}
+                    ? "Presença/Voto: Exige PIN Ao Vivo"
+                    : "Modo Remoto: Validação 1-Clique"}
                 </Button>
                 <Button
                   type="button"
@@ -1185,15 +1358,35 @@ export default function PlenaryMesaConsolePage() {
                     Painel de LED (Estilo ALMG)
                   </Button>
                   {chamber?.slug && (
-                    <a
-                      href={`/painel/${chamber.slug}/principal?sessionId=${session.id}&token=${session.display_access_token}&layout=led`}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      <Button type="button" size="sm" variant="ghost">
-                        Prévia LED <ExternalLink className="h-3 w-3 ml-1" />
-                      </Button>
-                    </a>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <a
+                        href={`/painel/${chamber.slug}/principal?sessionId=${session.id}&token=${session.display_access_token}&layout=classic`}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        <Button type="button" size="sm" variant="ghost">
+                          Prévia Clássico <ExternalLink className="h-3 w-3 ml-1" />
+                        </Button>
+                      </a>
+                      <a
+                        href={`/painel/${chamber.slug}/principal?sessionId=${session.id}&token=${session.display_access_token}&layout=led`}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        <Button type="button" size="sm" variant="ghost">
+                          Prévia LED <ExternalLink className="h-3 w-3 ml-1" />
+                        </Button>
+                      </a>
+                      <a
+                        href={`/painel/${chamber.slug}/suporte?sessionId=${session.id}&token=${session.display_access_token}`}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        <Button type="button" size="sm" variant="ghost">
+                          Suporte <ExternalLink className="h-3 w-3 ml-1" />
+                        </Button>
+                      </a>
+                    </div>
                   )}
                 </div>
               </div>
@@ -1238,12 +1431,13 @@ export default function PlenaryMesaConsolePage() {
                   <Select
                     label="Transmissão Ao Vivo (Quadro Topo)"
                     value={ledForm.broadcastSourceType}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      ledFormDirtyRef.current = true;
                       setLedForm({
                         ...ledForm,
                         broadcastSourceType: e.target.value as PlenaryBroadcastSourceType,
-                      })
-                    }
+                      });
+                    }}
                     options={[
                       { value: "none", label: "Brasão / Orador da Tribuna (Sem vídeo)" },
                       { value: "youtube", label: "YouTube Live / Vimeo (Link)" },
@@ -1254,12 +1448,13 @@ export default function PlenaryMesaConsolePage() {
                   <Select
                     label="Bloco Inferior (Abaixo do Título)"
                     value={ledForm.bottomPanelMode}
-                    onChange={(e) =>
+                    onChange={(e) => {
+                      ledFormDirtyRef.current = true;
                       setLedForm({
                         ...ledForm,
                         bottomPanelMode: e.target.value as PlenaryPanelBottomMode,
-                      })
-                    }
+                      });
+                    }}
                     options={[
                       { value: "pauta", label: "Pauta da Sessão (Ordem do Dia)" },
                       { value: "oradores", label: "Inscritos & Cronômetro Tribuna" },
@@ -1272,15 +1467,33 @@ export default function PlenaryMesaConsolePage() {
                       label="Link HTTPS da Transmissão"
                       placeholder="Ex.: https://www.youtube.com/live/..."
                       value={ledForm.broadcastUrl}
-                      onChange={(e) => setLedForm({ ...ledForm, broadcastUrl: e.target.value })}
+                      onChange={(e) => {
+                        ledFormDirtyRef.current = true;
+                        setLedForm({ ...ledForm, broadcastUrl: e.target.value });
+                      }}
                     />
                   )}
                   <Input
                     label="Texto da Tarja (opcional)"
                     placeholder="Ex.: TRANSMISSÃO OFICIAL TV CÂMARA"
                     value={ledForm.tickerCustomText}
-                    onChange={(e) => setLedForm({ ...ledForm, tickerCustomText: e.target.value })}
+                    onChange={(e) => {
+                      ledFormDirtyRef.current = true;
+                      setLedForm({ ...ledForm, tickerCustomText: e.target.value });
+                    }}
                   />
+                  <label className="sm:col-span-2 flex items-center gap-2 text-xs text-ink cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={ledForm.showPartyColumn}
+                      onChange={(e) => {
+                        ledFormDirtyRef.current = true;
+                        setLedForm({ ...ledForm, showPartyColumn: e.target.checked });
+                      }}
+                      className="accent-[#176B52]"
+                    />
+                    <span>Exibir sigla do partido na lista lateral do Painel LED</span>
+                  </label>
                   <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Button
@@ -1289,23 +1502,27 @@ export default function PlenaryMesaConsolePage() {
                         variant="ghost"
                         disabled={busy}
                         onClick={() => {
+                          ledFormDirtyRef.current = false;
                           setLedForm({
                             broadcastSourceType: "none",
                             broadcastUrl: "",
                             tickerCustomText: "",
                             bottomPanelMode: "pauta",
+                            showPartyColumn: true,
                           });
                           void runSessionPatch(
                             {
                               activeAgendaItemId: null,
                               projectedNormNodeId: null,
                               displayMode: "pauta",
+                              replacePanelConfig: true,
                               panelConfig: {
                                 presence_color_theme: "almg_cyan",
                                 broadcast_source_type: "none",
                                 broadcast_url: null,
                                 ticker_custom_text: null,
                                 bottom_panel_mode: "pauta",
+                                show_party_column: true,
                               },
                             },
                             "Painel LED e foco dos Telões resetados para o padrão oficial!"
@@ -1320,7 +1537,14 @@ export default function PlenaryMesaConsolePage() {
                         variant="outline"
                         disabled={busy}
                         onClick={() => {
-                          setPresetForm({ id: "", name: "", description: "", isDefault: false });
+                          setPresetForm({
+                            id: "",
+                            name: "",
+                            description: "",
+                            isDefault: false,
+                            panelLayout: session.panel_layout === "led_almg" ? "led_almg" : "classico",
+                            panelConfig: {},
+                          });
                           setIsPresetModalOpen(true);
                         }}
                       >
@@ -1332,7 +1556,8 @@ export default function PlenaryMesaConsolePage() {
                       size="sm"
                       variant="secondary"
                       disabled={busy}
-                      onClick={() =>
+                      onClick={() => {
+                        ledFormDirtyRef.current = false;
                         void runSessionPatch(
                           {
                             panelConfig: {
@@ -1344,11 +1569,12 @@ export default function PlenaryMesaConsolePage() {
                                   : null,
                               ticker_custom_text: ledForm.tickerCustomText.trim() || null,
                               bottom_panel_mode: ledForm.bottomPanelMode,
+                              show_party_column: ledForm.showPartyColumn,
                             },
                           },
                           "Configurações da transmissão e bloco inferior salvas nos Telões!"
-                        )
-                      }
+                        );
+                      }}
                     >
                       <Video className="h-3.5 w-3.5 mr-1" /> Salvar Transmissão &amp; Pauta no Telão
                     </Button>
@@ -1360,18 +1586,19 @@ export default function PlenaryMesaConsolePage() {
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-line bg-surface-muted/40 p-2.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-ink">Presets Salvos do Telão:</span>
-                    <Select
-                      value={selectedPresetId}
-                      onChange={(e) => setSelectedPresetId(e.target.value)}
-                      className="w-56"
-                    >
-                      <option value="">Selecionar preset...</option>
-                      {displayPresets.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} {p.is_default ? "(Padrão)" : ""}
-                        </option>
-                      ))}
-                    </Select>
+                    <div className="w-full sm:w-56">
+                      <Select
+                        value={selectedPresetId}
+                        onChange={(e) => setSelectedPresetId(e.target.value)}
+                      >
+                        <option value="">Selecionar preset...</option>
+                        {displayPresets.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} {p.is_default ? "(Padrão)" : ""}
+                          </option>
+                        ))}
+                      </Select>
+                    </div>
                     <Button
                       type="button"
                       size="sm"
@@ -1380,10 +1607,12 @@ export default function PlenaryMesaConsolePage() {
                       onClick={() => {
                         const preset = displayPresets.find((p) => p.id === selectedPresetId);
                         if (!preset) return;
+                        ledFormDirtyRef.current = false;
                         void runSessionPatch(
                           {
                             panelLayout: preset.panel_layout,
                             panelConfig: preset.panel_config,
+                            replacePanelConfig: true,
                           },
                           `Preset "${preset.name}" aplicado aos Telões ao vivo!`
                         );
@@ -1408,6 +1637,8 @@ export default function PlenaryMesaConsolePage() {
                               name: preset.name,
                               description: preset.description || "",
                               isDefault: preset.is_default,
+                              panelLayout: preset.panel_layout === "led_almg" ? "led_almg" : "classico",
+                              panelConfig: (preset.panel_config as Record<string, unknown>) || {},
                             });
                             setIsPresetModalOpen(true);
                           }}
@@ -1508,8 +1739,12 @@ export default function PlenaryMesaConsolePage() {
                 </div>
               </CardHeader>
               <CardContent className="space-y-2 text-xs">
-                <div className="text-[11px] text-muted pb-1 border-b border-line">
-                  Metas: 1/3 = {thresholds.oneThird} · Maioria Absoluta = {thresholds.absoluteMajority} · 2/3 = {thresholds.twoThirds}
+                <div className="text-[11px] text-muted pb-1 border-b border-line flex flex-wrap items-center justify-between gap-1">
+                  <span>Metas: 1/3 = {thresholds.oneThird} · M. Abs. = {thresholds.absoluteMajority} · 2/3 = {thresholds.twoThirds}</span>
+                  <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                    <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                    Online no sistema: {onlineCouncilorsCount}/{councilors.length}
+                  </span>
                 </div>
                 {councilors.length === 0 ? (
                   <p className="text-muted">Nenhum vereador cadastrado na Legislatura ainda.</p>
@@ -1517,17 +1752,48 @@ export default function PlenaryMesaConsolePage() {
                   councilors.map((c) => {
                     const att = attendanceMap.get(c.id);
                     const st = att?.status || "ausente";
+                    const onlineMeta = onlinePresenceByCouncilor.get(c.id);
                     return (
                       <div
                         key={c.id}
                         className="rounded-lg border border-line p-2 flex items-center justify-between gap-2 bg-surface-muted/30"
                       >
                         <div className="min-w-0">
-                          <div className="font-semibold text-ink truncate">
-                            {c.seat_number ? `#${c.seat_number} · ` : ""}
-                            {c.parliamentary_name}
+                          <div className="font-semibold text-ink truncate flex items-center gap-1.5">
+                            <span className="truncate">
+                              {c.seat_number ? `#${c.seat_number} · ` : ""}
+                              {c.parliamentary_name}
+                            </span>
+                            {onlineMeta?.online && (
+                              <span
+                                className="inline-flex items-center gap-1 shrink-0 rounded-full border border-emerald-300 bg-emerald-50 px-1.5 py-0.5 text-[9px] font-bold uppercase text-emerald-700"
+                                title={`Online no sistema (${onlineMeta.surface || "portal"}${onlineMeta.device ? ` · ${onlineMeta.device}` : ""})`}
+                              >
+                                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                                Online
+                              </span>
+                            )}
                           </div>
                           <div className="text-[10px] text-muted">{c.party || "S/P"}</div>
+                          {st === "presente" && att && (
+                            <div
+                              className="text-[9px] text-emerald-700/85 truncate"
+                              title={att.verified_ip ? `IP: ${att.verified_ip}` : undefined}
+                            >
+                              {att.checked_in_via === "mesa"
+                                ? "Mesa"
+                                : att.checked_in_via === "portal"
+                                  ? "Portal 1-Clique"
+                                  : "PIN Ao Vivo"}
+                              {att.verified_device_label ? ` · ${att.verified_device_label}` : ""}
+                              {att.checked_in_at
+                                ? ` · ${new Date(att.checked_in_at).toLocaleTimeString("pt-BR", {
+                                    hour: "2-digit",
+                                    minute: "2-digit",
+                                  })}`
+                                : ""}
+                            </div>
+                          )}
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
                           {(["presente", "licenciado", "impedido", "ausente"] as PlenaryAttendanceStatus[]).map((opt) => (
@@ -2098,11 +2364,14 @@ export default function PlenaryMesaConsolePage() {
                             size="sm"
                             variant="primary"
                             disabled={busy}
-                            onClick={() =>
-                              void managePlenarySpeakerAction(session.id, "start", { speakerId: sp.id }).then(
-                                loadBundle
-                              )
-                            }
+                            onClick={async () => {
+                              const r = await managePlenarySpeakerAction(session.id, "start", { speakerId: sp.id });
+                              if (!r.success) setError(r.error || "Erro ao conceder palavra.");
+                              else {
+                                emitPlenaryLocalSync(session.id, "speaker_started", session.chamber_organization_id);
+                                await loadBundle();
+                              }
+                            }}
                           >
                             Conceder Palavra
                           </Button>
@@ -2112,11 +2381,14 @@ export default function PlenaryMesaConsolePage() {
                             size="sm"
                             variant="secondary"
                             disabled={busy}
-                            onClick={() =>
-                              void managePlenarySpeakerAction(session.id, "finish", { speakerId: sp.id }).then(
-                                loadBundle
-                              )
-                            }
+                            onClick={async () => {
+                              const r = await managePlenarySpeakerAction(session.id, "finish", { speakerId: sp.id });
+                              if (!r.success) setError(r.error || "Erro ao encerrar fala.");
+                              else {
+                                emitPlenaryLocalSync(session.id, "speaker_finished", session.chamber_organization_id);
+                                await loadBundle();
+                              }
+                            }}
                           >
                             Encerrar Fala
                           </Button>
@@ -2127,11 +2399,14 @@ export default function PlenaryMesaConsolePage() {
                             variant="ghost"
                             disabled={busy}
                             title="Cancelar inscrição de orador"
-                            onClick={() =>
-                              void managePlenarySpeakerAction(session.id, "cancel", { speakerId: sp.id }).then(
-                                loadBundle
-                              )
-                            }
+                            onClick={async () => {
+                              const r = await managePlenarySpeakerAction(session.id, "cancel", { speakerId: sp.id });
+                              if (!r.success) setError(r.error || "Erro ao cancelar inscrição.");
+                              else {
+                                emitPlenaryLocalSync(session.id, "speaker_cancelled", session.chamber_organization_id);
+                                await loadBundle();
+                              }
+                            }}
                           >
                             <XCircle className="h-3.5 w-3.5 text-amber-500" />
                           </Button>

@@ -492,7 +492,6 @@ export async function restoreLegislativeEntityAction(
       tableName = "chamber_book_entries";
       orgColumn = "chamber_organization_id";
       targetOrgId = chamberId;
-      patch = { ...patch, status: "draft" };
       label = "Assento em Livro Oficial";
       break;
     case "councilor":
@@ -543,6 +542,14 @@ export async function restoreLegislativeEntityAction(
     (existing.name as string | undefined) ||
     (existing.protocol_number as string | undefined) ||
     label;
+
+  if (entityType === "book_entry") {
+    const wasSigned = Boolean(existing.signed_at || existing.signed_by || existing.status === "rectified");
+    patch = { ...patch, status: wasSigned ? "signed" : "draft" };
+  }
+  if (entityType === "councilor") {
+    patch = { ...patch, is_voting_active: Boolean(existing.user_id) };
+  }
 
   const { error } = await admin
     .from(tableName)

@@ -10,6 +10,7 @@ import { createClient } from "../lib/supabase/client";
 import { AppShell, ForbiddenState, Modal } from "@gabinete360/ui";
 import type { BreadcrumbCrumb, NavGroup, AppNotification } from "@gabinete360/ui";
 import { QuickNormDrawer } from "./quick-norm-drawer";
+import { PlenaryRollCallBanner } from "./plenary/plenary-roll-call-banner";
 import {
   LayoutDashboard,
   Inbox,
@@ -34,6 +35,7 @@ import {
   History,
   Send,
   Tv2,
+  Monitor,
   Vote,
 } from "lucide-react";
 
@@ -127,6 +129,123 @@ export function ClientShell({
       clearTimeout(timer);
     };
   }, [globalQuery, orgId]);
+
+  const [sidebarChamberSlug, setSidebarChamberSlug] = useState<string>("");
+  const [sidebarChamberId, setSidebarChamberId] = useState<string>("");
+
+  useEffect(() => {
+    if (!orgId) {
+      setSidebarChamberSlug("");
+      setSidebarChamberId("");
+      return;
+    }
+    if (organization?.kind === "chamber" && organization.slug) {
+      setSidebarChamberSlug(organization.slug);
+      setSidebarChamberId(orgId);
+      return;
+    }
+    let cancelled = false;
+    const supabase = createClient();
+    supabase
+      .rpc("get_chamber_governance_context", { p_org_id: orgId })
+      .then(({ data }) => {
+        if (!cancelled && data?.chamber?.slug) {
+          setSidebarChamberSlug(String(data.chamber.slug));
+        }
+        if (!cancelled && data?.chamber?.id) {
+          setSidebarChamberId(String(data.chamber.id));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [orgId, organization?.kind, organization?.slug]);
+
+  // Presença online do vereador no portal (Heartbeat no banco + Realtime Presence por Câmara)
+  useEffect(() => {
+    if (!orgId || isTenantSuspended) return;
+    let cancelled = false;
+    const supabase = createClient();
+    const presenceChannels = new Map<string, ReturnType<typeof supabase.channel>>();
+
+    async function sendHeartbeat() {
+      if (cancelled) return;
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      try {
+        const res = await fetch("/api/presence/heartbeat", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            organizationId: orgId,
+            surface: pathname || "/dashboard",
+          }),
+        });
+        const json = (await res.json().catch(() => null)) as {
+          ok?: boolean;
+          tracked?: boolean;
+          councilorIds?: string[];
+          chamberIds?: string[];
+          lastSeenAt?: string;
+        } | null;
+        if (
+          cancelled ||
+          !json?.ok ||
+          !json.tracked ||
+          !Array.isArray(json.councilorIds) ||
+          json.councilorIds.length === 0
+        ) {
+          return;
+        }
+
+        const chamberList = Array.isArray(json.chamberIds) ? json.chamberIds : [];
+        for (const cid of chamberList) {
+          const payload = {
+            councilor_ids: json.councilorIds,
+            active_organization_id: orgId,
+            active_surface: pathname || "/dashboard",
+            last_seen_at: json.lastSeenAt || new Date().toISOString(),
+          };
+          const existing = presenceChannels.get(cid);
+          if (existing) {
+            void existing.track(payload);
+            continue;
+          }
+          const ch = supabase.channel(`chamber-online:${cid}`, {
+            config: { presence: { key: json.councilorIds.join(",") } },
+          });
+          presenceChannels.set(cid, ch);
+          ch.subscribe((status) => {
+            if (status === "SUBSCRIBED" && !cancelled) {
+              void ch.track(payload);
+            }
+          });
+        }
+      } catch {
+        // Silencioso para não interromper navegação
+      }
+    }
+
+    void sendHeartbeat();
+    const interval = setInterval(() => {
+      void sendHeartbeat();
+    }, 45000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void sendHeartbeat();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", onVisibility);
+      for (const ch of presenceChannels.values()) {
+        void supabase.removeChannel(ch);
+      }
+      presenceChannels.clear();
+    };
+  }, [orgId, pathname, isTenantSuspended, sidebarChamberId]);
 
   useEffect(() => {
     if (!orgId) {
@@ -387,6 +506,26 @@ export function ClientShell({
           active: isRouteActive("/legislativo/plenario"),
           onClick: () => router.push("/legislativo/plenario"),
         },
+        ...(sidebarChamberSlug
+          ? [
+              {
+                label: "Telão Principal (TV)",
+                href: `/painel/${sidebarChamberSlug}/principal`,
+                moduleKey: "legislative",
+                icon: <Tv2 className="h-4 w-4" />,
+                active: isRouteActive(`/painel/${sidebarChamberSlug}/principal`),
+                onClick: () => window.open(`/painel/${sidebarChamberSlug}/principal`, "_blank", "noopener,noreferrer"),
+              },
+              {
+                label: "Telão Suporte",
+                href: `/painel/${sidebarChamberSlug}/suporte`,
+                moduleKey: "legislative",
+                icon: <Monitor className="h-4 w-4" />,
+                active: isRouteActive(`/painel/${sidebarChamberSlug}/suporte`),
+                onClick: () => window.open(`/painel/${sidebarChamberSlug}/suporte`, "_blank", "noopener,noreferrer"),
+              },
+            ]
+          : []),
         {
           label: "Histórico & Memória",
           href: "/legislativo/historico",
@@ -837,7 +976,12 @@ export function ClientShell({
           />
         </div>
       ) : (
-        children
+        <>
+          {!pathname.startsWith("/plenario/votar") && (
+            <PlenaryRollCallBanner organizationId={orgId} chamberId={sidebarChamberId} />
+          )}
+          {children}
+        </>
       )}
       <QuickNormDrawer externalOpenSignal={normLookupTick} />
       <Modal

@@ -14,6 +14,12 @@ import type {
   PlenaryVote,
 } from "@gabinete360/types";
 
+export const dynamic = "force-dynamic";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+};
+
 function getAdminSupabase() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -65,6 +71,7 @@ export async function GET(req: NextRequest) {
         .select("*")
         .eq("id", sessionIdParam)
         .eq("chamber_organization_id", chamberOrg.id)
+        .is("deleted_at", null)
         .maybeSingle();
       sessionRow = (data ?? null) as PlenarySession | null;
     } else {
@@ -72,17 +79,29 @@ export async function GET(req: NextRequest) {
         .from("plenary_sessions")
         .select("*")
         .eq("chamber_organization_id", chamberOrg.id)
+        .is("deleted_at", null)
         .in("status", ["in_voting", "open", "suspended"])
         .order("opened_at", { ascending: false, nullsFirst: false })
-        .limit(1);
+        .limit(10);
 
-      if (liveSessions && liveSessions[0]) {
-        sessionRow = liveSessions[0] as PlenarySession;
+      if (liveSessions && liveSessions.length > 0) {
+        const priority: Record<string, number> = { in_voting: 0, open: 1, suspended: 2 };
+        const sortedLive = [...(liveSessions as PlenarySession[])].sort((a, b) => {
+          const pa = priority[a.status] ?? 9;
+          const pb = priority[b.status] ?? 9;
+          if (pa !== pb) return pa - pb;
+          const ta = new Date(a.opened_at || a.updated_at || a.scheduled_for).getTime();
+          const tb = new Date(b.opened_at || b.updated_at || b.scheduled_for).getTime();
+          return tb - ta;
+        });
+        sessionRow = sortedLive[0] ?? null;
       } else {
         const { data: latestSessions } = await admin
           .from("plenary_sessions")
           .select("*")
           .eq("chamber_organization_id", chamberOrg.id)
+          .is("deleted_at", null)
+          .neq("status", "cancelled")
           .order("scheduled_for", { ascending: false })
           .limit(1);
         sessionRow = (latestSessions?.[0] ?? null) as PlenarySession | null;
@@ -90,11 +109,15 @@ export async function GET(req: NextRequest) {
     }
 
     if (!sessionRow) {
-      return NextResponse.json({
-        success: true,
-        noSessionYet: true,
-        chamber: { id: chamberOrg.id, name: chamberOrg.name, slug: chamberOrg.slug },
-      });
+      return NextResponse.json(
+        {
+          success: true,
+          noSessionYet: true,
+          serverNowIso: new Date().toISOString(),
+          chamber: { id: chamberOrg.id, name: chamberOrg.name, slug: chamberOrg.slug },
+        },
+        { headers: NO_STORE_HEADERS }
+      );
     }
 
     // Autenticação do Telão: OU membro autenticado OU token de pareamento / PIN da sessão
@@ -150,22 +173,28 @@ export async function GET(req: NextRequest) {
     }
 
     // Blindagem total quando Sessão Secreta está ativa em tela pública (RI Arts. 26-27)
-    if (sessionRow.is_secret_session && !isController) {
-      return NextResponse.json({
-        success: true,
-        secretSessionLock: true,
-        chamber: { id: chamberOrg.id, name: chamberOrg.name, slug: chamberOrg.slug },
-        session: {
-          id: sessionRow.id,
-          title: sessionRow.title,
-          session_type: sessionRow.session_type,
-          status: sessionRow.status,
-          current_phase: sessionRow.current_phase,
-          display_mode: "secreta",
-          is_secret_session: true,
-          scheduled_for: sessionRow.scheduled_for,
+    // Aplica-se sempre em /painel/* (inclusive se alguém logado abrir no computador do telão).
+    if (sessionRow.is_secret_session) {
+      return NextResponse.json(
+        {
+          success: true,
+          secretSessionLock: true,
+          serverNowIso: new Date().toISOString(),
+          chamber: { id: chamberOrg.id, name: chamberOrg.name, slug: chamberOrg.slug },
+          governanceConfig: null,
+          session: {
+            id: sessionRow.id,
+            title: sessionRow.title,
+            session_type: sessionRow.session_type,
+            status: sessionRow.status,
+            current_phase: sessionRow.current_phase,
+            display_mode: "secreta",
+            is_secret_session: true,
+            scheduled_for: sessionRow.scheduled_for,
+          },
         },
-      });
+        { headers: NO_STORE_HEADERS }
+      );
     }
 
     const [legRes, govCfgRes, councilorsRes, attRes, agendaRes, speakersRes, normRes] = await Promise.all([
@@ -244,27 +273,31 @@ export async function GET(req: NextRequest) {
       ...safeSession
     } = sessionRow;
 
-    return NextResponse.json({
-      success: true,
-      chamber: { id: chamberOrg.id, name: chamberOrg.name, slug: chamberOrg.slug },
-      legislature: legRes.data ?? { name: "Legislatura Atual", total_seats: 15 },
-      governanceConfig: govCfgRes.data ?? null,
-      session: {
-        ...safeSession,
-        panel_layout: safeSession.panel_layout === "led_almg" ? "led_almg" : "classico",
-        panel_config: normalizePanelConfig(safeSession.panel_config),
+    return NextResponse.json(
+      {
+        success: true,
+        serverNowIso: new Date().toISOString(),
+        chamber: { id: chamberOrg.id, name: chamberOrg.name, slug: chamberOrg.slug },
+        legislature: legRes.data ?? { name: "Legislatura Atual", total_seats: 15 },
+        governanceConfig: govCfgRes.data ?? null,
+        session: {
+          ...safeSession,
+          panel_layout: safeSession.panel_layout === "led_almg" ? "led_almg" : "classico",
+          panel_config: normalizePanelConfig(safeSession.panel_config),
+        },
+        livePresencePin: canShowLivePin ? livePin : null,
+        councilors: sortCouncilorsForSeats((councilorsRes.data ?? []) as ChamberCouncilor[]),
+        attendance: (attRes.data ?? []) as PlenaryAttendance[],
+        agendaItems: sanitizedAgenda,
+        activeItem: sanitizedAgenda.find((a) => a.id === activeItem?.id) ?? null,
+        openVotes,
+        secretReceipts,
+        mesaCandidates,
+        speakers: (speakersRes.data ?? []) as PlenarySpeaker[],
+        projectedNormNode: normRes.data ?? null,
       },
-      livePresencePin: canShowLivePin ? livePin : null,
-      councilors: sortCouncilorsForSeats((councilorsRes.data ?? []) as ChamberCouncilor[]),
-      attendance: (attRes.data ?? []) as PlenaryAttendance[],
-      agendaItems: sanitizedAgenda,
-      activeItem: sanitizedAgenda.find((a) => a.id === activeItem?.id) ?? null,
-      openVotes,
-      secretReceipts,
-      mesaCandidates,
-      speakers: (speakersRes.data ?? []) as PlenarySpeaker[],
-      projectedNormNode: normRes.data ?? null,
-    });
+      { headers: NO_STORE_HEADERS }
+    );
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Erro ao carregar painel do Plenário." },

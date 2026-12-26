@@ -642,7 +642,7 @@ export async function createTenantAction(input: CreateTenantInput) {
   );
 
   if (tenantRes.error || !tenantRes.data) {
-    await adminClient.from("organizations").delete().eq("id", orgRow.id);
+    await deleteOperationalOrganizationCascade(adminClient, orgRow.id);
     return {
       success: false as const,
       error: tenantRes.error?.message || "Erro ao registrar tenant no Control Plane.",
@@ -720,6 +720,12 @@ export async function createTenantAction(input: CreateTenantInput) {
         createdAuthUserId = targetUserId;
         memStatus = "invited";
       }
+    } else if (ownerPass.length >= 8) {
+      await adminClient.auth.admin.updateUserById(targetUserId, {
+        password: ownerPass,
+        email_confirm: true,
+      });
+      memStatus = "active";
     }
 
     if (targetUserId) {

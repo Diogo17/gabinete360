@@ -12,12 +12,6 @@ import {
   Input,
   Select,
   ResponsiveTable,
-  Table,
-  Thead,
-  Tbody,
-  Tr,
-  Th,
-  Td,
   Modal,
   NoticeBanner,
   SkeletonLoader,
@@ -541,38 +535,40 @@ export default function AdminsManagementPage() {
         size="lg"
       >
         <div className="space-y-4">
-          <div className="overflow-x-auto border border-line rounded-lg">
-            <Table>
-              <Thead>
-                <Tr>
-                  <Th>Permissão Granular</Th>
-                  {rbacData.roles.map((r) => (
-                    <Th key={r.id} className="text-center text-[10px]">{r.role_key}</Th>
-                  ))}
-                </Tr>
-              </Thead>
-              <Tbody>
-                {rbacData.permissions.map((perm) => (
-                  <Tr key={perm.id}>
-                    <Td>
-                      <div className="font-mono font-bold text-[11px] text-ink">{perm.permission_key}</div>
-                      <div className="text-[10px] text-muted">{perm.description}</div>
-                    </Td>
-                    {rbacData.roles.map((r) => {
-                      const has = rbacData.rolePermissions.some(
-                        (rp) => rp.role_id === r.id && rp.permission_id === perm.id
-                      );
-                      return (
-                        <Td key={r.id} className="text-center">
-                          {has ? <span className="text-green font-bold">✔</span> : <span className="text-muted/40">—</span>}
-                        </Td>
-                      );
-                    })}
-                  </Tr>
-                ))}
-              </Tbody>
-            </Table>
-          </div>
+          <ResponsiveTable
+            data={rbacData.permissions}
+            keyExtractor={(perm) => perm.id}
+            emptyMessage="Nenhuma permissão registrada."
+            columns={[
+              {
+                key: "perm",
+                header: "Permissão Granular",
+                mobileLabel: "Permissão",
+                cell: (perm) => (
+                  <div>
+                    <div className="font-mono font-bold text-[11px] text-ink">{perm.permission_key}</div>
+                    <div className="text-[10px] text-muted">{perm.description}</div>
+                  </div>
+                ),
+              },
+              ...rbacData.roles.map((r) => ({
+                key: r.id,
+                header: r.role_key,
+                mobileLabel: r.role_key,
+                className: "text-center",
+                cell: (perm: (typeof rbacData.permissions)[number]) => {
+                  const has = rbacData.rolePermissions.some(
+                    (rp) => rp.role_id === r.id && rp.permission_id === perm.id
+                  );
+                  return has ? (
+                    <span className="text-green font-bold">✔</span>
+                  ) : (
+                    <span className="text-muted/40">—</span>
+                  );
+                },
+              })),
+            ]}
+          />
 
           <div className="flex justify-end pt-2">
             <Button variant="primary" size="sm" onClick={() => setIsPermissionsModalOpen(false)}>

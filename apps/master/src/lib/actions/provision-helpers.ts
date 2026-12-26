@@ -199,6 +199,31 @@ export async function deleteOperationalOrganizationCascade(
     };
   }
 
+  // Tabelas plenárias e camarárias vinculadas a chamber_organization_id (limpar votos/recibos/cédulas/notas antes das sessões/pautas/vereadores)
+  const tablesByChamberId = [
+    "plenary_votes",
+    "plenary_secret_receipts",
+    "plenary_secret_ballots",
+    "plenary_discussion_notes",
+    "plenary_mesa_candidates",
+    "plenary_speakers",
+    "plenary_attendance",
+    "plenary_agenda_items",
+    "plenary_display_presets",
+    "plenary_sessions",
+    "chamber_book_entries",
+    "chamber_official_books",
+    "chamber_mesa_terms",
+    "chamber_councilor_sensitive_docs",
+    "chamber_councilors",
+    "chamber_legislatures",
+  ];
+
+  for (const tbl of tablesByChamberId) {
+    await adminClient.from(tbl).delete().eq("chamber_organization_id", organizationId);
+  }
+
+  // Tabelas por organization_id (nota: document_versions e norm_node_versions cascatam via legislative_items / norm_documents)
   const tablesByOrgId = [
     "report_access_grants",
     "reports",
@@ -208,15 +233,22 @@ export async function deleteOperationalOrganizationCascade(
     "task_assignments",
     "tasks",
     "inspection_cases",
+    "popular_participation_votes",
     "popular_participation",
     "demands",
     "parliamentary_amendments",
+    "document_ingestions",
     "document_approvals",
     "document_protocols",
-    "document_versions",
+    "signature_requests",
+    "smart_recipients",
+    "norm_consolidation_proposals",
+    "norm_documents",
+    "chamber_governance_configs",
     "legislative_items",
     "agenda_events",
     "citizens",
+    "departments",
     "parliamentary_profiles",
     "demand_categories",
     "memberships",

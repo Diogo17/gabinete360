@@ -7,8 +7,13 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "../supabase/server";
 import { requireModuleEnabled } from "../tenant/entitlements";
 import { recordLegislativeHistory } from "../legislative/history";
+import {
+  generateAndPersistSessionReport,
+  type SessionOfficialReportPayload,
+} from "../legislative/session-report";
 import type {
   ChamberCouncilor,
+  ChamberCouncilorPresence,
   ChamberGovernanceConfig,
   ChamberGovernanceContext,
   ChamberLegislature,
@@ -103,10 +108,24 @@ export async function getCurrentNetworkIpAction(): Promise<{ success: boolean; i
   return { success: true, ip };
 }
 
-async function broadcastPlenaryEvent(sessionId: string, reason: string) {
+async function broadcastPlenaryEvent(sessionId: string, reason: string, chamberOrgId?: string | null) {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !serviceKey) return;
+  const messages: Array<{ topic: string; event: string; payload: Record<string, unknown> }> = [
+    {
+      topic: `plenary:${sessionId}`,
+      event: "sync",
+      payload: { reason, ts: Date.now() },
+    },
+  ];
+  if (chamberOrgId) {
+    messages.push({
+      topic: `plenary-chamber:${chamberOrgId}`,
+      event: "sync",
+      payload: { sessionId, reason, ts: Date.now() },
+    });
+  }
   try {
     await fetch(`${url.replace(/\/+$/, "")}/realtime/v1/api/broadcast`, {
       method: "POST",
@@ -115,15 +134,7 @@ async function broadcastPlenaryEvent(sessionId: string, reason: string) {
         apikey: serviceKey,
         Authorization: `Bearer ${serviceKey}`,
       },
-      body: JSON.stringify({
-        messages: [
-          {
-            topic: `plenary:${sessionId}`,
-            event: "sync",
-            payload: { reason, ts: Date.now() },
-          },
-        ],
-      }),
+      body: JSON.stringify({ messages }),
     });
   } catch {
     // Não interrompe fluxo operacional se broadcast HTTP oscilar; Postgres Changes e client fallback garantem entrega
@@ -191,6 +202,7 @@ export async function listPlenarySessionsAction(
   legislature?: ChamberGovernanceContext["legislature"];
   mesaTerms?: ChamberMesaTerm[];
   displayPresets?: PlenaryDisplayPreset[];
+  onlinePresences?: ChamberCouncilorPresence[];
   itemsTotal?: number;
   legislativeItems?: Array<{
     id: string;
@@ -244,6 +256,7 @@ export async function listPlenarySessionsAction(
       councilors: [],
       legislature: null,
       mesaTerms: [],
+      onlinePresences: [],
       legislativeItems: [],
       itemsTotal: 0,
     };
@@ -252,7 +265,7 @@ export async function listPlenarySessionsAction(
   const chamberId = context.chamber.id;
   const admin = getAdminSupabase() ?? supabase;
 
-  const [sessRes, archivedSessRes, councilorsRes, mesaRes, orgRes, itemsRes, presetsRes] = await Promise.all([
+  const [sessRes, archivedSessRes, councilorsRes, mesaRes, orgRes, itemsRes, presetsRes, presenceRes] = await Promise.all([
     admin
       .from("plenary_sessions")
       .select("*", { count: "exact" })
@@ -300,6 +313,10 @@ export async function listPlenarySessionsAction(
       .is("deleted_at", null)
       .order("is_default", { ascending: false })
       .order("created_at", { ascending: false }),
+    admin
+      .from("chamber_councilor_presence")
+      .select("*")
+      .eq("chamber_organization_id", chamberId),
   ]);
 
   return {
@@ -313,6 +330,7 @@ export async function listPlenarySessionsAction(
     legislature: context.legislature ?? null,
     mesaTerms: (mesaRes.data ?? []) as ChamberMesaTerm[],
     displayPresets: (presetsRes.data ?? []) as PlenaryDisplayPreset[],
+    onlinePresences: (presenceRes.data ?? []) as ChamberCouncilorPresence[],
     itemsTotal: itemsRes.count ?? (itemsRes.data?.length ?? 0),
     legislativeItems: (itemsRes.data ?? []) as Array<{
       id: string;
@@ -433,8 +451,21 @@ export async function createPlenarySessionAction(
       .is("deleted_at", null)
       .maybeSingle();
     if (presetRow) {
-      panelLayout = (presetRow.panel_layout as PlenaryPanelLayout) || "classico";
-      panelConfig = (presetRow.panel_config as Record<string, unknown>) || {};
+      panelLayout = presetRow.panel_layout === "led_almg" ? "led_almg" : "classico";
+      panelConfig = normalizePanelConfig((presetRow.panel_config as PlenaryPanelConfig) || {});
+    }
+  } else {
+    const { data: defaultPreset } = await admin
+      .from("plenary_display_presets")
+      .select("panel_layout, panel_config")
+      .eq("chamber_organization_id", chamberId)
+      .eq("is_default", true)
+      .is("deleted_at", null)
+      .limit(1)
+      .maybeSingle();
+    if (defaultPreset) {
+      panelLayout = defaultPreset.panel_layout === "led_almg" ? "led_almg" : "classico";
+      panelConfig = normalizePanelConfig((defaultPreset.panel_config as PlenaryPanelConfig) || {});
     }
   }
 
@@ -833,6 +864,7 @@ export async function saveSessionMemorySummaryAction(
 
     revalidatePath(`/legislativo/plenario/${sessionId}/mesa`);
     revalidatePath("/legislativo/historico");
+    await broadcastPlenaryEvent(sessionId, "session_memory_saved", session.chamber_organization_id);
     return { success: true };
   } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : "Erro ao salvar memória da sessão." };
@@ -859,6 +891,7 @@ export async function getPlenarySessionBundleAction(sessionId: string): Promise<
   projectedNormNode?: NormNode | null;
   discussionNotes?: PlenaryDiscussionNote[];
   displayPresets?: PlenaryDisplayPreset[];
+  onlinePresences?: ChamberCouncilorPresence[];
   historyEvents?: LegislativeHistoryEvent[];
 }> {
   if (!UUID_REGEX.test(sessionId)) {
@@ -908,6 +941,7 @@ export async function getPlenarySessionBundleAction(sessionId: string): Promise<
     notesRes,
     presetsRes,
     histRes,
+    presenceRes,
   ] = await Promise.all([
     admin.from("organizations").select("id, name, slug").eq("id", chamberOrgId).maybeSingle(),
     admin.from("chamber_legislatures").select("*").eq("id", sessionRow.legislature_id).maybeSingle(),
@@ -926,6 +960,7 @@ export async function getPlenarySessionBundleAction(sessionId: string): Promise<
     admin.from("plenary_discussion_notes").select("*").eq("session_id", sessionId).is("deleted_at", null).order("created_at", { ascending: true }),
     admin.from("plenary_display_presets").select("*").eq("chamber_organization_id", chamberOrgId).is("deleted_at", null).order("is_default", { ascending: false }).order("created_at", { ascending: false }),
     admin.from("legislative_history_events").select("*").eq("session_id", sessionId).order("created_at", { ascending: false }).limit(150),
+    admin.from("chamber_councilor_presence").select("*").eq("chamber_organization_id", chamberOrgId),
   ]);
 
   const sortedCouncilors = sortCouncilorsForSeats((councilorsRes.data ?? []) as ChamberCouncilor[]);
@@ -950,6 +985,7 @@ export async function getPlenarySessionBundleAction(sessionId: string): Promise<
     projectedNormNode: (normRes.data ?? null) as NormNode | null,
     discussionNotes: (notesRes.data ?? []) as PlenaryDiscussionNote[],
     displayPresets: (presetsRes.data ?? []) as PlenaryDisplayPreset[],
+    onlinePresences: (presenceRes.data ?? []) as ChamberCouncilorPresence[],
     historyEvents: (histRes.data ?? []) as LegislativeHistoryEvent[],
   };
 }
@@ -977,6 +1013,7 @@ export async function updatePlenarySessionStateAction(
     rotateAttendancePin?: boolean;
     panelLayout?: PlenaryPanelLayout;
     panelConfig?: Partial<PlenaryPanelConfig>;
+    replacePanelConfig?: boolean;
   }
 ) {
   try {
@@ -985,7 +1022,7 @@ export async function updatePlenarySessionStateAction(
 
     if (patch.status !== undefined) {
       updateData.status = patch.status;
-      if (patch.status === "open" && !session.opened_at) {
+      if ((patch.status === "open" || patch.status === "in_voting") && !session.opened_at) {
         updateData.opened_at = new Date().toISOString();
       }
       if (patch.status === "closed") {
@@ -994,7 +1031,15 @@ export async function updatePlenarySessionStateAction(
       }
     }
     if (patch.currentPhase !== undefined) updateData.current_phase = patch.currentPhase;
-    if (patch.displayMode !== undefined) updateData.display_mode = patch.displayMode;
+    if (patch.displayMode !== undefined) {
+      updateData.display_mode = patch.displayMode;
+      if (patch.displayMode === "secreta" && patch.isSecretSession === undefined) {
+        updateData.is_secret_session = true;
+      }
+      if (patch.displayMode !== "norma" && patch.projectedNormNodeId === undefined && session.projected_norm_node_id) {
+        updateData.projected_norm_node_id = null;
+      }
+    }
     if (patch.activeAgendaItemId !== undefined) updateData.active_agenda_item_id = patch.activeAgendaItemId;
     if (patch.activeSpeakerId !== undefined) updateData.active_speaker_id = patch.activeSpeakerId;
     if (patch.projectedNormNodeId !== undefined) {
@@ -1050,10 +1095,12 @@ export async function updatePlenarySessionStateAction(
           error: "URL de transmissão inválida: informe um endereço HTTPS válido (ex.: link YouTube Live).",
         };
       }
-      const mergedCfg = {
-        ...(session.panel_config ?? {}),
-        ...patch.panelConfig,
-      };
+      const mergedCfg = patch.replacePanelConfig
+        ? patch.panelConfig
+        : {
+            ...(session.panel_config ?? {}),
+            ...patch.panelConfig,
+          };
       updateData.panel_config = normalizePanelConfig(mergedCfg);
     }
 
@@ -1067,7 +1114,7 @@ export async function updatePlenarySessionStateAction(
         updateData.timer_started_at = new Date().toISOString();
       } else if (!patch.timerRunning && session.timer_running) {
         const startedMs = session.timer_started_at ? new Date(session.timer_started_at).getTime() : Date.now();
-        const deltaSec = Math.max(0, Math.floor((Date.now() - startedMs) / 1000));
+        const deltaSec = Math.max(0, Math.round((Date.now() - startedMs) / 1000));
         updateData.timer_running = false;
         updateData.timer_started_at = null;
         updateData.timer_elapsed_seconds = (session.timer_elapsed_seconds || 0) + deltaSec;
@@ -1076,6 +1123,12 @@ export async function updatePlenarySessionStateAction(
 
     const { error } = await admin.from("plenary_sessions").update(updateData).eq("id", sessionId);
     if (error) return { success: false, error: error.message };
+
+    if (patch.status === "closed") {
+      await generateAndPersistSessionReport(admin, sessionId, user.id);
+    }
+
+    await broadcastPlenaryEvent(sessionId, "session_state_updated", session.chamber_organization_id);
 
     const isDisplayChange =
       patch.displayMode !== undefined ||
@@ -1124,10 +1177,70 @@ export async function updatePlenarySessionStateAction(
     await broadcastPlenaryEvent(sessionId, "session_state_updated");
     revalidatePath(`/legislativo/plenario/${sessionId}/mesa`);
     revalidatePath("/legislativo/historico");
+    await broadcastPlenaryEvent(sessionId, "session_memory_saved", session.chamber_organization_id);
     return { success: true };
   } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : "Erro ao atualizar sessão." };
   }
+}
+
+export async function generateSessionReportAction(sessionId: string): Promise<{
+  success: boolean;
+  error?: string;
+  report?: SessionOfficialReportPayload;
+}> {
+  if (!UUID_REGEX.test(sessionId)) {
+    return { success: false, error: "Identificador de sessão inválido." };
+  }
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { success: false, error: "Usuário não autenticado." };
+
+  const admin = getAdminSupabase();
+  if (!admin) return { success: false, error: "Service role indisponível." };
+
+  const { data: sess } = await admin
+    .from("plenary_sessions")
+    .select("id, chamber_organization_id, title")
+    .eq("id", sessionId)
+    .maybeSingle();
+  if (!sess) return { success: false, error: "Sessão não encontrada." };
+
+  const chamberOrgId = String(sess.chamber_organization_id);
+  const { data: canAccess } = await supabase.rpc("can_access_chamber_plenary", {
+    p_chamber_org_id: chamberOrgId,
+    p_user_id: user.id,
+  });
+  if (!canAccess) {
+    return { success: false, error: "Sem permissão nesta Câmara." };
+  }
+
+  const report = await generateAndPersistSessionReport(admin, sessionId, user.id);
+  if (!report) {
+    return { success: false, error: "Falha ao consolidar o relatório oficial da sessão." };
+  }
+
+  const { ip } = await getRequestAuditMeta();
+  await recordLegislativeHistory(admin, {
+    chamberOrganizationId: chamberOrgId,
+    organizationId: chamberOrgId,
+    sessionId,
+    entityType: "plenary_session",
+    entityId: sessionId,
+    entityLabel: String(sess.title || "Sessão Plenária"),
+    action: "updated",
+    summary: `Relatório oficial da sessão consolidado e autenticado (SHA-256 ${report.reportHash.slice(0, 12).toUpperCase()}).`,
+    metadata: { report_hash: report.reportHash, generated_at: report.generatedAt },
+    actorUserId: user.id,
+    actorIp: ip,
+  });
+
+  revalidatePath(`/legislativo/plenario/${sessionId}/mesa`);
+  revalidatePath("/legislativo/historico");
+  revalidatePath("/legislativo/plenario");
+  return { success: true, report };
 }
 
 export async function markPlenaryAttendanceAction(
@@ -1136,7 +1249,7 @@ export async function markPlenaryAttendanceAction(
     councilorId?: string;
     status: PlenaryAttendanceStatus;
     pin?: string;
-    via?: "terminal" | "mesa" | "pin";
+    via?: "terminal" | "mesa" | "pin" | "portal";
     arrivalPhase?: "chamada_inicial" | "pequeno_expediente" | "ordem_do_dia" | "apos_tolerancia";
     notes?: string | null;
   }
@@ -1164,7 +1277,15 @@ export async function markPlenaryAttendanceAction(
     .select("*")
     .eq("id", sessionId)
     .maybeSingle();
-  if (!session) return { success: false, error: "Sessão não encontrada." };
+  if (!session || session.deleted_at) {
+    return { success: false, error: "Sessão não encontrada." };
+  }
+  if (session.status === "closed" || session.status === "cancelled") {
+    return {
+      success: false,
+      error: "Esta sessão já foi encerrada ou cancelada; a presença regimental está bloqueada.",
+    };
+  }
 
   const chamberOrgId = session.chamber_organization_id as string;
   const { data: canControl } = await supabase.rpc("can_control_chamber_plenary", {
@@ -1173,19 +1294,41 @@ export async function markPlenaryAttendanceAction(
   });
 
   const { ip: clientIp, deviceLabel } = await getRequestAuditMeta();
+  const isSelfPortalCheckIn = !input.councilorId;
   let targetCouncilorId = input.councilorId || null;
   let verifiedWithPin = false;
-  if (!canControl) {
-    // Vereador marcando a própria presença no Terminal (RI Art. 32)
+
+  if (!isSelfPortalCheckIn) {
+    if (!canControl) {
+      return {
+        success: false,
+        error: "Somente a Mesa/Operador pode alterar a presença de outro parlamentar.",
+      };
+    }
+  } else {
+    // Auto-confirmação pelo portal/terminal (inclui Presidente/Secretário quando confirmam a própria presença)
+    if (session.status !== "open" && session.status !== "in_voting") {
+      return {
+        success: false,
+        error: "A Mesa Diretora precisa abrir a sessão ou chamada de quórum antes da confirmação.",
+      };
+    }
+    if (cleanAtt.status !== "presente") {
+      return {
+        success: false,
+        error: "Pelo portal do vereador apenas é possível confirmar sua própria presença em sessão.",
+      };
+    }
     const { data: mine } = await admin
       .from("chamber_councilors")
       .select("id, is_voting_active")
       .eq("chamber_organization_id", chamberOrgId)
       .eq("user_id", user.id)
+      .is("deleted_at", null)
       .maybeSingle();
 
     if (!mine || !mine.is_voting_active) {
-      return { success: false, error: "Somente vereadores ativos da Casa podem confirmar presença pelo terminal." };
+      return { success: false, error: "Somente vereadores ativos da Casa podem confirmar presença pelo portal." };
     }
     const allowedIp = String(session.allowed_network_ip || "").trim();
     if (allowedIp && clientIp !== allowedIp && !clientIp?.startsWith(allowedIp)) {
@@ -1194,14 +1337,17 @@ export async function markPlenaryAttendanceAction(
         error: "Autenticação presencial bloqueada fora da rede Wi-Fi institucional configurada pela Câmara.",
       };
     }
-    if ((input.pin || "").trim() !== String(session.attendance_pin)) {
-      return {
-        success: false,
-        error: "PIN presencial incorreto ou rotacionado. Confira o código de 6 dígitos exibido agora no Telão do Plenário.",
-      };
+    const requirePin = session.require_live_pin_to_vote !== false;
+    if (requirePin) {
+      if ((input.pin || "").trim() !== String(session.attendance_pin)) {
+        return {
+          success: false,
+          error: "PIN presencial incorreto ou rotacionado. Confira o código de 6 dígitos exibido agora no Telão do Plenário.",
+        };
+      }
+      verifiedWithPin = true;
     }
     targetCouncilorId = mine.id;
-    verifiedWithPin = true;
   }
 
   if (!targetCouncilorId) {
@@ -1209,23 +1355,36 @@ export async function markPlenaryAttendanceAction(
   }
 
   const nowIso = new Date().toISOString();
-  const viaMode = cleanAtt.via || (canControl ? "mesa" : "pin");
+  const computedArrivalPhase: "chamada_inicial" | "pequeno_expediente" | "ordem_do_dia" | "apos_tolerancia" =
+    cleanAtt.arrivalPhase ||
+    (session.current_phase === "abertura"
+      ? "chamada_inicial"
+      : session.current_phase === "pequeno_expediente"
+        ? "pequeno_expediente"
+        : session.opened_at && Date.now() - new Date(session.opened_at).getTime() > 20 * 60_000
+          ? "apos_tolerancia"
+          : "ordem_do_dia");
+
+  const viaMode =
+    cleanAtt.via ||
+    (isSelfPortalCheckIn ? (verifiedWithPin ? "pin" : "portal") : "mesa");
+
   const { error } = await admin.from("plenary_attendance").upsert(
     {
       session_id: sessionId,
       chamber_organization_id: chamberOrgId,
       councilor_id: targetCouncilorId,
       status: cleanAtt.status,
-      arrival_phase: cleanAtt.arrivalPhase || (session.current_phase === "pequeno_expediente" ? "pequeno_expediente" : "ordem_do_dia"),
+      arrival_phase: computedArrivalPhase,
       checked_in_at: cleanAtt.status === "presente" ? nowIso : null,
       checked_in_via: viaMode,
       ...(cleanAtt.notes !== undefined ? { notes: cleanAtt.notes?.trim() || null } : {}),
-      ...(verifiedWithPin || (canControl && cleanAtt.status === "presente")
+      ...(cleanAtt.status === "presente"
         ? {
             live_pin_verified_at: nowIso,
-            verified_pin_snapshot: String(session.attendance_pin),
+            verified_pin_snapshot: verifiedWithPin ? String(session.attendance_pin) : null,
             verified_ip: clientIp,
-            verified_device_label: canControl ? "Mesa Diretora" : deviceLabel,
+            verified_device_label: isSelfPortalCheckIn ? deviceLabel : "Mesa Diretora",
           }
         : {}),
     },
@@ -1241,15 +1400,224 @@ export async function markPlenaryAttendanceAction(
     entityType: "plenary_attendance",
     entityId: targetCouncilorId,
     action: "updated",
-    summary: `Presença atualizada para "${cleanAtt.status}" via ${viaMode}.`,
+    summary: `Presença atualizada para "${cleanAtt.status}" via ${viaMode} (${computedArrivalPhase}).`,
     reason: cleanAtt.notes?.trim() || null,
-    afterSnapshot: { status: cleanAtt.status, via: viaMode },
+    afterSnapshot: { status: cleanAtt.status, via: viaMode, arrival_phase: computedArrivalPhase },
     actorUserId: user.id,
     actorIp: clientIp,
   });
 
-  await broadcastPlenaryEvent(sessionId, "attendance_updated");
+  await broadcastPlenaryEvent(sessionId, "attendance_updated", chamberOrgId);
+  revalidatePath("/legislativo/plenario");
+  revalidatePath(`/legislativo/plenario/${sessionId}/mesa`);
+  revalidatePath("/plenario/votar");
   return { success: true };
+}
+
+export async function togglePlenaryRollCallAction(sessionId: string, openRollCall: boolean) {
+  try {
+    const { user, admin, session } = await requireChamberControlForSession(sessionId);
+    if (session.deleted_at || session.status === "closed" || session.status === "cancelled") {
+      return { success: false, error: "Sessão encerrada ou cancelada." };
+    }
+
+    const nowIso = new Date().toISOString();
+    const currentCfg = (session.election_config as PlenaryElectionConfig) || {};
+    const nextElectionCfg: PlenaryElectionConfig = {
+      ...currentCfg,
+      roll_call_open: openRollCall,
+      roll_call_started_at: openRollCall ? nowIso : currentCfg.roll_call_started_at ?? null,
+    };
+
+    const updatePayload: Record<string, unknown> = {
+      election_config: nextElectionCfg,
+      updated_by: user.id,
+    };
+    if (openRollCall && session.status === "scheduled") {
+      updatePayload.status = "open";
+      updatePayload.opened_at = session.opened_at || nowIso;
+      updatePayload.current_phase = "abertura";
+      updatePayload.timer_running = true;
+      updatePayload.timer_started_at = nowIso;
+    }
+
+    const { error } = await admin
+      .from("plenary_sessions")
+      .update(updatePayload)
+      .eq("id", sessionId);
+
+    if (error) return { success: false, error: error.message };
+
+    const { ip } = await getRequestAuditMeta();
+    await recordLegislativeHistory(admin, {
+      chamberOrganizationId: session.chamber_organization_id,
+      organizationId: session.chamber_organization_id,
+      sessionId,
+      entityType: "plenary_session",
+      entityId: sessionId,
+      entityLabel: session.title,
+      action: "status_changed",
+      summary: openRollCall
+        ? "Chamada de Quórum aberta pela Mesa Diretora para confirmação dos vereadores."
+        : "Chamada de Quórum encerrada pela Mesa Diretora.",
+      afterSnapshot: { roll_call_open: openRollCall, status: updatePayload.status || session.status },
+      actorUserId: user.id,
+      actorIp: ip,
+    });
+
+    await broadcastPlenaryEvent(
+      sessionId,
+      openRollCall ? "roll_call_opened" : "roll_call_closed",
+      session.chamber_organization_id
+    );
+    revalidatePath("/legislativo/plenario");
+    revalidatePath(`/legislativo/plenario/${sessionId}/mesa`);
+    revalidatePath("/plenario/votar");
+    return { success: true };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : "Erro ao controlar chamada de quórum.",
+    };
+  }
+}
+
+export async function getMyPendingPlenaryCallAction(organizationId: string): Promise<{
+  success: boolean;
+  hasActiveSession: boolean;
+  error?: string;
+  chamber?: { id: string; name: string; slug: string };
+  session?: {
+    id: string;
+    title: string;
+    session_type: PlenarySessionType;
+    session_number: number;
+    session_year: number;
+    status: PlenarySessionStatus;
+    current_phase: PlenarySessionPhase;
+    require_live_pin_to_vote: boolean;
+    allowed_network_ip?: string | null;
+    roll_call_open: boolean;
+    roll_call_started_at?: string | null;
+  };
+  councilor?: ChamberCouncilor | null;
+  myAttendance?: PlenaryAttendance | null;
+  quorum?: {
+    presentCount: number;
+    totalSeats: number;
+    oneThird: number;
+    absoluteMajority: number;
+    twoThirds: number;
+  };
+  activeAgendaItem?: {
+    id: string;
+    code_label: string;
+    title: string;
+    voting_status: string;
+  } | null;
+}> {
+  if (!UUID_REGEX.test(organizationId)) {
+    return { success: false, hasActiveSession: false, error: "Organização inválida." };
+  }
+  const supabase = await createClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return { success: false, hasActiveSession: false, error: "Não autenticado." };
+
+  const { data: ctxData } = await supabase.rpc("get_chamber_governance_context", {
+    p_org_id: organizationId,
+  });
+  const ctx = ctxData as ChamberGovernanceContext | null;
+  if (!ctx?.authorized || !ctx.has_chamber || !ctx.chamber?.id) {
+    return { success: true, hasActiveSession: false };
+  }
+
+  const chamberId = ctx.chamber.id;
+  const admin = getAdminSupabase() ?? supabase;
+
+  const { data: sessionRow } = await admin
+    .from("plenary_sessions")
+    .select("*")
+    .eq("chamber_organization_id", chamberId)
+    .in("status", ["open", "in_voting"])
+    .is("deleted_at", null)
+    .order("opened_at", { ascending: false, nullsFirst: false })
+    .order("scheduled_for", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (!sessionRow) {
+    return { success: true, hasActiveSession: false };
+  }
+
+  const session = sessionRow as PlenarySession;
+  const [councilorRes, attRes, legRes, itemRes] = await Promise.all([
+    admin
+      .from("chamber_councilors")
+      .select("*")
+      .eq("chamber_organization_id", chamberId)
+      .eq("user_id", user.id)
+      .is("deleted_at", null)
+      .maybeSingle(),
+    admin.from("plenary_attendance").select("*").eq("session_id", session.id),
+    admin.from("chamber_legislatures").select("total_seats").eq("id", session.legislature_id).maybeSingle(),
+    session.active_agenda_item_id
+      ? admin
+          .from("plenary_agenda_items")
+          .select("id, code_label, title, voting_status")
+          .eq("id", session.active_agenda_item_id)
+          .is("deleted_at", null)
+          .maybeSingle()
+      : Promise.resolve({ data: null }),
+  ]);
+
+  const attList = (attRes.data ?? []) as PlenaryAttendance[];
+  const presentCount = attList.filter((a) => a.status === "presente").length;
+  const totalSeats = Number(legRes.data?.total_seats || ctx.legislature?.total_seats || 15);
+  const thresholds = getQuorumThresholds(totalSeats);
+  const myCouncilor = (councilorRes.data ?? null) as ChamberCouncilor | null;
+  const myAttendance = myCouncilor
+    ? attList.find((a) => a.councilor_id === myCouncilor.id) ?? null
+    : null;
+
+  return {
+    success: true,
+    hasActiveSession: true,
+    chamber: {
+      id: chamberId,
+      name: ctx.chamber.name,
+      slug: ctx.chamber.slug,
+    },
+    session: {
+      id: session.id,
+      title: session.title,
+      session_type: session.session_type,
+      session_number: session.session_number,
+      session_year: session.session_year,
+      status: session.status,
+      current_phase: session.current_phase,
+      require_live_pin_to_vote: session.require_live_pin_to_vote !== false,
+      allowed_network_ip: session.allowed_network_ip,
+      roll_call_open: Boolean(session.election_config?.roll_call_open),
+      roll_call_started_at: session.election_config?.roll_call_started_at ?? null,
+    },
+    councilor: myCouncilor,
+    myAttendance,
+    quorum: {
+      presentCount,
+      totalSeats,
+      oneThird: thresholds.oneThird,
+      absoluteMajority: thresholds.absoluteMajority,
+      twoThirds: thresholds.twoThirds,
+    },
+    activeAgendaItem: (itemRes.data ?? null) as {
+      id: string;
+      code_label: string;
+      title: string;
+      voting_status: string;
+    } | null,
+  };
 }
 
 export async function addPlenaryAgendaItemAction(
@@ -1571,6 +1939,7 @@ export async function deletePlenaryAgendaItemAction(agendaItemId: string, reason
     await broadcastPlenaryEvent(item.session_id as string, "agenda_removed");
     revalidatePath(`/legislativo/plenario/${session.id}/mesa`);
     revalidatePath("/legislativo/historico");
+    await broadcastPlenaryEvent(session.id, "discussion_note_deleted", session.chamber_organization_id);
     return { success: true };
   } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : "Erro ao remover item." };
@@ -2142,6 +2511,7 @@ export async function rectifyAgendaVotingResultAction(agendaItemId: string, reas
     await broadcastPlenaryEvent(session.id, "voting_rectified");
     revalidatePath(`/legislativo/plenario/${session.id}/mesa`);
     revalidatePath("/legislativo/historico");
+    await broadcastPlenaryEvent(session.id, "discussion_note_deleted", session.chamber_organization_id);
     return { success: true };
   } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : "Erro ao retificar votação." };
@@ -2191,8 +2561,11 @@ export async function castPlenaryVoteAction(
     .select("*")
     .eq("id", agenda.session_id)
     .maybeSingle();
-  if (!sessionRow) return { success: false, error: "Sessão não encontrada." };
+  if (!sessionRow || sessionRow.deleted_at) return { success: false, error: "Sessão não encontrada." };
   const session = sessionRow as PlenarySession;
+  if (session.status !== "open" && session.status !== "in_voting") {
+    return { success: false, error: "A sessão não está aberta para votação no momento." };
+  }
 
   const { data: canControl } = await supabase.rpc("can_control_chamber_plenary", {
     p_chamber_org_id: session.chamber_organization_id,
@@ -2335,24 +2708,21 @@ export async function castPlenaryVoteAction(
       };
     }
 
-    const { error: recErr } = await admin.from("plenary_secret_receipts").insert({
-      agenda_item_id: agendaItemId,
-      session_id: session.id,
-      chamber_organization_id: session.chamber_organization_id,
-      councilor_id: councilor.id,
-      receipt_hash: receiptHash,
-      cast_ip: clientIp,
-      presence_verification_mode: presenceMode,
+    const { data: atomicRes, error: atomicErr } = await admin.rpc("cast_secret_ballot_atomic", {
+      p_agenda_item_id: agendaItemId,
+      p_session_id: session.id,
+      p_chamber_org_id: session.chamber_organization_id,
+      p_councilor_id: councilor.id,
+      p_receipt_hash: receiptHash,
+      p_ballot_option: ballotOption,
+      p_cast_ip: clientIp,
+      p_presence_mode: presenceMode,
     });
-    if (recErr) return { success: false, error: recErr.message };
-
-    const { error: balErr } = await admin.from("plenary_secret_ballots").insert({
-      agenda_item_id: agendaItemId,
-      session_id: session.id,
-      chamber_organization_id: session.chamber_organization_id,
-      ballot_option: ballotOption,
-    });
-    if (balErr) return { success: false, error: balErr.message };
+    if (atomicErr) return { success: false, error: atomicErr.message };
+    const atomicPayload = atomicRes as { ok?: boolean; error?: string } | null;
+    if (!atomicPayload?.ok) {
+      return { success: false, error: atomicPayload?.error || "Erro ao depositar voto em escrutínio secreto." };
+    }
 
     await broadcastPlenaryEvent(session.id, "secret_ballot_deposited");
     return { success: true, receiptHash, secret: true };
@@ -2890,6 +3260,7 @@ export async function editPlenaryDiscussionNoteAction(
 
     revalidatePath(`/legislativo/plenario/${session.id}/mesa`);
     revalidatePath("/legislativo/historico");
+    await broadcastPlenaryEvent(session.id, "discussion_note_updated", session.chamber_organization_id);
     return { success: true, note: updated as PlenaryDiscussionNote };
   } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : "Erro ao editar discussão." };
@@ -2938,6 +3309,7 @@ export async function deletePlenaryDiscussionNoteAction(noteId: string, reason?:
 
     revalidatePath(`/legislativo/plenario/${session.id}/mesa`);
     revalidatePath("/legislativo/historico");
+    await broadcastPlenaryEvent(session.id, "discussion_note_deleted", session.chamber_organization_id);
     return { success: true };
   } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : "Erro ao remover discussão." };
@@ -2962,7 +3334,19 @@ export async function savePlenaryDisplayPresetAction(
   const clean = parsed.data;
   try {
     const { user, admin, session } = await requireChamberControlForSession(sessionId);
-    const normalizedCfg = normalizePanelConfig(clean.panelConfig ?? session.panel_config ?? {});
+    const rawCfg = (clean.panelConfig ?? session.panel_config ?? {}) as Partial<PlenaryPanelConfig>;
+    if (
+      rawCfg.broadcast_url !== undefined &&
+      rawCfg.broadcast_url !== null &&
+      String(rawCfg.broadcast_url).trim().length > 0 &&
+      !sanitizeBroadcastUrl(rawCfg.broadcast_url)
+    ) {
+      return {
+        success: false,
+        error: "URL de transmissão inválida no preset: informe um endereço HTTPS válido.",
+      };
+    }
+    const normalizedCfg = normalizePanelConfig(rawCfg);
 
     if (clean.isDefault) {
       await admin
@@ -3001,6 +3385,9 @@ export async function savePlenaryDisplayPresetAction(
         actorUserId: user.id,
       });
 
+      revalidatePath(`/legislativo/plenario/${sessionId}/mesa`);
+      revalidatePath("/legislativo/plenario");
+      await broadcastPlenaryEvent(sessionId, "preset_updated", session.chamber_organization_id);
       return { success: true, preset: updated as PlenaryDisplayPreset };
     }
 
@@ -3035,6 +3422,7 @@ export async function savePlenaryDisplayPresetAction(
 
     revalidatePath(`/legislativo/plenario/${sessionId}/mesa`);
     revalidatePath("/legislativo/plenario");
+    await broadcastPlenaryEvent(sessionId, "preset_created", session.chamber_organization_id);
     return { success: true, preset: inserted as PlenaryDisplayPreset };
   } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : "Erro ao salvar preset de telão." };
@@ -3073,6 +3461,7 @@ export async function deletePlenaryDisplayPresetAction(sessionId: string, preset
 
     revalidatePath(`/legislativo/plenario/${sessionId}/mesa`);
     revalidatePath("/legislativo/plenario");
+    await broadcastPlenaryEvent(sessionId, "preset_deleted", session.chamber_organization_id);
     return { success: true };
   } catch (err) {
     return { success: false, error: err instanceof Error ? err.message : "Erro ao excluir preset." };
@@ -3136,6 +3525,8 @@ export async function updateElectionPrePosseAction(
       include_vice_2: enabledRoles.includes("vice_presidente_2"),
       enabled_roles: enabledRoles,
       pre_posse_checks: { ...(currentCfg.pre_posse_checks || {}) },
+      roll_call_open: currentCfg.roll_call_open,
+      roll_call_started_at: currentCfg.roll_call_started_at,
     };
 
     if (input.councilorId && input.checkPatch && nextCfg.pre_posse_checks) {

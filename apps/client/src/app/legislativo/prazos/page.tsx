@@ -75,6 +75,11 @@ interface TrackedDeadlineItem {
   recordId: string;
   source: "protocolo" | "emenda" | "autografo";
   amendmentField?: "execution" | "impediment";
+  amendmentColumn?:
+    | "executive_justification_deadline"
+    | "reallocation_deadline"
+    | "executive_pl_deadline"
+    | "chamber_deliberation_deadline";
   code: string;
   title: string;
   deadlineType: string;
@@ -162,7 +167,7 @@ export default function PrazosRegimentaisPage() {
       setDeadlineRules(
         gov.governance_config.deadline_rules.map((r: any) => ({
           ruleRef: String(r.basis || "Norma Local"),
-          title: String(r.label || "Prazo Regimental"),
+          title: String(r.title || r.label || "Prazo Regimental"),
           deadlineLabel: `${r.days || 15} dias`,
           description: String(r.description || `Prazo parametrizado na configuração desta Câmara (${r.days || 15} dias).`),
         }))
@@ -193,21 +198,51 @@ export default function PrazosRegimentaisPage() {
     }
 
     for (const am of amendmentsRes.data ?? []) {
-      const candidates: Array<{ label: string; date: string | null; field: "execution" | "impediment" }> = [
-        { label: "Justificativa Impedimento (30d)", date: am.executive_justification_deadline, field: "impediment" },
-        { label: "Indicação Remanejamento (30d)", date: am.reallocation_deadline, field: "impediment" },
-        { label: "Envio PL Executivo (30d)", date: am.executive_pl_deadline, field: "execution" },
-        { label: "Deliberação Câmara (45d)", date: am.chamber_deliberation_deadline, field: "execution" },
+      const candidates: Array<{
+        label: string;
+        date: string | null;
+        field: "execution" | "impediment";
+        column:
+          | "executive_justification_deadline"
+          | "reallocation_deadline"
+          | "executive_pl_deadline"
+          | "chamber_deliberation_deadline";
+      }> = [
+        {
+          label: "Justificativa Impedimento (30d)",
+          date: am.executive_justification_deadline,
+          field: "impediment",
+          column: "executive_justification_deadline",
+        },
+        {
+          label: "Indicação Remanejamento (30d)",
+          date: am.reallocation_deadline,
+          field: "impediment",
+          column: "reallocation_deadline",
+        },
+        {
+          label: "Envio PL Executivo (30d)",
+          date: am.executive_pl_deadline,
+          field: "execution",
+          column: "executive_pl_deadline",
+        },
+        {
+          label: "Deliberação Câmara (45d)",
+          date: am.chamber_deliberation_deadline,
+          field: "execution",
+          column: "chamber_deliberation_deadline",
+        },
       ];
       for (const c of candidates) {
         if (!c.date) continue;
         const targetMs = new Date(c.date).setHours(0, 0, 0, 0);
         const daysRemaining = Math.round((targetMs - todayMs) / 86400000);
         mapped.push({
-          id: `am-${am.id}-${c.label}`,
+          id: `am-${am.id}-${c.column}`,
           recordId: String(am.id),
           source: "emenda",
           amendmentField: c.field,
+          amendmentColumn: c.column,
           code: am.amendment_number,
           title: am.title,
           deadlineType: c.label,
@@ -281,6 +316,7 @@ export default function PrazosRegimentaisPage() {
         newDeadlineDate: extendDate,
         reason: extendReason,
         amendmentField: extendTarget.amendmentField,
+        amendmentColumn: extendTarget.amendmentColumn,
       });
       if (!res.success) {
         setActionErr(res.error || "Não foi possível prorrogar prazo.");

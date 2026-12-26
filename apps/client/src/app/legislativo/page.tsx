@@ -210,11 +210,18 @@ export default function LegislativoPage() {
     setLoading(true);
     try {
       const supabase = createClient();
-      const { data, error } = await supabase
+      let query = supabase
         .from("legislative_items")
         .select("*")
-        .eq("organization_id", organization.id)
-        .is("deleted_at", null)
+        .is("deleted_at", null);
+
+      if (organization.kind === "chamber") {
+        query = query.or(`organization_id.eq.${organization.id},chamber_organization_id.eq.${organization.id}`);
+      } else {
+        query = query.eq("organization_id", organization.id);
+      }
+
+      const { data, error } = await query
         .order("year", { ascending: false })
         .order("created_at", { ascending: false });
 

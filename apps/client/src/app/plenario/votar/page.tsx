@@ -20,6 +20,10 @@ import {
   formatDynamicQuorumLabel,
 } from "@/lib/legislative/plenary-rules";
 import { computeWordDiffTokens } from "@/lib/legislative/version-compare";
+import {
+  emitPlenaryLocalSync,
+  subscribePlenaryLocalSync,
+} from "@/lib/legislative/plenary-broadcast";
 import type {
   ChamberCouncilor,
   PlenaryAgendaItem,
@@ -88,14 +92,24 @@ function TerminalVotacaoContent() {
   const [speechTopic, setSpeechTopic] = useState("");
 
   useEffect(() => {
-    if (!organization?.id) return;
+    if (!organization?.id) {
+      setLoading(false);
+      return;
+    }
     listPlenarySessionsAction(organization.id).then((res) => {
-      if (res.success && res.sessions) {
+      if (!res.success) {
+        setError(res.error || "Não foi possível carregar as sessões plenárias.");
+        setLoading(false);
+        return;
+      }
+      if (res.sessions) {
         setSessions(res.sessions);
         setSelectedSessionId((prev) => {
           if (prev) return prev;
           const live =
-            res.sessions?.find((s) => s.status === "in_voting" || s.status === "open") ||
+            res.sessions?.find((s) => s.status === "in_voting") ||
+            res.sessions?.find((s) => s.status === "open") ||
+            res.sessions?.find((s) => s.status === "suspended") ||
             res.sessions?.[0];
           return live?.id ?? "";
         });
@@ -129,6 +143,13 @@ function TerminalVotacaoContent() {
   }, [loadBundle]);
 
   useEffect(() => {
+    setPendingChoice(null);
+    setPendingCandidateId(null);
+    setLiveVotePin("");
+    setNeedsLivePinPrompt(false);
+  }, [selectedSessionId, session?.active_agenda_item_id]);
+
+  useEffect(() => {
     if (!selectedSessionId) return;
     const supabase = createClient();
     const channel = supabase
@@ -149,9 +170,31 @@ function TerminalVotacaoContent() {
         { event: "*", schema: "public", table: "plenary_attendance", filter: `session_id=eq.${selectedSessionId}` },
         () => void loadBundle()
       )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "plenary_votes", filter: `session_id=eq.${selectedSessionId}` },
+        () => void loadBundle()
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "plenary_secret_receipts", filter: `session_id=eq.${selectedSessionId}` },
+        () => void loadBundle()
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "plenary_mesa_candidates", filter: `session_id=eq.${selectedSessionId}` },
+        () => void loadBundle()
+      )
       .subscribe();
 
+    const unsubLocal = subscribePlenaryLocalSync({ sessionId: selectedSessionId }, () => {
+      void loadBundle();
+    });
+    const poll = setInterval(() => void loadBundle(), 12000);
+
     return () => {
+      clearInterval(poll);
+      unsubLocal();
       void supabase.removeChannel(channel);
     };
   }, [selectedSessionId, loadBundle]);
@@ -205,16 +248,18 @@ function TerminalVotacaoContent() {
     setBusy(true);
     setError(null);
     try {
+      const needsPin = session.require_live_pin_to_vote !== false;
       const res = await markPlenaryAttendanceAction(session.id, {
         status: "presente",
-        pin: pinInput,
-        via: "pin",
+        pin: needsPin ? pinInput : undefined,
+        via: needsPin ? "pin" : "portal",
       });
       if (!res.success) {
         setError(res.error || "Falha ao registrar presença.");
         return;
       }
       setReceiptToast("Presença digital confirmada em Plenário!");
+      emitPlenaryLocalSync(session.id, "terminal_attendance", session.chamber_organization_id);
       await loadBundle();
     } finally {
       setBusy(false);
@@ -222,7 +267,12 @@ function TerminalVotacaoContent() {
   };
 
   const handleConfirmVote = async () => {
-    if (!activeItem) return;
+    if (!activeItem || !session) return;
+    const requirePin = livePinNeedsRefresh || needsLivePinPrompt;
+    if (requirePin && !liveVotePin.trim()) {
+      setError("Informe o PIN atual de 6 dígitos exibido no Telão para validar seu voto.");
+      return;
+    }
     setBusy(true);
     setError(null);
     setReceiptToast(null);
@@ -231,7 +281,7 @@ function TerminalVotacaoContent() {
         choice: pendingChoice || undefined,
         candidateId: pendingCandidateId || undefined,
         asTiebreak: activeItem.voting_status === "awaiting_tiebreak",
-        pin: liveVotePin.trim() || pinInput.trim() || undefined,
+        pin: liveVotePin.trim() || undefined,
       });
       if (!res.success) {
         if ("requiresLivePin" in res && res.requiresLivePin) {
@@ -249,6 +299,7 @@ function TerminalVotacaoContent() {
           ? `Voto secreto depositado na urna com sigilo absoluto! Recibo: ${res.receiptHash}`
           : `Voto registrado na chamada nominal! Recibo: ${res.receiptHash}`
       );
+      emitPlenaryLocalSync(session.id, "vote_cast", session.chamber_organization_id);
       await loadBundle();
     } finally {
       setBusy(false);
@@ -325,7 +376,19 @@ function TerminalVotacaoContent() {
             onChange={(e) => setSelectedSessionId(e.target.value)}
             options={sessions.map((s) => ({
               value: s.id,
-              label: `${s.title} (${PLENARY_SESSION_TYPE_LABELS[s.session_type]})`,
+              label: `[${
+                s.status === "in_voting"
+                  ? "EM VOTAÇÃO"
+                  : s.status === "open"
+                    ? "ABERTA"
+                    : s.status === "suspended"
+                      ? "SUSPENSA"
+                      : s.status === "closed"
+                        ? "ENCERRADA"
+                        : s.status === "cancelled"
+                          ? "CANCELADA"
+                          : "AGENDADA"
+              }] ${s.title} (${PLENARY_SESSION_TYPE_LABELS[s.session_type]})`,
             }))}
           />
         )}
@@ -381,32 +444,41 @@ function TerminalVotacaoContent() {
               </CardContent>
             </Card>
 
-            {/* Registro de Presença via PIN (RI Art. 32) */}
+            {/* Registro de Presença via PIN ou Chamada Remota (RI Art. 32) */}
             {myCouncilor && myAttendance?.status !== "presente" && (
               <Card className="border-[#C6A23D]/40 bg-[#C6A23D]/5">
                 <CardHeader>
                   <CardTitle className="text-sm flex items-center gap-2">
                     <KeyRound className="h-4 w-4 text-[#C6A23D]" />
-                    Autenticação Presencial em Plenário (Celular / Tablet — RI Art. 32)
+                    {session.require_live_pin_to_vote !== false
+                      ? "Autenticação Presencial em Plenário (Celular / Tablet — RI Art. 32)"
+                      : "Validação de Presença Online (Modo Chamada Livre / Sessão Remota)"}
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="space-y-3">
                   <p className="text-xs text-muted">
-                    Digite o código de 6 dígitos exibido agora nos Telões do Plenário para confirmar sua presença física na votação.
+                    {session.require_live_pin_to_vote !== false
+                      ? "Digite o código de 6 dígitos exibido agora nos Telões do Plenário para confirmar sua presença física na votação."
+                      : "A Mesa Diretora liberou a validação sem PIN para esta sessão híbrida/remota. Confirme sua presença em 1 clique para liberar seu voto."}
                   </p>
                   <form onSubmit={handleConfirmPresence} className="flex flex-col sm:flex-row gap-2.5 sm:items-end">
-                    <Input
-                      label="PIN Presencial do Telão *"
-                      inputMode="numeric"
-                      maxLength={6}
-                      placeholder="6 dígitos..."
-                      value={pinInput}
-                      onChange={(e) => setPinInput(e.target.value)}
-                      className="w-full sm:max-w-[200px] min-h-[48px] text-center text-lg font-mono tracking-[0.2em]"
-                      required
-                    />
+                    {session.require_live_pin_to_vote !== false && (
+                      <Input
+                        label="PIN Presencial do Telão *"
+                        inputMode="numeric"
+                        maxLength={6}
+                        placeholder="6 dígitos..."
+                        value={pinInput}
+                        onChange={(e) => setPinInput(e.target.value)}
+                        className="w-full sm:max-w-[200px] min-h-[48px] text-center text-lg font-mono tracking-[0.2em]"
+                        required
+                      />
+                    )}
                     <Button type="submit" variant="primary" size="lg" className="w-full sm:w-auto" disabled={busy}>
-                      <CheckCircle2 className="h-4 w-4 mr-1.5" /> Autenticar Presença
+                      <CheckCircle2 className="h-4 w-4 mr-1.5" />
+                      {session.require_live_pin_to_vote !== false
+                        ? "Autenticar Presença"
+                        : "Confirmar Presença Online (1 Clique)"}
                     </Button>
                   </form>
                 </CardContent>

@@ -33,7 +33,7 @@ export async function recordLegislativeHistory(
 
     if (input.actorUserId && (!actorName || !actorRole)) {
       const [profileRes, memberRes] = await Promise.all([
-        admin.from("profiles").select("full_name").eq("id", input.actorUserId).maybeSingle(),
+        admin.from("profiles").select("display_name").eq("user_id", input.actorUserId).maybeSingle(),
         admin
           .from("memberships")
           .select("role")
@@ -43,7 +43,7 @@ export async function recordLegislativeHistory(
           .maybeSingle(),
       ]);
       if (!actorName) {
-        actorName = (profileRes.data?.full_name as string | undefined) || null;
+        actorName = (profileRes.data?.display_name as string | undefined) || null;
       }
       if (!actorRole) {
         actorRole = (memberRes.data?.role as string | undefined) || null;

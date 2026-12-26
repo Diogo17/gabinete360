@@ -214,6 +214,8 @@ export default function ChamberVereadoresPage() {
     statusReason: "",
     endedOn: "",
     isVotingActive: true,
+    loginEmail: "",
+    cabinetOrganizationId: "",
     newPassword: "",
   });
 
@@ -460,6 +462,8 @@ export default function ChamberVereadoresPage() {
       statusReason: c.status_reason || "",
       endedOn: c.ended_on || "",
       isVotingActive: c.is_voting_active,
+      loginEmail: c.login_email || "",
+      cabinetOrganizationId: c.cabinet_organization_id || "",
       newPassword: "",
     });
   };
@@ -515,6 +519,8 @@ export default function ChamberVereadoresPage() {
         statusReason: editForm.statusReason || null,
         endedOn: editForm.endedOn || null,
         isVotingActive: editForm.isVotingActive,
+        loginEmail: editForm.loginEmail.trim() || null,
+        cabinetOrganizationId: editForm.cabinetOrganizationId || null,
         newPassword: editForm.newPassword || null,
       });
       if (!res.success) {
@@ -1847,21 +1853,59 @@ export default function ChamberVereadoresPage() {
                 <span>Habilitado para presença e votação eletrônica no Plenário</span>
               </label>
 
-              {editingCouncilor?.user_id && (
-                <div className="border-t border-line pt-3 space-y-2">
+              <div className="border-t border-line pt-3 space-y-3">
+                <div className="text-xs font-bold text-ink">
+                  Acesso ao Sistema &amp; Vínculo com Gabinete
+                </div>
+                {editingCouncilor?.user_id ? (
                   <div className="text-[11px] text-muted">
                     E-mail de acesso vinculado:{" "}
                     <strong className="text-ink">{editingCouncilor.login_email || "Vinculado no Auth"}</strong>
                   </div>
+                ) : (
+                  <div className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-2">
+                    Este parlamentar ainda não possui login vinculado ao Auth. Informe o e-mail de acesso (e uma senha inicial ou deixe sem senha para enviar convite).
+                  </div>
+                )}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <Input
-                    label="Definir Nova Senha de Acesso (opcional, mín. 8 caracteres)"
-                    type="password"
-                    placeholder="Deixe em branco para manter a senha atual"
-                    value={editForm.newPassword}
-                    onChange={(e) => setEditForm({ ...editForm, newPassword: e.target.value })}
+                    label="E-mail de Login no Sistema"
+                    type="email"
+                    placeholder="vereador@camara.mg.gov.br"
+                    value={editForm.loginEmail}
+                    onChange={(e) => setEditForm({ ...editForm, loginEmail: e.target.value })}
                   />
+                  <Select
+                    label="Gabinete Vinculado (Organização)"
+                    value={editForm.cabinetOrganizationId}
+                    onChange={(e) =>
+                      setEditForm({ ...editForm, cabinetOrganizationId: e.target.value })
+                    }
+                  >
+                    <option value="">Sem gabinete individual vinculado</option>
+                    {linkedCabinets.map((cab) => (
+                      <option key={cab.id} value={cab.id}>
+                        {cab.name} ({cab.slug})
+                      </option>
+                    ))}
+                  </Select>
                 </div>
-              )}
+                <Input
+                  label={
+                    editingCouncilor?.user_id
+                      ? "Definir Nova Senha de Acesso (opcional, mín. 8 caracteres)"
+                      : "Senha Inicial de Acesso (mín. 8 caracteres — opcional)"
+                  }
+                  type="password"
+                  placeholder={
+                    editingCouncilor?.user_id
+                      ? "Deixe em branco para manter a senha atual"
+                      : "Defina senha imediata ou deixe vazio para convite por e-mail"
+                  }
+                  value={editForm.newPassword}
+                  onChange={(e) => setEditForm({ ...editForm, newPassword: e.target.value })}
+                />
+              </div>
             </div>
           )}
 

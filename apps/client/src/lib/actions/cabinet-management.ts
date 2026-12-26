@@ -580,6 +580,12 @@ export async function inviteTeamMemberAction(
 
   if (typeof existingUserId === "string" && UUID_REGEX.test(existingUserId)) {
     targetUserId = existingUserId;
+    if (cleanPassword.length > 0) {
+      await adminDb.auth.admin.updateUserById(existingUserId, {
+        password: cleanPassword,
+        email_confirm: true,
+      });
+    }
   } else if (cleanPassword.length > 0) {
     const created = await adminDb.auth.admin.createUser({
       email: emailNormalized,
@@ -669,7 +675,58 @@ export async function inviteTeamMemberAction(
     };
   }
 
+  // Se o membro convidado na Câmara for Vereador/Presidente, garante vínculo nominal na legislatura ativa
+  if (
+    parsed.data.role === "councilor" ||
+    parsed.data.role === "president" ||
+    parsed.data.role === "parliamentarian"
+  ) {
+    const { data: orgInfo } = await adminDb
+      .from("organizations")
+      .select("id, kind")
+      .eq("id", organizationId)
+      .maybeSingle();
+
+    if (orgInfo?.kind === "chamber") {
+      const { data: leg } = await adminDb
+        .from("chamber_legislatures")
+        .select("id, starts_on")
+        .eq("chamber_organization_id", organizationId)
+        .eq("status", "active")
+        .is("deleted_at", null)
+        .order("starts_on", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (leg?.id) {
+        const { data: existingCouncilor } = await adminDb
+          .from("chamber_councilors")
+          .select("id")
+          .eq("legislature_id", leg.id)
+          .eq("user_id", targetUserId)
+          .is("deleted_at", null)
+          .maybeSingle();
+
+        if (!existingCouncilor?.id) {
+          await adminDb.from("chamber_councilors").insert({
+            chamber_organization_id: organizationId,
+            legislature_id: leg.id,
+            user_id: targetUserId,
+            full_name: parsed.data.name,
+            parliamentary_name: parsed.data.name,
+            institutional_email: emailNormalized,
+            mandate_status: "titular",
+            is_voting_active: nextStatus === "active",
+            joined_on: leg.starts_on || "2025-01-01",
+          });
+        }
+      }
+    }
+  }
+
   revalidatePath("/equipe");
+  revalidatePath("/legislativo/vereadores");
+  revalidatePath("/legislativo/plenario");
   revalidatePath("/tarefas");
   return {
     success: true,
@@ -712,6 +769,13 @@ export async function updateTeamMemberRole(
     };
   }
 
+  const { data: prevMem } = await adminDb
+    .from("memberships")
+    .select("id, role, user_id")
+    .eq("id", membershipId)
+    .eq("organization_id", organizationId)
+    .maybeSingle();
+
   const { data, error } = await adminDb
     .from("memberships")
     .update({ role: parsedRole.data })
@@ -723,7 +787,18 @@ export async function updateTeamMemberRole(
   if (error || !data) {
     return { success: false, error: error?.message || "Membro não encontrado neste gabinete." };
   }
+
+  if (prevMem?.user_id && prevMem.role === "councilor" && parsedRole.data !== "councilor") {
+    await adminDb
+      .from("chamber_councilors")
+      .update({ is_voting_active: false, updated_at: new Date().toISOString() })
+      .eq("chamber_organization_id", organizationId)
+      .eq("user_id", prevMem.user_id)
+      .is("deleted_at", null);
+  }
+
   revalidatePath("/equipe");
+  revalidatePath("/legislativo/vereadores");
   return { success: true };
 }
 
@@ -752,7 +827,7 @@ export async function removeTeamMember(organizationId: string, membershipId: str
 
   const { data: targetMem } = await adminDb
     .from("memberships")
-    .select("id, role")
+    .select("id, role, user_id")
     .eq("id", membershipId)
     .eq("organization_id", organizationId)
     .maybeSingle();
@@ -786,7 +861,18 @@ export async function removeTeamMember(organizationId: string, membershipId: str
   if (error || !data) {
     return { success: false, error: error?.message || "Membro não encontrado neste gabinete." };
   }
+
+  if (targetMem.user_id && targetMem.role === "councilor") {
+    await adminDb
+      .from("chamber_councilors")
+      .update({ is_voting_active: false, updated_at: new Date().toISOString() })
+      .eq("chamber_organization_id", organizationId)
+      .eq("user_id", targetMem.user_id)
+      .is("deleted_at", null);
+  }
+
   revalidatePath("/equipe");
+  revalidatePath("/legislativo/vereadores");
   return { success: true };
 }
 
@@ -2620,20 +2706,26 @@ export async function createManualDeadlineAction(
   let documentId = input.documentId && UUID_REGEX.test(input.documentId) ? input.documentId : null;
 
   if (!documentId) {
+    const workspaceId = await resolveDefaultWorkspaceId(admin, organizationId);
+    if (!workspaceId) {
+      return { success: false, error: "Workspace ativo da organização não encontrado." };
+    }
     const year = new Date().getFullYear();
     const numSuffix = `${Math.floor(100 + Math.random() * 899)}`;
     const { data: createdItem, error: itemErr } = await admin
       .from("legislative_items")
       .insert({
         organization_id: organizationId,
-        type: "oficio",
+        workspace_id: workspaceId,
+        type: "official_letter",
+        document_family: "expediente_externo",
         number: `PRZ-${numSuffix}`,
         year,
         title: cleanTitle,
         summary: input.notes?.trim() || `Controle de prazo: ${cleanTitle}`,
         content: input.notes?.trim() || cleanTitle,
         status: "protocol_submitted",
-        author_user_id: auth.user.id,
+        created_by: auth.user.id,
         updated_by: auth.user.id,
       })
       .select("id")
@@ -2691,6 +2783,11 @@ export async function extendDeadlineAction(
     newDeadlineDate: string;
     reason: string;
     amendmentField?: "execution" | "impediment";
+    amendmentColumn?:
+      | "executive_justification_deadline"
+      | "reallocation_deadline"
+      | "executive_pl_deadline"
+      | "chamber_deliberation_deadline";
   }
 ) {
   if (!UUID_REGEX.test(organizationId) || !UUID_REGEX.test(input.recordId)) {
@@ -2747,15 +2844,26 @@ export async function extendDeadlineAction(
       actorUserId: auth.user.id,
     });
   } else if (input.source === "emenda") {
-    const col = input.amendmentField === "impediment" ? "technical_impediment_deadline" : "execution_deadline";
     const { data: curr } = await admin
       .from("parliamentary_amendments")
-      .select("id, amendment_number, fiscal_year, execution_deadline, technical_impediment_deadline")
+      .select(
+        "id, amendment_number, fiscal_year, executive_justification_deadline, reallocation_deadline, executive_pl_deadline, chamber_deliberation_deadline"
+      )
       .eq("id", input.recordId)
       .eq("organization_id", organizationId)
       .is("deleted_at", null)
       .maybeSingle();
     if (!curr) return { success: false, error: "Emenda não localizada." };
+
+    const col =
+      input.amendmentColumn ??
+      (input.amendmentField === "impediment"
+        ? curr.reallocation_deadline && !curr.executive_justification_deadline
+          ? "reallocation_deadline"
+          : "executive_justification_deadline"
+        : curr.executive_pl_deadline && !curr.chamber_deliberation_deadline
+          ? "executive_pl_deadline"
+          : "chamber_deliberation_deadline");
 
     const { error } = await admin
       .from("parliamentary_amendments")
@@ -2774,8 +2882,10 @@ export async function extendDeadlineAction(
       entityId: input.recordId,
       entityLabel: `Emenda ${curr.amendment_number}/${curr.fiscal_year}`,
       action: "updated",
-      summary: `Prazo da Emenda ${curr.amendment_number}/${curr.fiscal_year} ajustado para ${input.newDeadlineDate}.`,
+      summary: `Prazo (${col}) da Emenda ${curr.amendment_number}/${curr.fiscal_year} ajustado para ${input.newDeadlineDate}.`,
       reason: cleanReason,
+      beforeSnapshot: { column: col, previous_date: (curr as Record<string, unknown>)[col] ?? null },
+      afterSnapshot: { column: col, next_date: input.newDeadlineDate },
       actorUserId: auth.user.id,
     });
   } else {
@@ -2871,7 +2981,7 @@ export async function completeDeadlineAction(
     const { data: curr, error } = await admin
       .from("parliamentary_amendments")
       .update({
-        execution_status: "executed",
+        status: "liquidada",
         updated_by: auth.user.id,
       })
       .eq("id", input.recordId)

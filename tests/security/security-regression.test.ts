@@ -655,3 +655,74 @@ assert.equal(
 );
 
 console.log("✔ Security regression checks passed (SEC-001..SEC-042)");
+
+// SEC-043: Phase P1-P2 atomic secret ballot & public display strict secret-session lock
+const p1BugfixMig = read("supabase/migrations/20261224100000_phase_p1_bugfixes_indexes_and_atomic_secret_vote.sql");
+const plenaryBroadcastLib = read("apps/client/src/lib/legislative/plenary-broadcast.ts");
+assert.equal(
+  p1BugfixMig.includes("CREATE OR REPLACE FUNCTION public.cast_secret_ballot_atomic") &&
+    plenaryActions.includes('rpc("cast_secret_ballot_atomic"') &&
+    plenaryDisplayApi.includes("if (sessionRow.is_secret_session)") &&
+    plenaryBroadcastLib.includes("BroadcastChannel"),
+  true,
+  "SEC-043 regression: atomic secret ballot RPC, broadcast channel, or strict secret display lock missing"
+);
+
+// SEC-044: Phase P3 online presence RLS, invite activation RPC & public Telão privacy (never expose online portal badges publicly)
+const p3PresenceMig = read("supabase/migrations/20261224120000_phase_p3_online_presence_and_councilor_sync.sql");
+const heartbeatRoute = read("apps/client/src/app/api/presence/heartbeat/route.ts");
+const principalPage = read("apps/client/src/app/painel/[slug]/principal/page.tsx");
+const suportePage = read("apps/client/src/app/painel/[slug]/suporte/page.tsx");
+assert.equal(
+  p3PresenceMig.includes("ALTER TABLE public.chamber_councilor_presence ENABLE ROW LEVEL SECURITY") &&
+    p3PresenceMig.includes("CREATE OR REPLACE FUNCTION public.activate_my_invited_memberships()") &&
+    p3PresenceMig.includes("GRANT EXECUTE ON FUNCTION public.activate_my_invited_memberships() TO authenticated") &&
+    heartbeatRoute.includes("supabase.auth.getUser()") &&
+    !principalPage.includes("chamber_councilor_presence") &&
+    !suportePage.includes("chamber_councilor_presence"),
+  true,
+  "SEC-044 regression: presence RLS, invite activation grant, or public Telão online-presence exclusion missing"
+);
+
+// SEC-045: Phase P4 councilor self check-in for President/Secretary, closed-session locks & 'portal' CHECK
+const p4PortalCheckMig = read("supabase/migrations/20261224123000_phase_p4_attendance_portal_check.sql");
+assert.equal(
+  plenaryActions.includes("const isSelfPortalCheckIn = !input.councilorId") &&
+    plenaryActions.includes('session.status === "closed" || session.status === "cancelled"') &&
+    p4PortalCheckMig.includes("'portal'::text") &&
+    plenaryActions.includes("togglePlenaryRollCallAction") &&
+    plenaryActions.includes("getMyPendingPlenaryCallAction"),
+  true,
+  "SEC-045 regression: Phase P4 self portal check-in, closed-session lock, or portal CHECK constraint missing"
+);
+
+// SEC-046: Phase P5 per-session official report API auth & secret ballot anonymity guarantee
+const sessionReportApi = read("apps/client/src/app/api/legislative/sessions/[id]/report/route.ts");
+const sessionReportLib = read("apps/client/src/lib/legislative/session-report.ts");
+assert.equal(
+  sessionReportApi.includes("supabase.auth.getUser()") &&
+    sessionReportApi.includes("can_access_chamber_plenary") &&
+    sessionReportLib.includes("nominalVotes: isSecret") &&
+    sessionReportLib.includes("generateAndPersistSessionReport") &&
+    sessionReportLib.includes("buildSessionReportPdf"),
+  true,
+  "SEC-046 regression: session report API auth or secret ballot anonymity guard missing"
+);
+
+// SEC-047: Phase P6 Master Control Center & manual billing isolation + password policy + CRC16 PIX
+const p6BillingMig = read("supabase/migrations/20261224130000_phase_p6_master_control_and_manual_billing.sql");
+const controlCenterActions = read("apps/master/src/lib/actions/master-control-center.ts");
+const pixBrCodeLib = read("apps/master/src/lib/billing/pix-brcode.ts");
+assert.equal(
+  p6BillingMig.includes("ALTER TABLE control_plane.platform_billing_settings ENABLE ROW LEVEL SECURITY") &&
+    p6BillingMig.includes("ALTER TABLE control_plane.manual_billing_charges ENABLE ROW LEVEL SECURITY") &&
+    p6BillingMig.includes("REVOKE ALL ON TABLE control_plane.manual_billing_charges FROM anon, authenticated") &&
+    controlCenterActions.includes("requireVerifiedMasterContext") &&
+    controlCenterActions.includes("assertPasswordSecurity") &&
+    pixBrCodeLib.includes("crc16Ccitt") &&
+    pixBrCodeLib.includes('"br.gov.bcb.pix"'),
+  true,
+  "SEC-047 regression: Phase P6 manual billing RLS isolation, Master AAL2 guard, or PIX BRCode CRC16 missing"
+);
+
+console.log("✔ Extended security regression checks passed (SEC-043..SEC-047)");

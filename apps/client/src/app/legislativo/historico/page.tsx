@@ -11,6 +11,7 @@ import {
   restoreLegislativeEntityAction,
   type TrashCandidateItem,
 } from "@/lib/actions/legislative-history";
+import { generateSessionReportAction } from "@/lib/actions/plenary";
 import { PLENARY_SESSION_TYPE_LABELS } from "@/lib/legislative/plenary-rules";
 import type {
   ChamberBookEntry,
@@ -42,12 +43,14 @@ import {
   BookOpen,
   CheckCircle2,
   Clock,
+  Download,
   Eye,
   FileText,
   Gavel,
   History,
   MessageSquare,
   Printer,
+  RefreshCw,
   RotateCcw,
   Search,
   ShieldCheck,
@@ -460,6 +463,48 @@ function HistoricoContent() {
                               Abrir Console da Mesa
                             </Button>
                           </Link>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={async () => {
+                              setBusy(true);
+                              setError(null);
+                              try {
+                                const res = await generateSessionReportAction(dossier.session.id);
+                                if (!res.success || !res.report) {
+                                  setError(res.error || "Erro ao gerar relatório consolidado.");
+                                  return;
+                                }
+                                setFeedback(
+                                  `Relatório da sessão consolidado (SHA-256 ${res.report.reportHash.slice(0, 12).toUpperCase()}).`
+                                );
+                                await loadDossier(dossier.session.id);
+                              } finally {
+                                setBusy(false);
+                              }
+                            }}
+                          >
+                            <RefreshCw className="h-3.5 w-3.5 mr-1" /> Atualizar Relatório
+                          </Button>
+                          <a
+                            href={`/api/legislative/sessions/${dossier.session.id}/report?format=pdf&regenerate=1`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            <Button size="sm" variant="primary">
+                              <Download className="h-3.5 w-3.5 mr-1" /> Baixar PDF Oficial
+                            </Button>
+                          </a>
+                          <a
+                            href={`/api/legislative/sessions/${dossier.session.id}/report?format=json&regenerate=1`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                          >
+                            <Button size="sm" variant="ghost">
+                              JSON
+                            </Button>
+                          </a>
                           <Button size="sm" variant="outline" onClick={handlePrintDossier}>
                             <Printer className="h-3.5 w-3.5 mr-1" /> Imprimir Dossiê
                           </Button>

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { createClient } from "../../lib/supabase/client";
+import { subscribePlenaryLocalSync } from "../../lib/legislative/plenary-broadcast";
 import type {
   ChamberCouncilor,
   PlenaryAgendaItem,
@@ -31,6 +32,7 @@ export interface PlenaryDisplayPayload {
   noSessionYet?: boolean;
   requiresToken?: boolean;
   secretSessionLock?: boolean;
+  serverNowIso?: string;
   chamber?: { id: string; name: string; slug: string };
   legislature?: { id?: string; name: string; total_seats: number };
   governanceConfig?: {
@@ -52,6 +54,10 @@ export interface PlenaryDisplayPayload {
   error?: string;
 }
 
+function getStorageKey(slug: string, sessionId?: string) {
+  return `gabinete360_display_token:${slug}:${sessionId || "auto"}`;
+}
+
 export function usePlenaryDisplay(params: {
   slug: string;
   sessionId?: string;
@@ -61,12 +67,27 @@ export function usePlenaryDisplay(params: {
   const [token, setToken] = useState(initialToken || "");
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<PlenaryDisplayPayload | null>(null);
+  const [serverClockOffsetMs, setServerClockOffsetMs] = useState(0);
   const [nowClock, setNowClock] = useState("");
+
+  useEffect(() => {
+    if (initialToken) {
+      setToken(initialToken);
+      return;
+    }
+    if (typeof window === "undefined" || !slug) return;
+    try {
+      const saved = window.sessionStorage.getItem(getStorageKey(slug, sessionId));
+      if (saved) setToken(saved);
+    } catch {
+      // Ignora erro de sessionStorage
+    }
+  }, [initialToken, slug, sessionId]);
 
   useEffect(() => {
     const updateClock = () => {
       setNowClock(
-        new Date().toLocaleTimeString("pt-BR", {
+        new Date(Date.now() + serverClockOffsetMs).toLocaleTimeString("pt-BR", {
           hour: "2-digit",
           minute: "2-digit",
           second: "2-digit",
@@ -76,7 +97,7 @@ export function usePlenaryDisplay(params: {
     updateClock();
     const t = setInterval(updateClock, 1000);
     return () => clearInterval(t);
-  }, []);
+  }, [serverClockOffsetMs]);
 
   const loadDisplay = useCallback(
     async (overrideToken?: string) => {
@@ -91,7 +112,15 @@ export function usePlenaryDisplay(params: {
           cache: "no-store",
         });
         const json = (await res.json().catch(() => null)) as PlenaryDisplayPayload | null;
-        if (json) setData(json);
+        if (json) {
+          if (json.serverNowIso) {
+            const srvMs = new Date(json.serverNowIso).getTime();
+            if (!Number.isNaN(srvMs)) {
+              setServerClockOffsetMs(srvMs - Date.now());
+            }
+          }
+          setData(json);
+        }
       } finally {
         setLoading(false);
       }
@@ -103,18 +132,38 @@ export function usePlenaryDisplay(params: {
     void loadDisplay();
   }, [loadDisplay]);
 
-  const activeSessionId = data?.session?.id;
+  const activeSessionId = data?.session?.id ?? sessionId;
+  const activeChamberId = data?.chamber?.id;
 
-  // Realtime Broadcast + Fallback de sincronização a cada 4s para TVs do Plenário
+  // BroadcastChannel local + Supabase Realtime (sessão + câmara) + Polling resiliente mesmo em noSessionYet
   useEffect(() => {
-    if (!activeSessionId) return;
+    if (!slug) return;
     const supabase = createClient();
-    const channel = supabase
-      .channel(`plenary:${activeSessionId}`, { config: { broadcast: { self: false } } })
-      .on("broadcast", { event: "sync" }, () => {
+
+    const sessionChannel = activeSessionId
+      ? supabase
+          .channel(`plenary:${activeSessionId}`, { config: { broadcast: { self: false } } })
+          .on("broadcast", { event: "sync" }, () => {
+            void loadDisplay();
+          })
+          .subscribe()
+      : null;
+
+    const chamberChannel = activeChamberId
+      ? supabase
+          .channel(`plenary-chamber:${activeChamberId}`, { config: { broadcast: { self: false } } })
+          .on("broadcast", { event: "sync" }, () => {
+            void loadDisplay();
+          })
+          .subscribe()
+      : null;
+
+    const unsubLocal = subscribePlenaryLocalSync(
+      { sessionId: activeSessionId, chamberId: activeChamberId },
+      () => {
         void loadDisplay();
-      })
-      .subscribe();
+      }
+    );
 
     const interval = setInterval(() => {
       void loadDisplay();
@@ -122,13 +171,22 @@ export function usePlenaryDisplay(params: {
 
     return () => {
       clearInterval(interval);
-      void supabase.removeChannel(channel);
+      unsubLocal();
+      if (sessionChannel) void supabase.removeChannel(sessionChannel);
+      if (chamberChannel) void supabase.removeChannel(chamberChannel);
     };
-  }, [activeSessionId, loadDisplay]);
+  }, [slug, activeSessionId, activeChamberId, loadDisplay]);
 
   const submitPin = async (pinOrToken: string) => {
     const cleaned = pinOrToken.trim();
     setToken(cleaned);
+    if (typeof window !== "undefined" && slug && cleaned) {
+      try {
+        window.sessionStorage.setItem(getStorageKey(slug, sessionId), cleaned);
+      } catch {
+        // Ignora
+      }
+    }
     setLoading(true);
     await loadDisplay(cleaned);
   };
@@ -137,6 +195,7 @@ export function usePlenaryDisplay(params: {
     loading,
     data,
     nowClock,
+    serverClockOffsetMs,
     submitPin,
     reload: loadDisplay,
   };

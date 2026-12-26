@@ -19,6 +19,7 @@ import {
   FileText,
   LifeBuoy,
   Settings,
+  SlidersHorizontal,
 } from "lucide-react";
 import { adminSignOut } from "../lib/auth/actions";
 import { useMasterAdmin } from "../lib/auth/context";
@@ -137,6 +138,13 @@ export function MasterShell({
           icon: <LayoutDashboard className="h-4 w-4" />,
           active: isCurrent("/"),
           onClick: () => router.push("/"),
+        },
+        {
+          label: "Central de Controle",
+          icon: <SlidersHorizontal className="h-4 w-4" />,
+          active: isCurrent("/controle"),
+          badge: "PIX/ID",
+          onClick: () => router.push("/controle"),
         },
         {
           label: "Gestão de Clientes",

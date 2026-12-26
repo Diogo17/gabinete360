@@ -7,6 +7,7 @@ interface PlenaryCountdownProps {
   elapsedSeconds: number;
   isRunning: boolean;
   startedAt?: string | null;
+  serverClockOffsetMs?: number;
   className?: string;
   size?: "sm" | "lg" | "hero";
 }
@@ -42,21 +43,46 @@ export function PlenaryCountdown({
   elapsedSeconds,
   isRunning,
   startedAt,
+  serverClockOffsetMs = 0,
   className = "",
   size = "lg",
 }: PlenaryCountdownProps) {
   const [remaining, setRemaining] = useState(() =>
-    computeRemainingSeconds({ durationSeconds, elapsedSeconds, isRunning, startedAt })
+    computeRemainingSeconds({
+      durationSeconds,
+      elapsedSeconds,
+      isRunning,
+      startedAt,
+      nowMs: Date.now() + serverClockOffsetMs,
+    })
   );
 
   useEffect(() => {
-    setRemaining(computeRemainingSeconds({ durationSeconds, elapsedSeconds, isRunning, startedAt }));
-    if (!isRunning) return;
-    const timer = setInterval(() => {
-      setRemaining(computeRemainingSeconds({ durationSeconds, elapsedSeconds, isRunning, startedAt }));
-    }, 500);
-    return () => clearInterval(timer);
-  }, [durationSeconds, elapsedSeconds, isRunning, startedAt]);
+    const refresh = () => {
+      setRemaining(
+        computeRemainingSeconds({
+          durationSeconds,
+          elapsedSeconds,
+          isRunning,
+          startedAt,
+          nowMs: Date.now() + serverClockOffsetMs,
+        })
+      );
+    };
+    refresh();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    if (!isRunning) {
+      return () => document.removeEventListener("visibilitychange", onVisibility);
+    }
+    const timer = setInterval(refresh, 500);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [durationSeconds, elapsedSeconds, isRunning, startedAt, serverClockOffsetMs]);
 
   const toneClass =
     remaining <= 0

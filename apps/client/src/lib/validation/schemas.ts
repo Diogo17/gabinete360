@@ -407,6 +407,13 @@ export const councilorUpdateSchema = z.object({
     .refine((v) => !v || EMAIL_REGEX.test(v), "E-mail institucional inválido.")
     .optional()
     .nullable(),
+  loginEmail: z
+    .string()
+    .trim()
+    .refine((v) => !v || EMAIL_REGEX.test(v), "E-mail de login inválido.")
+    .optional()
+    .nullable(),
+  cabinetOrganizationId: z.string().uuid().optional().nullable(),
   officeRoom: z.string().trim().max(100).optional().nullable(),
   bio: z.string().trim().max(1200).optional().nullable(),
   socialLinks: z
@@ -509,7 +516,7 @@ export const plenaryAttendanceInputSchema = z.object({
   arrivalPhase: z
     .enum(["chamada_inicial", "pequeno_expediente", "ordem_do_dia", "apos_tolerancia"])
     .optional(),
-  via: z.enum(["terminal", "mesa", "pin"]).optional(),
+  via: z.enum(["terminal", "mesa", "pin", "portal"]).optional(),
   pin: z.string().trim().max(12).optional().nullable(),
   notes: z.string().trim().max(500).optional().nullable(),
 });

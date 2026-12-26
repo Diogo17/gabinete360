@@ -1324,10 +1324,13 @@ function NormasVivasContent() {
               value={editDocForm.normCode}
               onChange={(e) => setEditDocForm({ ...editDocForm, normCode: e.target.value as NormCode })}
               options={[
-                { value: "LOM", label: "LOM" },
-                { value: "RI", label: "RI" },
-                { value: "LEI_ORD", label: "Lei Ordinária" },
-                { value: "LEI_COMP", label: "Lei Complementar" },
+                { value: "LOM", label: "LOM (Lei Orgânica)" },
+                { value: "RI", label: "RI (Regimento Interno)" },
+                { value: "LEI", label: "Lei Ordinária" },
+                { value: "LC", label: "Lei Complementar" },
+                { value: "RES", label: "Resolução" },
+                { value: "DL", label: "Decreto Legislativo" },
+                { value: "OTHER", label: "Outra Norma" },
               ]}
             />
             <Input

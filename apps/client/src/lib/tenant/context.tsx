@@ -224,6 +224,12 @@ export function OrganizationProvider({
         return;
       }
 
+      try {
+        await supabase.rpc("activate_my_invited_memberships");
+      } catch {
+        // Ignora caso RPC ainda não exista em ambiente antigo
+      }
+
       const [{ data: memberships, error: memErr }, { data: profileData }] = await withTimeout(
         Promise.all([
           supabase
@@ -344,7 +350,8 @@ export function OrganizationProvider({
     const isAuthOrPublic =
       pathname === "/login" ||
       pathname.startsWith("/auth") ||
-      pathname.startsWith("/portal");
+      pathname.startsWith("/portal") ||
+      pathname.startsWith("/painel");
 
     const leftAuthRoute =
       prevPath !== null &&
@@ -500,7 +507,8 @@ export function OrganizationProvider({
     const isAuthOrPublic =
       pathname === "/login" ||
       pathname.startsWith("/auth") ||
-      pathname.startsWith("/portal");
+      pathname.startsWith("/portal") ||
+      pathname.startsWith("/painel");
     if (isAuthOrPublic) return;
 
     const url = new URL(window.location.href);

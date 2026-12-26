@@ -109,9 +109,11 @@ function getAgendaRowColor(status: PlenaryAgendaItem["voting_status"]): {
 export function PlenaryLedAlmgBoard({
   data,
   nowClock,
+  serverClockOffsetMs = 0,
 }: {
   data: PlenaryDisplayPayload;
   nowClock: string;
+  serverClockOffsetMs?: number;
 }) {
   const session = data.session!;
   const councilors = useMemo(() => data.councilors ?? [], [data.councilors]);
@@ -120,7 +122,13 @@ export function PlenaryLedAlmgBoard({
   const activeItem = data.activeItem ?? null;
   const openVotes = useMemo(() => data.openVotes ?? [], [data.openVotes]);
   const secretReceipts = useMemo(() => data.secretReceipts ?? [], [data.secretReceipts]);
+  const mesaCandidates = useMemo(() => data.mesaCandidates ?? [], [data.mesaCandidates]);
   const speakers = useMemo(() => data.speakers ?? [], [data.speakers]);
+  const activeSpeakers = useMemo(
+    () => speakers.filter((s) => s.status !== "cancelled" && s.status !== "completed"),
+    [speakers]
+  );
+  const councilorMap = useMemo(() => new Map(councilors.map((c) => [c.id, c])), [councilors]);
   const projectedNormNode = data.projectedNormNode ?? null;
 
   const panelCfg = useMemo(() => normalizePanelConfig(session.panel_config), [session.panel_config]);
@@ -167,7 +175,7 @@ export function PlenaryLedAlmgBoard({
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  const startLocalCamera = async (deviceId?: string) => {
+  const startLocalCamera = async (deviceId?: string, isCancelled?: () => boolean) => {
     setCameraError(null);
     if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
       setCameraError("Navegador não suporta captura de câmera local nesta tela.");
@@ -180,14 +188,22 @@ export function PlenaryLedAlmgBoard({
         audio: false,
       };
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      if (isCancelled?.()) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
       }
       const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
-      setCameraDevices(devices.filter((d) => d.kind === "videoinput"));
+      if (!isCancelled?.()) {
+        setCameraDevices(devices.filter((d) => d.kind === "videoinput"));
+      }
     } catch {
-      setCameraError("Permita acesso à câmera / placa HDMI USB neste computador para projetar o sinal ao vivo.");
+      if (!isCancelled?.()) {
+        setCameraError("Permita acesso à câmera / placa HDMI USB neste computador para projetar o sinal ao vivo.");
+      }
     }
   };
 
@@ -197,21 +213,27 @@ export function PlenaryLedAlmgBoard({
       streamRef.current = null;
       return;
     }
-    void startLocalCamera(selectedDeviceId || undefined);
+    let cancelled = false;
+    void startLocalCamera(selectedDeviceId || undefined, () => cancelled);
     return () => {
+      cancelled = true;
       streamRef.current?.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
     };
   }, [panelCfg.broadcast_source_type, selectedDeviceId]);
 
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
+
   const toggleFullscreen = async () => {
     try {
       if (!document.fullscreenElement) {
         await document.documentElement.requestFullscreen();
-        setIsFullscreen(true);
       } else {
         await document.exitFullscreen();
-        setIsFullscreen(false);
       }
     } catch {
       // Ignora bloqueio de fullscreen programático fora de gesto
@@ -230,7 +252,7 @@ export function PlenaryLedAlmgBoard({
   ).toUpperCase();
   const tickerTitle = panelCfg.ticker_custom_text || sessionTypeUpper;
   const dateCompact = formatCompactDateTag(session.scheduled_for);
-  const fullDateBr = new Date().toLocaleDateString("pt-BR");
+  const fullDateBr = new Date(Date.now() + serverClockOffsetMs).toLocaleDateString("pt-BR");
   const clockHm = nowClock ? nowClock.slice(0, 5) : "--:--";
 
   const renderCouncilorRow = (c: ChamberCouncilor) => {
@@ -243,11 +265,11 @@ export function PlenaryLedAlmgBoard({
     else if (presence === "licenciado") nameColor = theme.licensedNameClass;
     else if (presence === "impedido") nameColor = theme.impededNameClass;
 
-    let rightToken: React.ReactNode = (
+    let rightToken: React.ReactNode = panelCfg.show_party_column ? (
       <span className="text-slate-300/80 font-semibold tracking-wide shrink-0">
         {(c.party || "S/P").toUpperCase()}
       </span>
-    );
+    ) : null;
 
     if (showVotationStrip && presence === "presente") {
       if (isSecretBallot && hasSecret) {
@@ -267,6 +289,12 @@ export function PlenaryLedAlmgBoard({
           rightToken = (
             <span className="px-1.5 py-0.5 rounded bg-red-600/90 text-white font-extrabold text-[10px]">
               NÃO
+            </span>
+          );
+        } else if (vote.choice === "impedido") {
+          rightToken = (
+            <span className="px-1.5 py-0.5 rounded bg-purple-600/90 text-white font-extrabold text-[10px]">
+              IMP
             </span>
           );
         } else {
@@ -289,19 +317,19 @@ export function PlenaryLedAlmgBoard({
         <span className={`font-extrabold uppercase tracking-tight truncate ${nameColor}`}>
           {c.parliamentary_name}
         </span>
-        <div className="text-[11px] xl:text-xs shrink-0">{rightToken}</div>
+        {rightToken && <div className="text-[11px] xl:text-xs shrink-0">{rightToken}</div>}
       </div>
     );
   };
 
   return (
-    <div className="min-h-screen xl:h-screen xl:overflow-hidden bg-gradient-to-b from-[#1C2029] via-[#13161D] to-[#0A0C10] text-white grid grid-cols-1 xl:grid-cols-[23%_54%_23%]">
+    <div className="min-h-screen xl:min-h-[100dvh] bg-gradient-to-b from-[#1C2029] via-[#13161D] to-[#0A0C10] text-white grid grid-cols-1 xl:grid-cols-[23%_54%_23%]">
       {/* LATERAL ESQUERDA — Primeira Metade dos Vereadores */}
       <aside className="order-2 xl:order-1 border-b xl:border-b-0 xl:border-r border-white/10 bg-black/25 px-4 py-3 flex flex-col justify-between min-w-0">
         <div className="space-y-0.5">
           <div className="flex items-center justify-between pb-1.5 mb-1 border-b border-white/15 text-[10px] font-bold uppercase tracking-widest text-slate-400">
             <span>PARLAMENTAR</span>
-            <span>{showVotationStrip ? "PARTIDO / VOTO" : "PARTIDO"}</span>
+            <span>{showVotationStrip ? (panelCfg.show_party_column ? "PARTIDO / VOTO" : "VOTO") : panelCfg.show_party_column ? "PARTIDO" : ""}</span>
           </div>
           {leftCouncilors.length === 0 ? (
             <div className="py-6 text-center text-xs text-slate-500">
@@ -400,6 +428,7 @@ export function PlenaryLedAlmgBoard({
                       elapsedSeconds={session.timer_elapsed_seconds}
                       isRunning={session.timer_running}
                       startedAt={session.timer_started_at}
+                      serverClockOffsetMs={serverClockOffsetMs}
                       size="lg"
                     />
                   </>
@@ -472,16 +501,61 @@ export function PlenaryLedAlmgBoard({
           )}
 
           {session.display_mode === "norma" && projectedNormNode && (
-            <div className="rounded-lg border border-[#34D399]/40 bg-[#0D1628] px-4 py-2 text-left max-h-28 overflow-y-auto">
+            <div className="rounded-lg border border-[#34D399]/40 bg-[#0D1628] p-2.5 text-left space-y-1.5">
               <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase text-[#34D399]">
                 <BookOpen className="h-3.5 w-3.5" /> {projectedNormNode.code_label}
               </div>
-              <NormMarkupRenderer
-                markup={projectedNormNode.consolidated_markup}
-                cleanText={projectedNormNode.clean_text}
-                mode="consolidated"
-                className="text-xs text-slate-100"
+              <div className="bg-surface border border-line rounded-md p-2.5 max-h-36 overflow-y-auto">
+                <NormMarkupRenderer
+                  markup={projectedNormNode.consolidated_markup}
+                  cleanText={projectedNormNode.clean_text}
+                  mode="consolidated"
+                  className="text-xs text-ink"
+                />
+              </div>
+            </div>
+          )}
+
+          {session.display_mode === "tribuna" && (panelCfg.broadcast_source_type !== "none" || !activeSpeaker) && (
+            <div className="rounded-lg border border-[#34D399]/40 bg-[#0D1628] px-4 py-2 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0 text-left">
+                <Mic className="h-4 w-4 text-[#34D399] shrink-0" />
+                <span className="font-bold text-xs sm:text-sm text-white truncate">
+                  {activeSpeaker?.speaker_name || session.timer_label || "Tribuna Livre"}
+                </span>
+              </div>
+              <PlenaryCountdown
+                durationSeconds={session.timer_duration_seconds}
+                elapsedSeconds={session.timer_elapsed_seconds}
+                isRunning={session.timer_running}
+                startedAt={session.timer_started_at}
+                serverClockOffsetMs={serverClockOffsetMs}
+                size="sm"
               />
+            </div>
+          )}
+
+          {session.display_mode === "eleicao_mesa" && activeItem?.item_kind === "eleicao_cargo" && mesaCandidates.length > 0 && (
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 max-w-2xl mx-auto">
+              {mesaCandidates.map((cand) => {
+                const cou = councilorMap.get(cand.councilor_id);
+                return (
+                  <div
+                    key={cand.id}
+                    className={`rounded border px-2.5 py-1.5 text-left ${
+                      cand.is_winner ? "border-[#34D399] bg-[#176B52]/25" : "border-slate-700 bg-black/40"
+                    }`}
+                  >
+                    <div className="text-[11px] font-bold text-white truncate">
+                      {cou?.parliamentary_name || "Candidato"}
+                    </div>
+                    <div className="text-[10px] text-amber-300 font-semibold">
+                      {activeItem.voting_status === "voting_open" ? "Urna Sigilosa" : `${cand.votes_received} votos`}
+                      {cand.is_winner ? " · ELEITO" : ""}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
 
@@ -533,29 +607,36 @@ export function PlenaryLedAlmgBoard({
             </div>
             <div className="p-2.5 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1 text-xs flex-1 content-start">
               {panelCfg.bottom_panel_mode === "oradores" ? (
-                speakers.length === 0 ? (
+                activeSpeakers.length === 0 ? (
                   <div className="col-span-2 text-center py-4 text-slate-400">
                     Nenhum orador inscrito na Tribuna no momento.
                   </div>
                 ) : (
-                  speakers.slice(0, 8).map((sp) => (
-                    <div
-                      key={sp.id}
-                      className="flex items-center justify-between gap-2 border-b border-white/10 py-1"
-                    >
-                      <span
-                        className={`truncate font-semibold ${
-                          sp.status === "speaking" ? "text-[#FACC15] font-extrabold" : "text-[#F87171]"
-                        }`}
+                  <>
+                    {activeSpeakers.slice(0, 8).map((sp) => (
+                      <div
+                        key={sp.id}
+                        className="flex items-center justify-between gap-2 border-b border-white/10 py-1"
                       >
-                        {sp.speaker_name}
-                      </span>
-                      <span className="shrink-0 font-mono text-[11px] text-white">
-                        {Math.round(sp.allocated_seconds / 60)}m ·{" "}
-                        {sp.status === "speaking" ? "FALANDO" : sp.status === "completed" ? "CONCL." : "FILA"}
-                      </span>
-                    </div>
-                  ))
+                        <span
+                          className={`truncate font-semibold ${
+                            sp.status === "speaking" ? "text-[#FACC15] font-extrabold" : "text-[#F87171]"
+                          }`}
+                        >
+                          {sp.speaker_name}
+                        </span>
+                        <span className="shrink-0 font-mono text-[11px] text-white">
+                          {Math.round(sp.allocated_seconds / 60)}m ·{" "}
+                          {sp.status === "speaking" ? "FALANDO" : "FILA"}
+                        </span>
+                      </div>
+                    ))}
+                    {activeSpeakers.length > 8 && (
+                      <div className="col-span-2 text-center text-[10px] text-slate-400 pt-1">
+                        + {activeSpeakers.length - 8} orador(es) na fila
+                      </div>
+                    )}
+                  </>
                 )
               ) : agendaItems.length === 0 ? (
                 <div className="col-span-2 text-center py-4 text-slate-400">
@@ -583,7 +664,7 @@ export function PlenaryLedAlmgBoard({
                     );
                   })}
                   {panelCfg.bottom_panel_mode === "misto" &&
-                    speakers.slice(0, 2).map((sp) => (
+                    activeSpeakers.slice(0, 2).map((sp) => (
                       <div
                         key={sp.id}
                         className="flex items-center justify-between gap-2 border-b border-white/10 py-1 px-1"
@@ -644,7 +725,7 @@ export function PlenaryLedAlmgBoard({
         <div className="space-y-0.5">
           <div className="flex items-center justify-between pb-1.5 mb-1 border-b border-white/15 text-[10px] font-bold uppercase tracking-widest text-slate-400">
             <span>PARLAMENTAR</span>
-            <span>{showVotationStrip ? "PARTIDO / VOTO" : "PARTIDO"}</span>
+            <span>{showVotationStrip ? (panelCfg.show_party_column ? "PARTIDO / VOTO" : "VOTO") : panelCfg.show_party_column ? "PARTIDO" : ""}</span>
           </div>
           {rightCouncilors.map(renderCouncilorRow)}
         </div>

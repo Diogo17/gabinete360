@@ -479,11 +479,40 @@ export async function addOrInviteClientMemberAction(input: {
       orgInfo?.kind === "chamber" ? orgInfo.id : orgInfo?.parent_chamber_org_id || null;
 
     if (targetChamberId) {
+      if (orgInfo?.kind === "individual") {
+        const { data: existingChamberMem } = await adminClient
+          .from("memberships")
+          .select("role, status")
+          .eq("organization_id", targetChamberId)
+          .eq("user_id", targetUserId)
+          .maybeSingle();
+        const preserveRole =
+          existingChamberMem?.role === "president" ||
+          existingChamberMem?.role === "parliamentarian" ||
+          existingChamberMem?.role === "owner";
+        const nextChamberStatus =
+          memberStatus === "active" || existingChamberMem?.status === "active"
+            ? "active"
+            : memberStatus;
+
+        await adminClient.from("memberships").upsert(
+          {
+            organization_id: targetChamberId,
+            user_id: targetUserId,
+            role: preserveRole ? existingChamberMem!.role : "councilor",
+            status: nextChamberStatus,
+            joined_at: nextChamberStatus === "active" ? new Date().toISOString() : null,
+          },
+          { onConflict: "organization_id,user_id" }
+        );
+      }
+
       const { data: leg } = await adminClient
         .from("chamber_legislatures")
-        .select("id")
+        .select("id, starts_on")
         .eq("chamber_organization_id", targetChamberId)
         .eq("status", "active")
+        .is("deleted_at", null)
         .order("starts_on", { ascending: false })
         .limit(1)
         .maybeSingle();
@@ -494,10 +523,11 @@ export async function addOrInviteClientMemberAction(input: {
           .select("id")
           .eq("legislature_id", leg.id)
           .eq("user_id", targetUserId)
+          .is("deleted_at", null)
           .maybeSingle();
 
         if (!existingCouncilor?.id) {
-          await adminClient.from("chamber_councilors").insert({
+          const { error: couInsErr } = await adminClient.from("chamber_councilors").insert({
             chamber_organization_id: targetChamberId,
             legislature_id: leg.id,
             cabinet_organization_id: orgInfo?.kind === "individual" ? orgInfo.id : null,
@@ -511,8 +541,11 @@ export async function addOrInviteClientMemberAction(input: {
             institutional_email: cleanEmail,
             mandate_status: "titular",
             is_voting_active: memberStatus === "active",
-            joined_on: "2025-01-01",
+            joined_on: leg.starts_on || "2025-01-01",
           });
+          if (couInsErr) {
+            return { success: false as const, error: couInsErr.message };
+          }
         }
       }
     }
@@ -590,6 +623,27 @@ export async function updateClientMemberAction(
       .eq("id", membershipId)
       .eq("organization_id", organizationId);
     if (updErr) return { success: false as const, error: updErr.message };
+
+    if (input.status && currentMem.user_id) {
+      const { data: orgInfo } = await adminClient
+        .from("organizations")
+        .select("id, kind, parent_chamber_org_id")
+        .eq("id", organizationId)
+        .maybeSingle();
+      const targetChamberId =
+        orgInfo?.kind === "chamber" ? orgInfo.id : orgInfo?.parent_chamber_org_id || null;
+      if (targetChamberId) {
+        await adminClient
+          .from("chamber_councilors")
+          .update({
+            is_voting_active: input.status === "active",
+            updated_at: new Date().toISOString(),
+          })
+          .eq("chamber_organization_id", targetChamberId)
+          .eq("user_id", currentMem.user_id)
+          .is("deleted_at", null);
+      }
+    }
   }
 
   if (input.displayName || input.roleTitle || input.phone !== undefined) {
@@ -636,6 +690,13 @@ export async function removeClientMemberAction(organizationId: string, membershi
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient, admin } = auth.ctx;
+  const { data: currentMem } = await adminClient
+    .from("memberships")
+    .select("user_id, role")
+    .eq("id", membershipId)
+    .eq("organization_id", organizationId)
+    .maybeSingle();
+
   const { error } = await adminClient
     .from("memberships")
     .delete()
@@ -643,6 +704,15 @@ export async function removeClientMemberAction(organizationId: string, membershi
     .eq("organization_id", organizationId);
 
   if (error) return { success: false as const, error: error.message };
+
+  if (currentMem?.user_id) {
+    await adminClient
+      .from("chamber_councilors")
+      .update({ is_voting_active: false, updated_at: new Date().toISOString() })
+      .eq("chamber_organization_id", organizationId)
+      .eq("user_id", currentMem.user_id)
+      .is("deleted_at", null);
+  }
 
   await logPlatformAuditEvent({
     actorAdminId: admin.id,

@@ -23,7 +23,11 @@ function TelaoPrincipalContent() {
   const token = searchParams.get("token") || undefined;
   const layoutOverride = searchParams.get("layout");
 
-  const { loading, data, nowClock, submitPin } = usePlenaryDisplay({ slug, sessionId, token });
+  const { loading, data, nowClock, serverClockOffsetMs, submitPin } = usePlenaryDisplay({
+    slug,
+    sessionId,
+    token,
+  });
 
   const session = data?.session;
   const useLedLayout = Boolean(
@@ -75,29 +79,35 @@ function TelaoPrincipalContent() {
       fullBleed={useLedLayout}
     >
       {session && useLedLayout && data ? (
-        <PlenaryLedAlmgBoard data={data} nowClock={nowClock} />
+        <PlenaryLedAlmgBoard data={data} nowClock={nowClock} serverClockOffsetMs={serverClockOffsetMs} />
       ) : session ? (
         <div className="space-y-6">
           {/* MODO NORMA AO VIVO (Questão de Ordem / RI Art. 152) */}
-          {session.display_mode === "norma" && projectedNormNode && (
-            <div className="rounded-2xl border border-[#176B52]/50 bg-[#0D1628] p-8 space-y-4">
-              <div className="flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-[#34D399]">
-                <BookOpen className="h-5 w-5" /> Dispositivo Regimental / Legal Projetado (RI Art. 152)
+          {session.display_mode === "norma" && (
+            projectedNormNode ? (
+              <div className="rounded-2xl border border-[#176B52]/50 bg-[#0D1628] p-8 space-y-4">
+                <div className="flex items-center gap-2 text-sm font-bold uppercase tracking-wider text-[#34D399]">
+                  <BookOpen className="h-5 w-5" /> Dispositivo Regimental / Legal Projetado (RI Art. 152)
+                </div>
+                <div className="text-2xl font-extrabold text-white">
+                  {projectedNormNode.code_label}
+                  {projectedNormNode.heading ? ` — ${projectedNormNode.heading}` : ""}
+                </div>
+                <div className="text-xs text-slate-400">{projectedNormNode.path_breadcrumb}</div>
+                <div className="rounded-xl p-6 bg-surface border border-line">
+                  <NormMarkupRenderer
+                    markup={projectedNormNode.consolidated_markup}
+                    cleanText={projectedNormNode.clean_text}
+                    mode="consolidated"
+                    className="text-base leading-relaxed"
+                  />
+                </div>
               </div>
-              <div className="text-2xl font-extrabold text-white">
-                {projectedNormNode.code_label}
-                {projectedNormNode.heading ? ` — ${projectedNormNode.heading}` : ""}
+            ) : (
+              <div className="rounded-2xl border border-slate-700/80 bg-[#0D1628] p-10 text-center text-slate-300">
+                Modo Norma Ativo — selecione um artigo na Mesa Diretora para projetar no Telão.
               </div>
-              <div className="text-xs text-slate-400">{projectedNormNode.path_breadcrumb}</div>
-              <div className="rounded-xl p-6 bg-surface border border-line">
-                <NormMarkupRenderer
-                  markup={projectedNormNode.consolidated_markup}
-                  cleanText={projectedNormNode.clean_text}
-                  mode="consolidated"
-                  className="text-base leading-relaxed"
-                />
-              </div>
-            </div>
+            )
           )}
 
           {/* MODO INTERVALO / SUSPENSÃO */}
@@ -133,6 +143,7 @@ function TelaoPrincipalContent() {
                     elapsedSeconds={session.timer_elapsed_seconds}
                     isRunning={session.timer_running}
                     startedAt={session.timer_started_at}
+                    serverClockOffsetMs={serverClockOffsetMs}
                     size="hero"
                   />
                 </div>
@@ -227,20 +238,33 @@ function TelaoPrincipalContent() {
                       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                         {mesaCandidates.map((cand) => {
                           const cou = councilorMap.get(cand.councilor_id);
+                          const showCandPhoto = session.show_councilor_photos !== false;
                           return (
                             <div
                               key={cand.id}
-                              className={`rounded-xl border p-4 flex items-center justify-between ${
+                              className={`rounded-xl border p-4 flex items-center justify-between gap-2 ${
                                 cand.is_winner
                                   ? "border-[#34D399] bg-[#176B52]/20"
                                   : "border-slate-700 bg-[#060B16]"
                               }`}
                             >
-                              <div>
-                                <div className="font-bold text-lg text-white">
-                                  {cou?.parliamentary_name || "Candidato"}
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                {showCandPhoto && cou?.avatar_url && (
+                                  <img
+                                    src={cou.avatar_url}
+                                    alt={cou.parliamentary_name}
+                                    onError={(e) => {
+                                      e.currentTarget.style.display = "none";
+                                    }}
+                                    className="h-9 w-9 rounded-full object-cover border border-slate-600 shrink-0"
+                                  />
+                                )}
+                                <div className="min-w-0">
+                                  <div className="font-bold text-lg text-white truncate">
+                                    {cou?.parliamentary_name || "Candidato"}
+                                  </div>
+                                  <div className="text-xs text-slate-400">{cou?.party || "S/P"}</div>
                                 </div>
-                                <div className="text-xs text-slate-400">{cou?.party || "S/P"}</div>
                               </div>
                               <div className="text-right">
                                 {activeItem.voting_status === "voting_open" ? (
@@ -350,6 +374,10 @@ function TelaoPrincipalContent() {
                             statusLabel = "IMPEDIDO";
                             cardStyle = "border-purple-600/60 bg-purple-950/30 text-white";
                             pillStyle = "bg-purple-700 text-white";
+                          } else if (presence === "licenciado") {
+                            statusLabel = "LICENCIADO";
+                            cardStyle = "border-indigo-500/60 bg-indigo-950/30 text-white";
+                            pillStyle = "bg-indigo-700 text-white";
                           } else if (presence === "presente") {
                             if (isSecretBallot) {
                               if (hasSec) {
@@ -370,6 +398,10 @@ function TelaoPrincipalContent() {
                                 statusLabel = "NÃO";
                                 cardStyle = "border-red-600 bg-red-950/40 text-white";
                                 pillStyle = "bg-red-600 text-white";
+                              } else if (openV.choice === "impedido") {
+                                statusLabel = "IMPEDIDO";
+                                cardStyle = "border-purple-600 bg-purple-950/40 text-white";
+                                pillStyle = "bg-purple-700 text-white";
                               } else {
                                 statusLabel = "ABSTENÇÃO";
                                 cardStyle = "border-amber-500 bg-amber-950/40 text-white";
@@ -398,6 +430,9 @@ function TelaoPrincipalContent() {
                                       <img
                                         src={c.avatar_url}
                                         alt={c.parliamentary_name}
+                                        onError={(e) => {
+                                          e.currentTarget.style.display = "none";
+                                        }}
                                         className="h-full w-full object-cover"
                                       />
                                     ) : (

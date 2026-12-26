@@ -299,6 +299,7 @@ export async function getPublicPortalData(options?: {
         "id, type, number, year, title, summary, status, protocol_date, official_source_url, authorship, is_featured"
       )
       .eq("organization_id", resolvedOrgId)
+      .is("deleted_at", null)
       .eq("is_public", true)
       .not("status", "in", "(draft,archived,cancelled)")
       .order("is_featured", { ascending: false })
@@ -316,6 +317,8 @@ export async function getPublicPortalData(options?: {
           "id, type, number, year, title, summary, status, protocol_date, official_source_url, authorship"
         )
         .eq("organization_id", resolvedOrgId)
+        .is("deleted_at", null)
+        .eq("is_public", true)
         .not("status", "in", "(draft,archived,cancelled)")
         .order("year", { ascending: false })
         .order("created_at", { ascending: false })

@@ -24,6 +24,7 @@ export async function GET(request: NextRequest) {
     if (code) {
       const { error } = await supabase.auth.exchangeCodeForSession(code);
       if (!error) {
+        await supabase.rpc("activate_my_invited_memberships");
         return NextResponse.redirect(`${origin}${nextPath}`);
       }
     }
@@ -34,6 +35,7 @@ export async function GET(request: NextRequest) {
         token_hash: tokenHash,
       });
       if (!error) {
+        await supabase.rpc("activate_my_invited_memberships");
         return NextResponse.redirect(`${origin}${nextPath}`);
       }
     }

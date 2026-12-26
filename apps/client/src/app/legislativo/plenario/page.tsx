@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { ClientShell } from "../../../components/client-shell";
 import { useOrganization } from "../../../lib/tenant/context";
+import { createClient } from "../../../lib/supabase/client";
 import {
   createPlenarySessionAction,
   deleteOrCancelPlenarySessionAction,
@@ -20,6 +21,7 @@ import {
 } from "../../../lib/legislative/plenary-rules";
 import type {
   ChamberCouncilor,
+  ChamberCouncilorPresence,
   ChamberGovernanceContext,
   PlenaryDisplayPreset,
   PlenarySession,
@@ -45,6 +47,7 @@ import {
   Crown,
   Edit3,
   ExternalLink,
+  FileText,
   Gavel,
   History,
   KeyRound,
@@ -75,11 +78,14 @@ export default function PlenarioHubPage() {
   const [warningMsg, setWarningMsg] = useState<string | null>(null);
   const [context, setContext] = useState<ChamberGovernanceContext | null>(null);
   const [chamberSlug, setChamberSlug] = useState("");
-  const effectiveChamberSlug = chamberSlug || organization?.slug || "";
+  const effectiveChamberSlug = chamberSlug || (organization?.kind === "chamber" ? organization.slug : "") || "";
   const [sessions, setSessions] = useState<PlenarySession[]>([]);
   const [archivedSessions, setArchivedSessions] = useState<PlenarySession[]>([]);
   const [councilors, setCouncilors] = useState<ChamberCouncilor[]>([]);
   const [displayPresets, setDisplayPresets] = useState<PlenaryDisplayPreset[]>([]);
+  const [onlinePresences, setOnlinePresences] = useState<ChamberCouncilorPresence[]>([]);
+  const [realtimeOnlineIds, setRealtimeOnlineIds] = useState<Set<string>>(() => new Set());
+  const [presenceTick, setPresenceTick] = useState(0);
   const [availableItems, setAvailableItems] = useState<
     Array<{ id: string; number: string; year: number; title: string; type: string; status: string }>
   >([]);
@@ -154,6 +160,7 @@ export default function PlenarioHubPage() {
       setArchivedSessions(res.archivedSessions ?? []);
       setCouncilors(res.councilors ?? []);
       setDisplayPresets(res.displayPresets ?? []);
+      setOnlinePresences(res.onlinePresences ?? []);
       setAvailableItems(res.legislativeItems ?? []);
     } finally {
       setLoading(false);
@@ -163,6 +170,67 @@ export default function PlenarioHubPage() {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    const chamberId = context?.chamber?.id;
+    if (!chamberId) return;
+    const supabase = createClient();
+    const syncPresence = (ch: ReturnType<typeof supabase.channel>) => {
+      const state = ch.presenceState() as Record<string, Array<{ councilor_ids?: string[] }>>;
+      const ids = new Set<string>();
+      for (const entries of Object.values(state)) {
+        for (const entry of entries) {
+          if (Array.isArray(entry.councilor_ids)) {
+            for (const cid of entry.councilor_ids) ids.add(cid);
+          }
+        }
+      }
+      setRealtimeOnlineIds(ids);
+    };
+    const ch = supabase
+      .channel(`chamber-online:${chamberId}`)
+      .on("presence", { event: "sync" }, () => syncPresence(ch))
+      .on("presence", { event: "join" }, () => syncPresence(ch))
+      .on("presence", { event: "leave" }, () => syncPresence(ch))
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "chamber_councilor_presence",
+          filter: `chamber_organization_id=eq.${chamberId}`,
+        },
+        (payload) => {
+          const row = (payload.new || payload.old) as ChamberCouncilorPresence | undefined;
+          if (!row?.councilor_id) return;
+          setOnlinePresences((prev) => {
+            if (payload.eventType === "DELETE") {
+              return prev.filter((p) => p.councilor_id !== row.councilor_id);
+            }
+            const rest = prev.filter((p) => p.councilor_id !== row.councilor_id);
+            return [...rest, payload.new as ChamberCouncilorPresence];
+          });
+        }
+      )
+      .subscribe();
+    const timer = setInterval(() => setPresenceTick((t) => t + 1), 30000);
+    return () => {
+      clearInterval(timer);
+      void supabase.removeChannel(ch);
+    };
+  }, [context?.chamber?.id]);
+
+  const onlineCouncilorsCount = useMemo(() => {
+    void presenceTick;
+    const now = Date.now();
+    const set = new Set<string>(realtimeOnlineIds);
+    for (const p of onlinePresences) {
+      if (now - new Date(p.last_seen_at).getTime() <= 120_000) {
+        set.add(p.councilor_id);
+      }
+    }
+    return councilors.filter((c) => set.has(c.id)).length;
+  }, [councilors, onlinePresences, realtimeOnlineIds, presenceTick]);
 
   const extraordinaryWarning = useMemo(() => {
     if (form.sessionType !== "extraordinaria") return null;
@@ -221,6 +289,11 @@ export default function PlenarioHubPage() {
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingSession) return;
+    const parsedDate = new Date(editForm.scheduledFor);
+    if (Number.isNaN(parsedDate.getTime())) {
+      setFormError("Data e horário previstos inválidos.");
+      return;
+    }
     setSaving(true);
     setFormError(null);
     try {
@@ -229,7 +302,7 @@ export default function PlenarioHubPage() {
         sessionNumber: Number(editForm.sessionNumber) || 1,
         sessionYear: Number(editForm.sessionYear) || new Date().getFullYear(),
         title: editForm.title,
-        scheduledFor: new Date(editForm.scheduledFor).toISOString(),
+        scheduledFor: parsedDate.toISOString(),
         convocationNoticeDate:
           editForm.sessionType === "extraordinaria" ? editForm.convocationNoticeDate : null,
         convocationSource: editForm.convocationSource,
@@ -285,6 +358,11 @@ export default function PlenarioHubPage() {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!organization?.id) return;
+    const parsedDate = new Date(form.scheduledFor);
+    if (Number.isNaN(parsedDate.getTime())) {
+      setFormError("Data e horário previstos inválidos.");
+      return;
+    }
     setSaving(true);
     setFormError(null);
     setWarningMsg(null);
@@ -294,7 +372,7 @@ export default function PlenarioHubPage() {
         sessionNumber: Number(form.sessionNumber) || 1,
         sessionYear: Number(form.sessionYear) || new Date().getFullYear(),
         title: form.title,
-        scheduledFor: new Date(form.scheduledFor).toISOString(),
+        scheduledFor: parsedDate.toISOString(),
         convocationNoticeDate:
           form.sessionType === "extraordinaria" ? form.convocationNoticeDate : undefined,
         convocationSource: form.convocationSource,
@@ -329,7 +407,18 @@ export default function PlenarioHubPage() {
         { label: "Gestão Legislativa", href: "/legislativo" },
         { label: "Plenário Digital & Telões", current: true },
       ]}
-      topbarActions={
+      topbarActions={(() => {
+        const prioritizedSession =
+          sessions.find((s) => s.status === "in_voting") ||
+          sessions.find((s) => s.status === "open") ||
+          sessions.find((s) => s.status === "suspended") ||
+          sessions.find((s) => s.status === "scheduled") ||
+          null;
+        const qsSuffix =
+          prioritizedSession
+            ? `?sessionId=${prioritizedSession.id}${prioritizedSession.display_access_token ? `&token=${prioritizedSession.display_access_token}` : ""}`
+            : "";
+        return (
         <div className="flex flex-wrap items-center gap-2">
           <Link href="/legislativo">
             <Button variant="ghost" size="sm">
@@ -337,7 +426,7 @@ export default function PlenarioHubPage() {
             </Button>
           </Link>
           {effectiveChamberSlug ? (
-            <Link href={`/painel/${effectiveChamberSlug}/principal`} target="_blank" rel="noopener noreferrer">
+            <Link href={`/painel/${effectiveChamberSlug}/principal${qsSuffix}`} target="_blank" rel="noopener noreferrer">
               <Button variant="secondary" size="sm">
                 <Tv2 className="h-4 w-4 mr-1.5" /> Telão Principal
               </Button>
@@ -348,7 +437,7 @@ export default function PlenarioHubPage() {
             </Button>
           )}
           {effectiveChamberSlug ? (
-            <Link href={`/painel/${effectiveChamberSlug}/suporte`} target="_blank" rel="noopener noreferrer">
+            <Link href={`/painel/${effectiveChamberSlug}/suporte${qsSuffix}`} target="_blank" rel="noopener noreferrer">
               <Button variant="secondary" size="sm">
                 <Monitor className="h-4 w-4 mr-1.5" /> Telão Suporte
               </Button>
@@ -358,7 +447,7 @@ export default function PlenarioHubPage() {
               <Monitor className="h-4 w-4 mr-1.5" /> Telão Suporte
             </Button>
           )}
-          <Link href="/plenario/votar">
+          <Link href={prioritizedSession ? `/plenario/votar?sessionId=${prioritizedSession.id}` : "/plenario/votar"}>
             <Button variant="secondary" size="sm">
               <Vote className="h-4 w-4 mr-1.5" /> Terminal de Voto
             </Button>
@@ -379,7 +468,8 @@ export default function PlenarioHubPage() {
             </Button>
           )}
         </div>
-      }
+        );
+      })()}
     >
       <div className="space-y-6">
         {error && (
@@ -432,6 +522,12 @@ export default function PlenarioHubPage() {
                     {councilors.filter((c) => c.is_voting_active).length} /{" "}
                     {context.legislature?.total_seats || 15}
                   </div>
+                  {canControl && (
+                    <div className="text-[11px] font-semibold text-emerald-700 mt-0.5 flex items-center gap-1.5">
+                      <span className="h-2 w-2 rounded-full bg-emerald-500 inline-block" />
+                      {onlineCouncilorsCount} online agora no portal
+                    </div>
+                  )}
                   <Link
                     href="/legislativo/vereadores"
                     className="text-xs text-[#176B52] hover:underline mt-1 inline-block"
@@ -611,6 +707,16 @@ export default function PlenarioHubPage() {
                               <Vote className="h-3.5 w-3.5 mr-1" /> Votar
                             </Button>
                           </Link>
+                          <a
+                            href={`/api/legislative/sessions/${s.id}/report?format=pdf`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Baixar Relatório Oficial da Sessão em PDF"
+                          >
+                            <Button type="button" variant="ghost" size="sm">
+                              <FileText className="h-3.5 w-3.5 mr-1" /> Relatório
+                            </Button>
+                          </a>
                           {canControl && (
                             <>
                               <Button
@@ -914,6 +1020,40 @@ export default function PlenarioHubPage() {
             onChange={(e) => setEditForm({ ...editForm, scheduledFor: e.target.value })}
             required
           />
+          {editForm.sessionType === "extraordinaria" && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 rounded-lg border border-gold/30 bg-gold/5 p-2.5">
+              <Input
+                label="Data do Edital"
+                type="date"
+                value={editForm.convocationNoticeDate}
+                onChange={(e) => setEditForm({ ...editForm, convocationNoticeDate: e.target.value })}
+              />
+              <Select
+                label="Origem da Convocação"
+                value={editForm.convocationSource}
+                onChange={(e) =>
+                  setEditForm({
+                    ...editForm,
+                    convocationSource: e.target.value as "regimental" | "prefeito" | "presidente" | "terco_vereadores",
+                  })
+                }
+                options={[
+                  { value: "presidente", label: "Presidente da Câmara" },
+                  { value: "prefeito", label: "Prefeito(a)" },
+                  { value: "terco_vereadores", label: "1/3 dos Vereadores" },
+                  { value: "regimental", label: "Regimental" },
+                ]}
+              />
+              <Input
+                label="Limite de Reuniões"
+                type="number"
+                min={1}
+                max={30}
+                value={editForm.convocationMeetingLimit}
+                onChange={(e) => setEditForm({ ...editForm, convocationMeetingLimit: e.target.value })}
+              />
+            </div>
+          )}
           <Textarea
             label="Observações / Notas Regimentais"
             rows={2}
