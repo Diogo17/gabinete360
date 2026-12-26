@@ -1424,7 +1424,10 @@ export async function togglePlenaryRollCallAction(sessionId: string, openRollCal
     if (openRollCall && session.status === "scheduled") {
       updatePayload.status = "open";
       updatePayload.opened_at = session.opened_at || nowIso;
-      updatePayload.current_phase = "abertura";
+      updatePayload.current_phase =
+        session.session_type === "eleicao_mesa" || session.session_type === "preparatoria_posse"
+          ? "eleicao_mesa"
+          : "pequeno_expediente";
       updatePayload.timer_running = true;
       updatePayload.timer_started_at = nowIso;
     }

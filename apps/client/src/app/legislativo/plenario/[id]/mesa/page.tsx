@@ -400,11 +400,19 @@ export default function PlenaryMesaConsolePage() {
       setRealtimeOnlineIds(ids);
     };
 
-    const presenceChannel = supabase
-      .channel(`chamber-online:${chamberId}`)
-      .on("presence", { event: "sync" }, () => syncPresenceIds(presenceChannel))
-      .on("presence", { event: "join" }, () => syncPresenceIds(presenceChannel))
-      .on("presence", { event: "leave" }, () => syncPresenceIds(presenceChannel))
+    const presenceChannel = supabase.channel(`chamber-online:${chamberId}`);
+    if (presenceChannel.state === "joined" || presenceChannel.state === "joining") {
+      syncPresenceIds(presenceChannel);
+    } else {
+      presenceChannel
+        .on("presence", { event: "sync" }, () => syncPresenceIds(presenceChannel))
+        .on("presence", { event: "join" }, () => syncPresenceIds(presenceChannel))
+        .on("presence", { event: "leave" }, () => syncPresenceIds(presenceChannel))
+        .subscribe();
+    }
+
+    const dbPresenceChannel = supabase
+      .channel(`chamber-presence-db:${chamberId}:mesa`)
       .on(
         "postgres_changes",
         {
@@ -427,10 +435,13 @@ export default function PlenaryMesaConsolePage() {
       )
       .subscribe();
 
-    const tickTimer = setInterval(() => setPresenceTick((t) => t + 1), 30000);
+    const tickTimer = setInterval(() => {
+      syncPresenceIds(presenceChannel);
+      setPresenceTick((t) => t + 1);
+    }, 5000);
     return () => {
       clearInterval(tickTimer);
-      void supabase.removeChannel(presenceChannel);
+      void supabase.removeChannel(dbPresenceChannel);
     };
   }, [chamber?.id]);
 

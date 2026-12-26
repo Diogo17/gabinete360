@@ -187,11 +187,18 @@ export default function PlenarioHubPage() {
       }
       setRealtimeOnlineIds(ids);
     };
-    const ch = supabase
-      .channel(`chamber-online:${chamberId}`)
-      .on("presence", { event: "sync" }, () => syncPresence(ch))
-      .on("presence", { event: "join" }, () => syncPresence(ch))
-      .on("presence", { event: "leave" }, () => syncPresence(ch))
+    const ch = supabase.channel(`chamber-online:${chamberId}`);
+    if (ch.state === "joined" || ch.state === "joining") {
+      syncPresence(ch);
+    } else {
+      ch.on("presence", { event: "sync" }, () => syncPresence(ch))
+        .on("presence", { event: "join" }, () => syncPresence(ch))
+        .on("presence", { event: "leave" }, () => syncPresence(ch))
+        .subscribe();
+    }
+
+    const dbCh = supabase
+      .channel(`chamber-presence-db:${chamberId}:plenario`)
       .on(
         "postgres_changes",
         {
@@ -213,10 +220,13 @@ export default function PlenarioHubPage() {
         }
       )
       .subscribe();
-    const timer = setInterval(() => setPresenceTick((t) => t + 1), 30000);
+    const timer = setInterval(() => {
+      syncPresence(ch);
+      setPresenceTick((t) => t + 1);
+    }, 5000);
     return () => {
       clearInterval(timer);
-      void supabase.removeChannel(ch);
+      void supabase.removeChannel(dbCh);
     };
   }, [context?.chamber?.id]);
 
