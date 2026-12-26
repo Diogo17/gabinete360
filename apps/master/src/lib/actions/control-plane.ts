@@ -1590,26 +1590,33 @@ export async function completeProvisioningJobAction(jobId: string) {
       .in("status", ["pending", "running", "failed"])
   );
 
+  const tenantInfoRes = await cpQuery<any>(adminClient, "platform_tenants", (t) =>
+    t.select("external_runtime_org_id").eq("id", jobRes.data.tenant_id).maybeSingle()
+  );
+  const runtimeOrgId = tenantInfoRes.data?.external_runtime_org_id
+    ? String(tenantInfoRes.data.external_runtime_org_id)
+    : null;
+
   const jobType = String(jobRes.data.job_type || "create");
   if (jobType === "suspend") {
     await cpQuery(adminClient, "platform_tenants", (t) =>
-      t.update({ status: "suspended", updated_at: nowIso }).eq("id", jobRes.data.tenant_id)
+      t.update({ status: "suspended", lifecycle_state: "closing", updated_at: nowIso }).eq("id", jobRes.data.tenant_id)
     );
-    await syncOrganizationOperationalStatus(adminClient, jobRes.data.tenant_id, "suspended");
+    if (runtimeOrgId) await syncOrganizationOperationalStatus(adminClient, runtimeOrgId, "suspended");
   } else if (jobType === "close") {
     await cpQuery(adminClient, "platform_tenants", (t) =>
       t
-        .update({ status: "archived", lifecycle_state: "offboarded", updated_at: nowIso })
+        .update({ status: "archived", lifecycle_state: "archived", updated_at: nowIso })
         .eq("id", jobRes.data.tenant_id)
     );
-    await syncOrganizationOperationalStatus(adminClient, jobRes.data.tenant_id, "suspended");
+    if (runtimeOrgId) await syncOrganizationOperationalStatus(adminClient, runtimeOrgId, "suspended");
   } else if (jobType === "create" || jobType === "resume") {
     await cpQuery(adminClient, "platform_tenants", (t) =>
       t
         .update({ status: "active", lifecycle_state: "active", updated_at: nowIso })
         .eq("id", jobRes.data.tenant_id)
     );
-    await syncOrganizationOperationalStatus(adminClient, jobRes.data.tenant_id, "active");
+    if (runtimeOrgId) await syncOrganizationOperationalStatus(adminClient, runtimeOrgId, "active");
   }
 
   await logPlatformAuditEvent({

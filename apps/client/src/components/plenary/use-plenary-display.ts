@@ -166,6 +166,7 @@ export function usePlenaryDisplay(params: {
     );
 
     const interval = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       void loadDisplay();
     }, 4000);
 

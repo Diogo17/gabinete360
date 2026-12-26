@@ -708,7 +708,7 @@ export default function PlenarioHubPage() {
                             </Button>
                           </Link>
                           <a
-                            href={`/api/legislative/sessions/${s.id}/report?format=pdf`}
+                            href={`/api/legislative/sessions/${s.id}/report?format=pdf&regenerate=1`}
                             target="_blank"
                             rel="noopener noreferrer"
                             title="Baixar Relatório Oficial da Sessão em PDF"

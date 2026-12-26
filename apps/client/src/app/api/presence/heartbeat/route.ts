@@ -55,6 +55,7 @@ export async function POST(req: NextRequest) {
       .from("chamber_councilors")
       .select("id, chamber_organization_id")
       .eq("user_id", user.id)
+      .eq("is_voting_active", true)
       .is("deleted_at", null);
 
     if (chamberId) {

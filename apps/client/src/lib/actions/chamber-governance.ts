@@ -673,10 +673,8 @@ export async function registerChamberCouncilorAction(
         chamber_name: chamberInfo?.name || ctx.chamber.name,
         avatar_url: input.avatarUrl?.trim() || null,
         biography: input.bio?.trim() || null,
-        office_phone: input.phone?.trim() || null,
-        instagram_url: input.socialLinks?.instagram?.trim() || null,
-        facebook_url: input.socialLinks?.facebook?.trim() || null,
-        website_url: input.socialLinks?.website?.trim() || null,
+        official_phone: input.phone?.trim() || null,
+        official_site: input.socialLinks?.website?.trim() || null,
         portal_enabled: input.newCabinetPortalEnabled,
         portal_cta_label: `Enviar solicitação para ${input.parliamentaryName}`,
         neighborhood_placeholder: `Bairro / Comunidade · ${chamberInfo?.municipality || "Município"}`,
@@ -1189,7 +1187,7 @@ export async function updateChamberCouncilorAction(
           party: nextParty,
           ...(nextAvatar !== undefined ? { avatar_url: nextAvatar } : {}),
           ...(nextBio !== undefined ? { biography: nextBio } : {}),
-          ...(nextPhone !== undefined ? { office_phone: nextPhone } : {}),
+          ...(nextPhone !== undefined ? { official_phone: nextPhone } : {}),
         })
         .eq("organization_id", current.cabinet_organization_id),
     ]);

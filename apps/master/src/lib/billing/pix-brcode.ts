@@ -42,8 +42,12 @@ export function buildPixBrCodePayload(params: {
   txid: string;
   description?: string | null;
 }): string | null {
-  const cleanKey = (params.pixKey || "").trim();
-  if (!cleanKey) return null;
+  const rawKey = (params.pixKey || "").trim();
+  if (!rawKey) return null;
+  const cleanKey =
+    !rawKey.includes("@") && /^[\d.\-/\s()]+$/.test(rawKey)
+      ? rawKey.replace(/\D/g, "")
+      : rawKey;
 
   const merchantName = stripDiacriticsUpper(params.beneficiaryName || "GABINETE 360", 25) || "GABINETE 360";
   const merchantCity = stripDiacriticsUpper(params.beneficiaryCity || "BRASILIA", 15) || "BRASILIA";
@@ -52,12 +56,14 @@ export function buildPixBrCodePayload(params: {
       .replace(/[^a-zA-Z0-9]/g, "")
       .toUpperCase()
       .slice(0, 25) || "***";
-  const cleanDesc = params.description
-    ? stripDiacriticsUpper(params.description, 40)
-    : "";
 
   const gui = formatTlv("00", "br.gov.bcb.pix");
   const keyField = formatTlv("01", cleanKey.slice(0, 77));
+  const maxDescLen = Math.max(0, 99 - gui.length - keyField.length - 4);
+  const cleanDesc =
+    maxDescLen > 0 && params.description
+      ? stripDiacriticsUpper(params.description, maxDescLen)
+      : "";
   const descField = cleanDesc ? formatTlv("02", cleanDesc) : "";
   const mai = formatTlv("26", `${gui}${keyField}${descField}`);
 

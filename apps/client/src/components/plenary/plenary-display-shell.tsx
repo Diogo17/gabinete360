@@ -232,7 +232,9 @@ export function PlenaryDisplayShell({
               {nowClock}
             </div>
             <div className="text-[11px] text-slate-300 mt-1">
-              {new Date().toLocaleDateString("pt-BR")}
+              {data.serverNowIso
+                ? new Date(data.serverNowIso).toLocaleDateString("pt-BR")
+                : new Date().toLocaleDateString("pt-BR")}
             </div>
           </div>
         </div>

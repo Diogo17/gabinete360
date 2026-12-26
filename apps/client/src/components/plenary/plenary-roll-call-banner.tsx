@@ -96,7 +96,7 @@ export function PlenaryRollCallBanner({
     if (!effectiveChamberId) return;
     const supabase = createClient();
     const channel = supabase
-      .channel(`chamber:${effectiveChamberId}`, { config: { broadcast: { self: false } } })
+      .channel(`plenary-chamber:${effectiveChamberId}`, { config: { broadcast: { self: false } } })
       .on("broadcast", { event: "sync" }, () => void loadCall())
       .on(
         "postgres_changes",

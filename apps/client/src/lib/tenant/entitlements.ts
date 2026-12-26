@@ -165,7 +165,7 @@ export async function getOrganizationEntitlements(
       ),
       queryControlPlane<any>(adminClient, "tenant_subscriptions", (t) =>
         t
-          .select("plan_id, status")
+          .select("plan_id, status, ends_at")
           .eq("tenant_id", tenantId)
           .order("created_at", { ascending: false })
           .limit(1)
@@ -174,9 +174,13 @@ export async function getOrganizationEntitlements(
     ]);
 
     const subscriptionStatus = subsRes.data?.status ? String(subsRes.data.status) : "active";
-    const subInactive = ["cancelled", "canceled", "paused", "expired", "suspended"].includes(
-      subscriptionStatus.toLowerCase()
-    );
+    const subEndsAt = subsRes.data?.ends_at ? new Date(String(subsRes.data.ends_at)).getTime() : null;
+    const isExpired = Boolean(subEndsAt && Number.isFinite(subEndsAt) && subEndsAt < Date.now());
+    const subInactive =
+      isExpired ||
+      ["cancelled", "canceled", "paused", "expired", "suspended", "past_due"].includes(
+        subscriptionStatus.toLowerCase()
+      );
 
     let planKey: string | null = null;
     let planName: string | null = null;

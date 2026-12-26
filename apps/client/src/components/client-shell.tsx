@@ -245,7 +245,7 @@ export function ClientShell({
       }
       presenceChannels.clear();
     };
-  }, [orgId, pathname, isTenantSuspended, sidebarChamberId]);
+  }, [orgId, isTenantSuspended, sidebarChamberId]);
 
   useEffect(() => {
     if (!orgId) {

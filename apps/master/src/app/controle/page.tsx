@@ -403,7 +403,9 @@ export default function MasterControlCenterPage() {
         emailSent: res.emailResult.sent,
         emailNotice: res.emailResult.sent
           ? "E-mail enviado diretamente para o vereador!"
-          : "Provedor de e-mail não configurado neste ambiente — copie os dados abaixo e envie pelo WhatsApp/E-mail.",
+          : res.emailResult.error
+            ? `Falha ao enviar e-mail (${res.emailResult.error}) — copie os dados abaixo e envie manualmente.`
+            : "Provedor de e-mail não configurado neste ambiente — copie os dados abaixo e envie pelo WhatsApp/E-mail.",
       });
       await loadData();
     } finally {
@@ -417,9 +419,11 @@ export default function MasterControlCenterPage() {
       setError("Esta Câmara ainda não possui tenant de assinatura vinculado.");
       return;
     }
-    const normalizedCents = Math.round(
-      Number(chargeForm.amountReais.replace(/\./g, "").replace(",", ".")) * 100
-    );
+    const rawAmt = chargeForm.amountReais.trim().replace(/[^\d.,]/g, "");
+    const normalizedStr = rawAmt.includes(",")
+      ? rawAmt.replace(/\./g, "").replace(",", ".")
+      : rawAmt;
+    const normalizedCents = Math.round(Number(normalizedStr) * 100);
     if (!Number.isFinite(normalizedCents) || normalizedCents <= 0) {
       setError("Informe um valor monetário válido.");
       return;

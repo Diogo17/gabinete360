@@ -817,32 +817,20 @@ export async function saveSessionMemorySummaryAction(
   try {
     const { user, admin, session } = await requireChamberControlForSession(sessionId);
 
-    const [attRes, agRes, notesRes, spkRes] = await Promise.all([
-      admin.from("plenary_attendance").select("councilor_id, status").eq("session_id", sessionId),
-      admin.from("plenary_agenda_items").select("id, code_label, title, voting_status, votes_yes, votes_no, votes_abstain, discussion_summary, approved_amendments_summary, deliberation_outcome_text, result_notes").eq("session_id", sessionId).is("deleted_at", null).order("order_index"),
-      admin.from("plenary_discussion_notes").select("id, note_type, speaker_name, title, content, is_approved_resolution, created_at").eq("session_id", sessionId).is("deleted_at", null).order("created_at"),
-      admin.from("plenary_speakers").select("id, speaker_name, speech_kind, topic, speech_summary, status").eq("session_id", sessionId).is("deleted_at", null).order("order_index"),
-    ]);
-
-    const finalReport = {
-      captured_at: new Date().toISOString(),
-      attendance_present: (attRes.data ?? []).filter((a: any) => a.status === "presente").length,
-      agenda_items: agRes.data ?? [],
-      discussion_notes: notesRes.data ?? [],
-      speakers: spkRes.data ?? [],
-    };
-
     const { error } = await admin
       .from("plenary_sessions")
       .update({
         session_summary: input.sessionSummary?.trim() || null,
         approved_decisions_summary: input.approvedDecisionsSummary?.trim() || null,
-        final_report_json: finalReport,
         updated_by: user.id,
       })
       .eq("id", sessionId);
 
     if (error) return { success: false, error: error.message };
+
+    if (session.final_report_json) {
+      await generateAndPersistSessionReport(admin, sessionId, user.id);
+    }
 
     const { ip } = await getRequestAuditMeta();
     await recordLegislativeHistory(admin, {
@@ -946,7 +934,7 @@ export async function getPlenarySessionBundleAction(sessionId: string): Promise<
     admin.from("organizations").select("id, name, slug").eq("id", chamberOrgId).maybeSingle(),
     admin.from("chamber_legislatures").select("*").eq("id", sessionRow.legislature_id).maybeSingle(),
     admin.from("chamber_governance_configs").select("*").eq("organization_id", chamberOrgId).maybeSingle(),
-    admin.from("chamber_councilors").select("*").eq("chamber_organization_id", chamberOrgId).is("deleted_at", null),
+    admin.from("chamber_councilors").select("*").eq("chamber_organization_id", chamberOrgId).eq("legislature_id", sessionRow.legislature_id).is("deleted_at", null),
     admin.from("plenary_attendance").select("*").eq("session_id", sessionId),
     admin.from("plenary_agenda_items").select("*").eq("session_id", sessionId).is("deleted_at", null).order("order_index", { ascending: true }),
     admin.from("plenary_votes").select("*").eq("session_id", sessionId),
@@ -2767,23 +2755,11 @@ export async function castPlenaryVoteAction(
     actorIp: clientIp,
   });
 
-  const { data: allVotes } = await admin
-    .from("plenary_votes")
-    .select("choice")
-    .eq("agenda_item_id", agendaItemId);
+  await admin.rpc("recompute_plenary_agenda_tally_atomic", {
+    p_agenda_item_id: agendaItemId,
+  });
 
-  const list = allVotes ?? [];
-  await admin
-    .from("plenary_agenda_items")
-    .update({
-      votes_yes: list.filter((v) => v.choice === "sim").length,
-      votes_no: list.filter((v) => v.choice === "nao").length,
-      votes_abstain: list.filter((v) => v.choice === "abstencao").length,
-      votes_blocked: list.filter((v) => v.choice === "impedido").length,
-    })
-    .eq("id", agendaItemId);
-
-  await broadcastPlenaryEvent(session.id, "open_vote_cast");
+  await broadcastPlenaryEvent(session.id, "open_vote_cast", session.chamber_organization_id);
   return { success: true, receiptHash, secret: false };
 }
 

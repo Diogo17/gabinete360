@@ -53,12 +53,11 @@ function slugifySafe(input: string): string {
 async function findAuthUserIdByEmail(adminClient: any, email: string): Promise<string | null> {
   const clean = email.trim().toLowerCase();
   if (!clean) return null;
-  for (let page = 1; page <= 5; page += 1) {
-    const res = await adminClient.auth.admin.listUsers({ page, perPage: 200 });
-    const users = res?.data?.users ?? [];
-    const hit = users.find((u: any) => String(u.email || "").toLowerCase() === clean);
-    if (hit?.id) return String(hit.id);
-    if (users.length < 200) break;
+  const { data: rpcUserId } = await adminClient.rpc("find_auth_user_id_by_email", {
+    p_email: clean,
+  });
+  if (typeof rpcUserId === "string" && UUID_REGEX.test(rpcUserId)) {
+    return rpcUserId;
   }
   return null;
 }
@@ -517,7 +516,7 @@ export async function updateChamberAccessAndModulesAction(
       t
         .update({
           status: nextStatus,
-          lifecycle_state: nextStatus === "active" ? "active" : "suspended",
+          lifecycle_state: nextStatus === "active" ? "active" : "closing",
           updated_at: new Date().toISOString(),
         })
         .eq("id", tenantId)
@@ -771,28 +770,60 @@ export async function createCouncilorFromControlCenterAction(
     }
   }
 
-  const { data: councRow, error: councErr } = await adminClient
-    .from("chamber_councilors")
-    .insert({
-      chamber_organization_id: chamberOrganizationId,
-      legislature_id: leg.id,
-      cabinet_organization_id: cabinetOrgId,
-      chamber_workspace_id: chamberWs?.id ?? null,
-      user_id: authUserId,
-      seat_number: input.seatNumber ?? null,
-      full_name: input.fullName.trim(),
-      parliamentary_name: input.parliamentaryName.trim(),
-      party: input.party?.trim() || null,
-      institutional_email: cleanEmail,
-      mandate_status: "titular",
-      is_voting_active: true,
-      joined_on: new Date().toISOString().slice(0, 10),
-    })
-    .select("id")
-    .single();
+  let councRow: { id: string } | null = null;
+  if (cabinetOrgId) {
+    const { data: existingCreated } = await adminClient
+      .from("chamber_councilors")
+      .select("id")
+      .eq("chamber_organization_id", chamberOrganizationId)
+      .eq("legislature_id", leg.id)
+      .eq("user_id", authUserId)
+      .is("deleted_at", null)
+      .maybeSingle();
 
-  if (councErr) {
-    return { success: false as const, error: councErr.message };
+    if (existingCreated?.id) {
+      const { data: updRow, error: updErr } = await adminClient
+        .from("chamber_councilors")
+        .update({
+          cabinet_organization_id: cabinetOrgId,
+          chamber_workspace_id: chamberWs?.id ?? null,
+          seat_number: input.seatNumber ?? null,
+          institutional_email: cleanEmail,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", existingCreated.id)
+        .select("id")
+        .single();
+      if (updErr) return { success: false as const, error: updErr.message };
+      councRow = updRow;
+    }
+  }
+
+  if (!councRow) {
+    const { data: insRow, error: councErr } = await adminClient
+      .from("chamber_councilors")
+      .insert({
+        chamber_organization_id: chamberOrganizationId,
+        legislature_id: leg.id,
+        cabinet_organization_id: cabinetOrgId,
+        chamber_workspace_id: chamberWs?.id ?? null,
+        user_id: authUserId,
+        seat_number: input.seatNumber ?? null,
+        full_name: input.fullName.trim(),
+        parliamentary_name: input.parliamentaryName.trim(),
+        party: input.party?.trim() || null,
+        institutional_email: cleanEmail,
+        mandate_status: "titular",
+        is_voting_active: true,
+        joined_on: new Date().toISOString().slice(0, 10),
+      })
+      .select("id")
+      .single();
+
+    if (councErr) {
+      return { success: false as const, error: councErr.message };
+    }
+    councRow = insRow;
   }
 
   const loginUrl = `${getClientPortalBaseUrl()}/login`;
@@ -1130,35 +1161,34 @@ export async function createManualBillingChargeAction(input: {
   if (!EMAIL_REGEX.test(input.chamberEmail.trim())) {
     return { success: false as const, error: "Informe um e-mail válido da Câmara para envio." };
   }
-  if (!Number.isFinite(input.amountCents) || input.amountCents <= 0) {
-    return { success: false as const, error: "Informe um valor positivo em reais." };
+  if (!Number.isFinite(input.amountCents) || input.amountCents <= 0 || input.amountCents > 2147483647) {
+    return { success: false as const, error: "Informe um valor positivo válido em reais." };
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.dueDate)) {
+    return { success: false as const, error: "Informe uma data de vencimento válida (YYYY-MM-DD)." };
+  }
+  if (input.boletoUrl?.trim() && !/^https?:\/\//i.test(input.boletoUrl.trim())) {
+    return { success: false as const, error: "O link do boleto deve iniciar com https:// ou http://." };
   }
 
   const auth = await requireVerifiedMasterContext(MASTER_PERMISSIONS.PLANS_MANAGE);
   if (!auth.ok) return { success: false as const, error: auth.error };
 
   const { adminClient, admin } = auth.ctx;
-  const [settingsRes, orgRes, countRes] = await Promise.all([
+  const [settingsRes, orgRes, codeRes] = await Promise.all([
     cpQuery<any>(adminClient, "platform_billing_settings", (t) =>
       t.select("*").eq("id", 1).maybeSingle()
     ),
     adminClient.from("organizations").select("name").eq("id", input.organizationId).maybeSingle(),
-    cpQuery<any[]>(adminClient, "manual_billing_charges", (t) =>
-      t.select("payment_id_code").order("created_at", { ascending: false }).limit(50)
-    ),
+    adminClient.rpc("next_manual_billing_code"),
   ]);
 
   const settings = settingsRes.data || {};
   const year = new Date().getFullYear();
-  let nextSeq = 1001;
-  for (const row of countRes.data ?? []) {
-    const m = String(row.payment_id_code || "").match(/^G360-\d{4}-(\d+)$/);
-    if (m?.[1]) {
-      const n = Number(m[1]);
-      if (Number.isFinite(n) && n >= nextSeq) nextSeq = n + 1;
-    }
-  }
-  const paymentIdCode = `G360-${year}-${String(nextSeq).padStart(5, "0")}`;
+  const paymentIdCode =
+    typeof codeRes.data === "string" && codeRes.data.startsWith("G360-")
+      ? codeRes.data
+      : `G360-${year}-${randomBytes(3).toString("hex").toUpperCase()}`;
 
   const includesPix = input.paymentMethod === "pix" || input.paymentMethod === "pix_e_boleto";
   const pixPayloadEmv = includesPix
@@ -1394,7 +1424,7 @@ export async function confirmManualBillingPaymentByIdAction(
   const nowIso = now.toISOString();
   const extendDays = Math.max(1, Math.min(366, Number(input?.extendDays || 30)));
 
-  const upd = await cpQuery(adminClient, "manual_billing_charges", (t) =>
+  const upd = await cpQuery<any>(adminClient, "manual_billing_charges", (t) =>
     t
       .update({
         status: "paid",
@@ -1404,9 +1434,18 @@ export async function confirmManualBillingPaymentByIdAction(
         updated_at: nowIso,
       })
       .eq("id", charge.id)
+      .in("status", ["pending", "sent", "overdue"])
+      .select("id")
+      .maybeSingle()
   );
 
   if (upd.error) return { success: false as const, error: upd.error.message };
+  if (!upd.data?.id) {
+    return {
+      success: false as const,
+      error: `A cobrança ${charge.payment_id_code} já foi baixada concorrentemente ou não está mais pendente.`,
+    };
+  }
 
   let unlockedCount = 0;
   if (charge.auto_activate_on_paid) {

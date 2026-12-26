@@ -90,9 +90,13 @@ export async function getLegislativeHistoryOverviewAction(
   let eventsQuery = admin
     .from("legislative_history_events")
     .select("*")
-    .or(`organization_id.eq.${organizationId},chamber_organization_id.eq.${chamberId}`)
     .order("created_at", { ascending: false })
     .limit(limit);
+
+  eventsQuery =
+    gov.organization_kind === "chamber"
+      ? eventsQuery.or(`organization_id.eq.${organizationId},chamber_organization_id.eq.${chamberId}`)
+      : eventsQuery.eq("organization_id", organizationId);
 
   if (filters?.entityType && filters.entityType !== "all") {
     eventsQuery = eventsQuery.eq("entity_type", filters.entityType);
